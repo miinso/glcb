@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Builds the targets tagged "wasm" with emcc and runs them: the unit suites in
-# node, the smoke page in headless Chrome (software WebGL2). Prints one line
-# per suite and the page title; exits 0 if all of them pass, 1 otherwise.
+# Builds the targets tagged "wasm" with emcc and runs them: the tests under
+# node (bazel test --config=wasm //...), the smoke page in headless Chrome
+# (software WebGL2). Prints one line per test and the page title; exits 0 if
+# all of them pass, 1 otherwise.
 #
 #   tools/wasm/run.sh
 #   CHROME=chromium tools/wasm/run.sh
@@ -18,32 +19,56 @@ if [ -z "$chrome" ]; then
     done
 fi
 [ -n "$chrome" ] || { echo "no Chrome found; set CHROME=/path/to/chrome" >&2; exit 2; }
-command -v node >/dev/null 2>&1 || { echo "no node found" >&2; exit 2; }
-
-if ! log="$(bazel build --config=wasm //... 2>&1)"; then
-    echo "$log" >&2
-    exit 2
-fi
+command -v node >/dev/null 2>&1 || { echo "no node found (tools/wasm/page.js needs one)" >&2; exit 2; }
 
 status=0
-suites=0
-for suite in bazel-bin/test/unit/*_test.js; do
-    [ -e "$suite" ] || continue
-    suites=$((suites + 1))
-    if result="$(node "$suite" 2>&1)" && summary="$(echo "$result" | grep -F '[  PASSED  ]')"; then
-        printf '%-22s %s\n' "$(basename "$suite" .js)" "$summary"
-    else
-        echo "$result"
-        printf '%-22s FAIL\n' "$(basename "$suite" .js)"
-        status=1
-    fi
-done
-[ "$suites" -gt 0 ] || { echo "no unit suite was built for wasm"; status=1; }
+if log="$(bazel test --config=wasm //... 2>&1)"; then
+    echo "$log" | grep -E '^//.* PASSED|^Executed'
+else
+    echo "$log"
+    status=1
+fi
+
+# Scenario: the "wasm" tag splits the workspace in two
+#   Given the targets and tests a plain build selects, and those --config=wasm selects
+#   When both are counted against the selection with no tag filter at all
+#   Then they add up to it: nothing is built by both, nothing by neither
+#   And every rule that builds or runs WebAssembly is on the wasm side
+found() {
+    bazel test --nobuild "$@" //... 2>&1 |
+        sed -n 's/^INFO: Found \([0-9]*\) targets and \([0-9]*\) test targets.*/\1 \2/p'
+}
+read -r host_targets host_tests <<<"$(found)"
+read -r wasm_targets wasm_tests <<<"$(found --config=wasm)"
+read -r all_targets all_tests <<<"$(found --build_tag_filters= --test_tag_filters=)"
+split="host $host_targets targets, $host_tests tests + wasm $wasm_targets, $wasm_tests = all $all_targets, $all_tests"
+if [ "$((host_targets + wasm_targets))" -eq "$all_targets" ] && [ "$((host_tests + wasm_tests))" -eq "$all_tests" ]; then
+    echo "tag split: $split"
+else
+    echo "tag split is off: $split"
+    status=1
+fi
+untagged="$(bazel query 'kind("wasm_cc_binary|wasm_node_test", //...) except attr(tags, "[\[ ]wasm[,\]]", //...)' 2>/dev/null)"
+if [ -n "$untagged" ]; then
+    echo "not tagged \"wasm\": $untagged"
+    status=1
+fi
+
+# The one test that has to fail (see test/wasm/BUILD.bazel). Bazel exits 3
+# when a test fails and with something else when it could not build or run it.
+code=0
+bazel test --config=wasm //test/wasm:exit_status_mismatch >/dev/null 2>&1 || code=$?
+if [ "$code" -eq 3 ]; then
+    echo "//test/wasm:exit_status_mismatch                                         FAILED, as it must"
+else
+    echo "//test/wasm:exit_status_mismatch: bazel exited $code, expected 3 (a failed test)"
+    status=1
+fi
 
 if title="$(node tools/wasm/page.js "$chrome" test/wasm/smoke.html)"; then
     :
 else
     status=1
 fi
-echo "smoke                  $title"
+echo "test/wasm/smoke.html: $title"
 exit "$status"

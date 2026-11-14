@@ -1,5 +1,6 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("//tools/wasm:node_test.bzl", "wasm_node_test")
 
 # The library on the toolchain it is written for: built by emcc against
 # Emscripten's own GL headers and run on a browser's WebGL2 context.
@@ -45,4 +46,50 @@ wasm_cc_binary(
     ],
     tags = ["wasm"],
     threads = "off",
+)
+
+# The test rule's own case. The unit suites in //test/unit only ever show it a
+# program that exits 0.
+cc_binary(
+    name = "exit_status",
+    testonly = True,
+    srcs = ["exit_status.cc"],
+    copts = WARNINGS,
+    target_compatible_with = ["@platforms//os:emscripten"],
+)
+
+wasm_cc_binary(
+    name = "exit_status_bin",
+    testonly = True,
+    cc_target = ":exit_status",
+    outputs = [
+        "exit_status.js",
+        "exit_status.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
+)
+
+wasm_node_test(
+    name = "exit_status_wasm",
+    size = "small",
+    binary = ":exit_status_bin",
+    exit_code = 3,
+    tags = ["wasm"],
+)
+
+# Scenario: a program that ends with another status than expected fails its test
+#   Given the program that exits with status 3
+#   When it runs in a test that expects status 0
+#   Then the test fails
+# A test that must fail cannot sit in //...: it is "manual", and
+# tools/wasm/run.sh runs it and requires the failure.
+wasm_node_test(
+    name = "exit_status_mismatch",
+    size = "small",
+    binary = ":exit_status_bin",
+    tags = [
+        "manual",
+        "wasm",
+    ],
 )

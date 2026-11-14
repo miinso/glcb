@@ -1,5 +1,6 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//tools/wasm:node_test.bzl", "wasm_node_test")
 
 # Small cases for one unit each. Write these first; integration tests come
 # after the units they combine exist.
@@ -66,17 +67,17 @@ cc_test(
     ],
 )
 
-# The GL-free suites again, compiled and linked by emcc:
-#   bazel build --config=wasm //test/unit/...
-#   node bazel-bin/test/unit/stream_test.js
+# The GL-free suites again, compiled and linked by emcc and run under node:
+#   bazel test --config=wasm //test/unit/...
 #
-# Scenario: a unit suite builds for the browser
+# Scenario: a unit suite passes in WebAssembly
 #   Given a unit suite that passes on the host
-#   When it is built with --config=wasm
+#   When it is built with --config=wasm and run under node
 #   Then emcc compiles and links it into a .js loader and a .wasm module
+#   And every case of the suite passes there too
 [
     wasm_cc_binary(
-        name = name + "_wasm",
+        name = name + "_wasm_bin",
         testonly = True,
         cc_target = ":" + name,
         outputs = [
@@ -87,6 +88,16 @@ cc_test(
         # Single-threaded, like the page it targets. googletest keys on this
         # too: without it the suite links -pthread against objects built without.
         threads = "off",
+    )
+    for name in UNITS
+]
+
+[
+    wasm_node_test(
+        name = name + "_wasm",
+        size = "small",
+        binary = ":" + name + "_wasm_bin",
+        tags = ["wasm"],
     )
     for name in UNITS
 ]

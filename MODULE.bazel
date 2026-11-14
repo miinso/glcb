@@ -11,6 +11,10 @@ bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True)
 # Emscripten toolchain, for the targets tagged "wasm" (bazel build --config=wasm //...).
 bazel_dep(name = "emsdk", version = "7.0.0", dev_dependency = True)
 
+# node, to run what emcc built (tools/wasm/node_test.bzl). emsdk already
+# depends on this module and picks the node version.
+bazel_dep(name = "rules_nodejs", version = "6.7.3", dev_dependency = True)
+
 git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 
 # Flecs v4.2.0. Not in the Bazel Central Registry.

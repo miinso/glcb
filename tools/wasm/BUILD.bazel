@@ -1,0 +1,2 @@
+# node_test.bzl: the rule behind the tests tagged "wasm".
+exports_files(["node_test.bzl"])
