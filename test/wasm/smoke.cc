@@ -3,40 +3,60 @@
 //   tools/wasm/run.sh        builds this and runs smoke.html in headless Chrome
 //
 // By hand: bazel build --config=wasm //test/wasm:smoke_wasm, then open
-// smoke.html. The page title starts with PASS or FAIL.
+// smoke.html. The page title starts with PASS or FAIL, followed by one part
+// per scenario.
 #include "glcb/glcb_flecs.h"
 
 #include <emscripten/emscripten.h>
 #include <emscripten/html5.h>
 
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 namespace {
 
-constexpr int kCanvas = 16;       // smoke.html's canvas is 16 x 16
-constexpr int kMaxFrames = 120;   // a readback takes one to three submits
-constexpr uint8_t kExpected[4] = {255, 51, 153, 255};
+constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
+constexpr int kMaxFrames = 120;  // a readback takes one to three submits
+constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1;
+
+constexpr uint8_t kColour[4] = {255, 51, 153, 255};
+const float kQuad[12] = {-1, -1.25f, 0, 1, -1.25f, 0, 1, 0.75f, 0, -1, 0.75f, 0};
+const float kQuadMovedUp[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};  // + 2 x (0, 0.125, 0)
 
 struct Frame {
     float color[4];
+};
+struct Sim {
+    float delta[4];
+};
+
+// What a scenario found, once its readback has been delivered.
+struct Verdict {
+    bool known = false, pass = false;
+    std::string text;
 };
 
 struct App {
     glcb::Device dev;
     flecs::world world;
     int frames = 0;
+    Verdict pixel, feedback;
 };
 
-std::string list(const uint8_t* bytes, uint32_t n) {
+template <class T>
+std::string list(const T* values, size_t n) {
     std::string out;
-    for (uint32_t i = 0; i < n; ++i) out += (i ? "," : "") + std::to_string(bytes[i]);
+    for (size_t i = 0; i < n; ++i) {
+        std::string v = std::to_string(values[i]);
+        if (v.find('.') != std::string::npos) {  // 1.250000 -> 1.25, 1.000000 -> 1.0
+            v.erase(v.find_last_not_of('0') + 1);
+            if (v.back() == '.') v += '0';
+        }
+        out += (i ? "," : "") + v;
+    }
     return out;
-}
-
-void finish(const std::string& title) {
-    emscripten_set_window_title(title.c_str());
-    emscripten_cancel_main_loop();
 }
 
 // Scenario: a triangle drawn through the Flecs module is read back
@@ -44,57 +64,100 @@ void finish(const std::string& title) {
 //   And a system that draws a triangle over the whole canvas in one colour
 //     and asks for the centre pixel
 //   When the world progresses until the readback is delivered
-//   Then the pixel has that colour and the context reports no GL error
+//   Then the pixel has that colour
+void checkPixel(App& app) {
+    const glcb::Readback r = app.dev.readback(kPixelSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    bool same = r.size == sizeof kColour;
+    for (uint32_t i = 0; same && i < r.size; ++i) same = std::abs(int(r.data[i]) - int(kColour[i])) <= 1;
+    app.pixel.known = true;
+    app.pixel.pass = same;
+    app.pixel.text = "frame " + std::to_string(app.frames) + ": centre pixel " + list(r.data, r.size) +
+                     (same ? "" : ", expected " + list(kColour, sizeof kColour));
+}
+
+// Scenario: what a chain captured is read back from the GPU
+//   Given a device on the WebGL2 context of the page's canvas
+//   And a system that uploads a quad into buffer A, runs a two-stage chain
+//     from A into buffer B by transform feedback and asks for B's bytes
+//   When the world progresses until the readback is delivered
+//   Then B holds the quad moved by twice the chain's delta
+void checkFeedback(App& app) {
+    const glcb::Readback r = app.dev.readback(kFeedbackSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    float got[12] = {};
+    bool same = r.size == sizeof got;
+    if (same) std::memcpy(got, r.data, sizeof got);
+    for (size_t i = 0; same && i < 12; ++i) same = std::fabs(got[i] - kQuadMovedUp[i]) <= 1e-6f;
+    app.feedback.known = true;
+    app.feedback.pass = same;
+    app.feedback.text = "frame " + std::to_string(app.frames) + ": feedback buffer ";
+    if (same) app.feedback.text += "holds the quad moved up by 0.25";
+    else if (r.size != sizeof got) app.feedback.text += "came back as " + std::to_string(r.size) + " bytes, expected 48";
+    else app.feedback.text += "is " + list(got, 12) + ", expected " + list(kQuadMovedUp, 12);
+}
+
 void frame(void* arg) {
     App& app = *static_cast<App*>(arg);
 
     // When
     app.world.progress();
     ++app.frames;
-    const glcb::Readback r = app.dev.readback(0);
-    if (r.sequence == 0) {
-        if (app.frames == kMaxFrames) finish("FAIL | no readback after " + std::to_string(kMaxFrames) + " frames");
-        return;
-    }
+    if (!app.pixel.known) checkPixel(app);
+    if (!app.feedback.known) checkFeedback(app);
+    if (!(app.pixel.known && app.feedback.known) && app.frames < kMaxFrames) return;
 
-    // Then
-    const std::string pixel = list(r.data, r.size);
-    bool same = r.size == sizeof kExpected;
-    for (uint32_t i = 0; same && i < r.size; ++i) same = std::abs(int(r.data[i]) - int(kExpected[i])) <= 1;
+    // Then: every scenario passed, and none of it raised a GL error
+    const std::string late = ": no readback after " + std::to_string(kMaxFrames) + " frames";
+    if (!app.pixel.known) app.pixel.text = "centre pixel" + late;
+    if (!app.feedback.known) app.feedback.text = "feedback buffer" + late;
     const GLenum error = glGetError();
-    if (!same) return finish("FAIL | centre pixel is " + pixel + ", expected " + list(kExpected, sizeof kExpected));
-    if (error != GL_NO_ERROR) return finish("FAIL | GL error " + std::to_string(error));
-    finish("PASS | frame " + std::to_string(app.frames) + ": centre pixel " + pixel + ", 0 GL errors");
+    const bool pass = app.pixel.pass && app.feedback.pass && error == GL_NO_ERROR;
+    const std::string title = std::string(pass ? "PASS" : "FAIL") + " | " + app.pixel.text + " | " + app.feedback.text +
+                              " | " + (error == GL_NO_ERROR ? "0 GL errors" : "GL error " + std::to_string(error));
+    emscripten_set_window_title(title.c_str());
+    emscripten_cancel_main_loop();
 }
 
-}  // namespace
+GLuint makeBuffer(const void* data, GLsizeiptr bytes, GLenum usage) {
+    GLuint b = 0;
+    glGenBuffers(1, &b);
+    glBindBuffer(GL_ARRAY_BUFFER, b);
+    glBufferData(GL_ARRAY_BUFFER, bytes, data, usage);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);  // WebGL: a feedback target may not stay bound anywhere else
+    return b;
+}
 
-int main() {
-    // Given
-    EmscriptenWebGLContextAttributes attributes;
-    emscripten_webgl_init_context_attributes(&attributes);
-    attributes.majorVersion = 2;
-    attributes.antialias = false;
-    const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_create_context("#canvas", &attributes);
-    if (context <= 0 || emscripten_webgl_make_context_current(context) != EMSCRIPTEN_RESULT_SUCCESS) {
-        emscripten_set_window_title("FAIL | no WebGL2 context");
-        return 1;
-    }
-
-    const float triangle[] = {-1, -1, 3, -1, -1, 3};  // covers the canvas
-    GLuint vbo = 0, vao = 0;
-    glGenBuffers(1, &vbo);
-    glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, sizeof triangle, triangle, GL_STATIC_DRAW);
+// A vertex array whose attribute 0 reads `components` floats per vertex from `buffer`.
+GLuint makeVertexArray(GLuint buffer, GLint components) {
+    GLuint vao = 0;
     glGenVertexArrays(1, &vao);
     glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glVertexAttribPointer(0, components, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
     glBindVertexArray(0);
+    return vao;
+}
 
-    // Never destroyed: the main loop below does not return to this frame.
-    App& app = *new App;
+// The compute program: one snippet run twice, fused into one vertex shader.
+glcb::ProgramDesc moveTwice() {
+    static const glcb::shader::Snippet move{"move", "s.pos += sim.delta.xyz;"};
+    glcb::shader::Chain chain;
+    chain.state = {{"vec3", "pos"}};
+    chain.stages = {&move, &move};
+    chain.uniforms = "uniform Sim { vec4 delta; } sim;";
+    glcb::ProgramDesc desc = glcb::feedbackProgram(chain);
+    desc.blocks = {{"Sim", 1}};
+    return desc;
+}
 
+glcb::ProgramDesc flatColour() {
     glcb::ProgramDesc desc;
     desc.vertex =
         "#version 300 es\n"
@@ -107,28 +170,78 @@ int main() {
         "out vec4 o;\n"
         "void main() { o = color; }\n";
     desc.blocks = {{"Frame", 0}};
+    return desc;
+}
+
+}  // namespace
+
+int main() {
+    // Given: the context
+    EmscriptenWebGLContextAttributes attributes;
+    emscripten_webgl_init_context_attributes(&attributes);
+    attributes.majorVersion = 2;
+    attributes.antialias = false;
+    const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_create_context("#canvas", &attributes);
+    if (context <= 0 || emscripten_webgl_make_context_current(context) != EMSCRIPTEN_RESULT_SUCCESS) {
+        emscripten_set_window_title("FAIL | no WebGL2 context");
+        return 1;
+    }
+
+    const float triangle[] = {-1, -1, 3, -1, -1, 3};  // covers the canvas
+    const GLuint coversCanvas = makeVertexArray(makeBuffer(triangle, sizeof triangle, GL_STATIC_DRAW), 2);
+    const GLuint a = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_DRAW);
+    const GLuint b = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_COPY);
+    const GLuint readsA = makeVertexArray(a, 3);
+
+    // Given: the device and its pipelines. Never destroyed: the main loop
+    // below does not return to this frame.
+    App& app = *new App;
     std::string error;
     glcb::Pipeline fill;
-    fill.program = app.dev.program(desc, &error);
-    if (!fill.program) {
+    fill.program = app.dev.program(flatColour(), &error);
+    glcb::Pipeline integrate;
+    integrate.program = app.dev.program(moveTwice(), &error);
+    integrate.topology = GL_POINTS;
+    integrate.depthTest = false;
+    if (!fill.program || !integrate.program) {
         emscripten_set_window_title(("FAIL | program: " + error).c_str());
         return 1;
     }
-    const glcb::PipelineId pipeline = app.dev.createPipeline(fill);
+    const glcb::PipelineId pFill = app.dev.createPipeline(fill);
+    const glcb::PipelineId pIntegrate = app.dev.createPipeline(integrate);
 
     app.world.import <glcb::Module>();
     app.world.set<glcb::Gfx>({&app.dev});
+    glcb::Pass sim;
+    sim.desc.raster = false;
+    sim.order = 0;
     glcb::Pass main;
     main.desc.width = main.desc.height = kCanvas;
+    main.order = 1;
+    const flecs::entity simPass = app.world.entity("SimPass").set<glcb::Pass>(sim);
     const flecs::entity mainPass = app.world.entity("MainPass").set<glcb::Pass>(main);
 
+    // Given: the system of the pixel scenario
     app.world.system("Draw").kind(flecs::OnStore).run([=](flecs::iter& it) {
         glcb::CommandBuffer& cb = glcb::stream(it, mainPass);
-        cb.setPipeline(pipeline);
+        cb.setPipeline(pFill);
         cb.setUniforms(0, Frame{{1.0f, 0.2f, 0.6f, 1.0f}});
-        cb.setVertexArray(vao);
+        cb.setVertexArray(coversCanvas);
         cb.draw(3);
-        cb.readPixels(0, kCanvas / 2, kCanvas / 2, 1, 1);
+        cb.readPixels(kPixelSlot, kCanvas / 2, kCanvas / 2, 1, 1);
+    });
+
+    // Given: the system of the feedback scenario
+    app.world.system("Integrate").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, simPass);
+        cb.updateBuffer(a, 0, kQuad, sizeof kQuad);
+        const glcb::TfTarget out[] = {{b, 0, 0}};
+        cb.beginTransformFeedback(pIntegrate, out, 1);
+        cb.setUniforms(1, Sim{{0, 0.125f, 0, 0}});
+        cb.setVertexArray(readsA);
+        cb.draw(4);
+        cb.endTransformFeedback();
+        cb.readBuffer(kFeedbackSlot, b, 0, sizeof kQuad);
     });
 
     emscripten_set_main_loop_arg(frame, &app, 0, true);
