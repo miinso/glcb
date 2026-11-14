@@ -1,0 +1,60 @@
+# glcb
+
+A WebGPU-style command buffer over WebGL2 / GLES 3.0. Header-only C++17 with a Flecs v4 module. Targets the browser (Emscripten) and the desktop (ANGLE). `README.md` has the layout and the design notes; this file is how to work here.
+
+## Hard rules
+
+- C++17. Not C++20: no concepts, ranges, designated initializers, `<span>`, `<bit>`.
+- Never push to `main`. Work on a branch and open a pull request.
+- No `-Weffc++`. Lint is `.clang-tidy`; a disabled check is listed there with its reason.
+- No custom coverage macros. Coverage is `bazel coverage` plus lcov's `LCOV_EXCL_*` markers.
+- If a download is refused by the network policy, report the host. Do not route around it.
+
+## How a change is made
+
+1. Unit first. One small case in `test/unit/` against one header, written before the code. Run it and see it fail (a build failure counts) before implementing. An unobserved red is not a red.
+2. Integration only after the units exist: `test/integration/` asserts on the GL call trace of `test/mock_gl`.
+3. Anything whose legality the mock cannot judge also gets a case in `test/real_gl/` (headless ANGLE with WebGL validation on) and, if it changes the frame, in the browser replay.
+4. Every test carries its Gherkin as a comment, and the body is split the same way:
+
+   ```cpp
+   // Scenario: an empty arena adds nothing to the frame
+   //   Given a frame that already holds 8 bytes
+   //   When an empty arena is appended
+   //   Then the frame is still 8 bytes
+   TEST(UniformArena, EmptyArenaDoesNotPadTheFrame) {
+       // Given
+       // When
+       // Then
+   }
+   ```
+
+   The scenario describes the situation, not the code. A suite file starts with `// Unit: ...` or `// Feature: ...`.
+5. Close the loop with coverage. An uncovered line or branch is a missing case, dead code to delete, or, only if no test can reach it, an `LCOV_EXCL_*` marker with the reason on the same line. Branches on `assert(` lines are not counted; contract violations get death tests.
+6. Check the tests have teeth: seed a few defects in the new code (flip a condition, drop a call, off by one), confirm a suite fails for each, restore. A survivor is a missing case.
+
+## Commands
+
+    bazel test //...                                   # everything
+    bazel test //... --test_tag_filters=unit           # or integration, real_gl
+    bazel test //... --config=asan
+    bazel test //... -c opt                            # NDEBUG: death tests compile out
+    bazel coverage //test/... && python3 tools/coverage.py --show-branches
+    tools/replay/run.sh                                # mock trace replayed in headless Chrome
+    python3 tools/compile_commands.py && python3 tools/tidy.py
+    buildifier -lint=fix -r . && buildifier -mode=check -lint=warn -r .
+
+Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy reports 0 findings; buildifier is clean; the replay says PASS if replayed code changed.
+
+## Things that bite
+
+- `test/mock_gl` logs every GL call as a WebGL2 JavaScript statement. The same log is what the browser replay executes, so a mock function must log valid JavaScript (or a `native.` line for calls WebGL2 does not have, which makes that trace unreplayable on purpose).
+- `GLCB_WEBGL_EXT=1` stands for an Emscripten build in the mock (`//test/mock_gl:mock_gl`); `mock_gl_core` is native GLES 3.0. Code that differs between the two needs a case in both `test/integration/core_profile_test.cc` and a WebGL-side suite.
+- WebGL2 rejects call sequences native GLES accepts: a buffer bound as a transform feedback target must not be bound anywhere else, and a buffer cannot change between index and non-index use. `test/real_gl` and the replay exist to catch these.
+- The `real_gl` tier is Linux x86_64 only for now (prebuilt ANGLE from `miinso/gl-boilerplate`, Mesa llvmpipe).
+- Flecs 4.2: `it.world()` is the real world, not the stage. Record through `glcb::stream(it, pass)`.
+- `user.bazelrc`, `.bazeliskrc` and `MODULE.bazel.lock` are machine-local and ignored. In a sandbox where `bcr.bazel.build` is blocked, `user.bazelrc` may point `--registry` at the registry's GitHub mirror; never check that in.
+
+## Reporting
+
+Result first: test counts and which configurations passed, coverage numbers and how they were measured, seeded defects caught, real-GL and replay outcome. List separately what could not be run. Propose the next cycle as a short unit-then-integration list.

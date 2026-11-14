@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: fastbuild
+            flags: ""
+          - name: opt
+            flags: "-c opt"
+          - name: asan
+            flags: "--config=asan"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mesa software EGL/GLES for the real_gl tier
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libegl1 libgles2 libgl1-mesa-dri
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-${{ matrix.name }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+      - run: bazel test //... ${{ matrix.flags }}
+
+  coverage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-coverage-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+      - run: bazel coverage //test/unit/... //test/integration/...
+      # Report only for now: the summary script has so far been checked against
+      # hand-run gcov, not against Bazel's own report. Gate with --fail-under
+      # once the two agree.
+      - run: python3 tools/coverage.py --show-branches
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: bazel-out/_coverage/_coverage_report.dat
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-tidy
+      - run: npm install -g @bazel/buildifier
+      - run: buildifier -mode=check -lint=warn -r .
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-lint-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+      - run: python3 tools/compile_commands.py
+      - run: python3 tools/tidy.py
+
+  replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-replay-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+      - run: tools/replay/run.sh

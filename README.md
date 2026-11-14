@@ -54,8 +54,9 @@ Markers in use: `LCOV_EXCL_LINE`, `LCOV_EXCL_START/STOP`, `LCOV_EXCL_BR_LINE`, `
 
 The mock cannot tell whether a GL call sequence is valid. This can:
 
-    bazel run //tools/replay:dump_trace -- "$PWD/tools/replay/trace.js"
-    # open tools/replay/index.html: the page and its title say PASS or FAIL
+    tools/replay/run.sh       # records the trace, replays it in headless Chrome, prints PASS or FAIL
+
+By hand: `bazel run //tools/replay:dump_trace -- "$PWD/tools/replay/trace.js"`, then open `tools/replay/index.html`.
 
 ## Editor and lint
 
@@ -66,6 +67,10 @@ The mock cannot tell whether a GL call sequence is valid. This can:
 `.clang-tidy` is the standing lint set (bugprone, cert, cppcoreguidelines, misc, modernize, performance, readability, minus the checks listed there with reasons). `-Weffc++` is not enabled: on this code it only reports members that default-construct themselves.
 
 `hedron_compile_commands` is not used: its HEAD calls `native.py_binary`, which Bazel 9 removed.
+
+## Working on this repo
+
+`CLAUDE.md` holds the working rules (TDD order, Gherkin comments, coverage markers, commands). `.github/workflows/ci.yml` runs the three test configurations, coverage, lint and the browser replay on every pull request. `tools/cloud/setup.sh` is the setup script for a Claude Code cloud environment, with the extra domains the builds need listed at its top.
 
 ## Not built here yet
 
