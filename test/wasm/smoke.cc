@@ -21,7 +21,8 @@ namespace {
 
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
-constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3, kCornerSlot = 4;
+constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3, kCornerSlot = 4, kWireSlot = 5,
+                   kDepthSlot = 6;
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
 constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
@@ -48,9 +49,33 @@ constexpr uint8_t kSecondTexel[4] = {0, 204, 255, 255};
 const float kQuad[12] = {-1, -1.25f, 0, 1, -1.25f, 0, 1, 0.75f, 0, -1, 0.75f, 0};
 const float kQuadMovedUp[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};  // + 2 x (0, 0.125, 0)
 
+
+// A square of two triangles, placed by the program below, and what the four
+// extension scenarios draw with it. Each draws where only the fill is.
+const float kSquare[12] = {-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1};
+constexpr uint8_t kWire[4] = {255, 255, 255, 255};
+constexpr uint8_t kBeyond[4] = {255, 153, 0, 255};
+constexpr uint8_t kInFront[4] = {153, 0, 255, 255};
+constexpr uint8_t kBehind[4] = {0, 102, 51, 255};
+constexpr uint8_t kPushed[4] = {204, 204, 0, 255};
+constexpr int kDepthColumn = 9, kDepthRow = 4;  // the four depth blocks are 2 x 2, stacked upwards from here
+
 struct Frame {
     float color[4];
 };
+struct Placed {
+    float color[4];
+    float place[4];  // centre x, centre y, half size, clip-space z
+};
+
+Placed placed(const uint8_t* rgba, float x, float y, float halfSize, float z) {
+    return {{rgba[0] / 255.0f, rgba[1] / 255.0f, rgba[2] / 255.0f, rgba[3] / 255.0f}, {x, y, halfSize, z}};
+}
+// The square as a 2 x 2 block of the two depth columns, `row` rows above kDepthRow.
+Placed depthBlock(const uint8_t* rgba, int row, float z) {
+    const float pixel = 2.0f / kCanvas;
+    return placed(rgba, -1 + (kDepthColumn + 1) * pixel, -1 + (kDepthRow + row + 1) * pixel, pixel, z);
+}
 struct Sim {
     float delta[4];
 };
@@ -68,8 +93,11 @@ struct App {
     flecs::world world;
     int frames = 0;
     Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
-        textured{"textures"}, feedback{"feedback buffer"};
-    std::array<Verdict*, 6> verdicts() { return {{&capabilities, &pixel, &indexed, &multi, &textured, &feedback}}; }
+        textured{"textures"}, wire{"wireframe"}, clip{"clip control"}, clamp{"depth clamp"}, bias{"depth bias clamp"},
+        feedback{"feedback buffer"};
+    std::array<Verdict*, 10> verdicts() {
+        return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback}};
+    }
 };
 
 template <class T>
@@ -240,6 +268,99 @@ void checkTextured(App& app) {
                              list(kFirstTexel, 4) + " and " + list(kSecondTexel, 4);
 }
 
+// Scenario: a wireframe pipeline draws edges only
+//   Given a device on the WebGL2 context of the page's canvas
+//   And a system that, over the fill, draws a square of two triangles in
+//     white with a wireframe pipeline, its edges through pixel centres, and
+//     asks for a block that holds a pixel on an edge and one inside a triangle
+//   When the world progresses until the readback is delivered
+//   Then the pixel on the edge is white
+//   And with polygon mode the pixel inside still shows the fill
+//   But without it the pipeline fills, and that pixel is white too
+void checkWire(App& app) {
+    const glcb::Readback r = app.dev.readback(kWireSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    const bool lines = app.dev.caps().polygonMode;
+    const bool whole = r.size == 2 * 3 * 4;
+    const uint8_t* edge = r.data;            // (4, 5): on the bottom edge
+    const uint8_t* inside = r.data + 5 * 4;  // (5, 7): inside the lower-right triangle
+    const uint8_t* expected = lines ? kColour : kWire;
+    const bool same = whole && near(edge, kWire) && near(inside, expected);
+    app.wire.known = true;
+    app.wire.pass = same;
+    app.wire.text = "frame " + std::to_string(app.frames) + ": wireframe pipeline " +
+                    (lines ? "(WEBGL_polygon_mode) " : "(no WEBGL_polygon_mode: filled) ");
+    if (same) app.wire.text += lines ? "drew the edges and left the inside" : "filled the square";
+    else if (!whole) app.wire.text += "read " + std::to_string(r.size) + " bytes back, expected 24";
+    else
+        app.wire.text += "gave edge " + list(edge, 4) + " and inside " + list(inside, 4) + ", expected " +
+                         list(kWire, 4) + " and " + list(expected, 4);
+}
+
+void decide(Verdict& v, int frames, const std::string& what, const uint8_t* got, const uint8_t* expected,
+            const std::string& meaning) {
+    v.known = true;
+    v.pass = near(got, expected);
+    v.text = "frame " + std::to_string(frames) + ": " + what + " ";
+    v.text += v.pass ? meaning : "gave " + list(got, 4) + ", expected " + list(expected, 4);
+}
+
+// Three scenarios, read back together as one column.
+//
+// Scenario: zero-to-one depth moves the near plane to z = 0
+//   Given a device that was asked for zero-to-one depth at start-up
+//   And a system that draws a block at z = -0.5 over the fill
+//   When the world progresses until the readback is delivered
+//   Then with clip control the block is clipped: the fill shows
+//   But without it the request was refused and the block is drawn
+//
+// Scenario: depth clamp draws what lies beyond the far plane
+//   Given a system that draws a block at z = 2 with a depth-clamp pipeline
+//   When the world progresses until the readback is delivered
+//   Then with depth clamp the block is drawn
+//   But without it the block is clipped: the fill shows
+//
+// Scenario: a depth bias stops at its clamp
+//   Given a system that draws two blocks at z = 0.5 into the depth buffer
+//   And over the lower one a block at z = 0.3 that passes only where it is
+//     farther, with a huge bias away from the viewer clamped to 0.05
+//   And over the upper one the same with no clamp
+//   When the world progresses until the readback is delivered
+//   Then the upper one is covered: the bias carried the block past it
+//   And with the clamped depth bias the lower one still shows
+//   But without it the clamp is ignored and the lower one is covered too
+void checkDepth(App& app) {
+    const glcb::Readback r = app.dev.readback(kDepthSlot);
+    if (r.sequence == 0) return;
+    const glcb::Caps& caps = app.dev.caps();
+    if (r.size != 8 * 4) {
+        for (Verdict* v : {&app.clip, &app.clamp, &app.bias}) {
+            v->known = true;
+            v->text = std::string(v->what) + ": read " + std::to_string(r.size) + " bytes back, expected 32";
+        }
+        return;
+    }
+
+    // Then
+    decide(app.clip, app.frames, caps.clipControl ? "zero-to-one depth (EXT_clip_control)" : "no EXT_clip_control:",
+           r.data, caps.clipControl ? kColour : kInFront,
+           caps.clipControl ? "clipped the block at z = -0.5" : "the block at z = -0.5 was drawn");
+    decide(app.clamp, app.frames, caps.depthClamp ? "depth clamp (EXT_depth_clamp)" : "no EXT_depth_clamp:",
+           r.data + 2 * 4, caps.depthClamp ? kBeyond : kColour,
+           caps.depthClamp ? "drew the block at z = 2" : "the block at z = 2 was clipped");
+    const uint8_t* held = caps.polygonOffsetClamp ? kBehind : kPushed;
+    decide(app.bias, app.frames,
+           caps.polygonOffsetClamp ? "depth bias (EXT_polygon_offset_clamp)" : "no EXT_polygon_offset_clamp:",
+           r.data + 4 * 4, held, caps.polygonOffsetClamp ? "stopped at its clamp" : "the bias ran unclamped");
+    if (app.bias.pass && !near(r.data + 6 * 4, kPushed)) {
+        app.bias.pass = false;
+        app.bias.text = "frame " + std::to_string(app.frames) + ": depth bias without a clamp gave " +
+                        list(r.data + 6 * 4, 4) + ", expected " + list(kPushed, 4);
+    }
+}
+
 // Scenario: what a chain captured is read back from the GPU
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a system that uploads a quad into buffer A, runs a two-stage chain
@@ -273,6 +394,8 @@ void frame(void* arg) {
     if (!app.indexed.known) checkIndexed(app);
     if (!app.multi.known) checkMulti(app);
     if (!app.textured.known) checkTextured(app);
+    if (!app.wire.known) checkWire(app);
+    if (!app.clip.known) checkDepth(app);
     if (!app.feedback.known) checkFeedback(app);
     bool allKnown = true;
     for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
@@ -371,6 +494,24 @@ glcb::ProgramDesc flatColour() {
     return desc;
 }
 
+// One colour, on geometry scaled and moved in the plane and put at one depth.
+glcb::ProgramDesc placedColour() {
+    glcb::ProgramDesc desc;
+    desc.vertex =
+        "#version 300 es\n"
+        "layout(location = 0) in vec2 a_pos;\n"
+        "uniform Placed { vec4 color; vec4 place; };\n"
+        "void main() { gl_Position = vec4(a_pos * place.z + place.xy, place.w, 1.0); }\n";
+    desc.fragment =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform Placed { vec4 color; vec4 place; };\n"
+        "out vec4 o;\n"
+        "void main() { o = color; }\n";
+    desc.blocks = {{"Placed", 0}};
+    return desc;
+}
+
 // Shows unit 1 in the first pixel column and unit 2 in the others.
 glcb::ProgramDesc twoTextures() {
     glcb::ProgramDesc desc;
@@ -408,6 +549,7 @@ int main() {
     const GLuint a = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_DRAW);
     const GLuint b = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_COPY);
     const GLuint readsA = makeVertexArray(a, 3);
+    const GLuint square = makeVertexArray(makeBuffer(kSquare, sizeof kSquare, GL_STATIC_DRAW), 2);
     const GLuint corner = makeVertexArray(makeBuffer(kCorner, sizeof kCorner, GL_STATIC_DRAW), 2);
     const GLuint firstTexture = makeTexture(1, kFirstTexel, GL_NEAREST);
     const GLuint secondTexture = makeTexture(2, kSecondTexel, 0);
@@ -429,7 +571,10 @@ int main() {
     glcb::Pipeline textured;
     textured.program = app.dev.program(twoTextures(), &error);
     textured.depthTest = false;  // drawn over the fill, at the same depth
-    if (!fill.program || !integrate.program || !textured.program) {
+    glcb::Pipeline flat;
+    flat.program = app.dev.program(placedColour(), &error);
+    flat.depthTest = false;
+    if (!fill.program || !integrate.program || !textured.program || !flat.program) {
         emscripten_set_window_title(("FAIL | program: " + error).c_str());
         return 1;
     }
@@ -439,7 +584,29 @@ int main() {
     const glcb::PipelineId pOverlay = app.dev.createPipeline(overlay);
     const glcb::PipelineId pIntegrate = app.dev.createPipeline(integrate);
     const glcb::PipelineId pTextured = app.dev.createPipeline(textured);
+    const glcb::PipelineId pFlat = app.dev.createPipeline(flat);
+    glcb::Pipeline wire = flat;
+    wire.wireframe = true;
+    const glcb::PipelineId pWire = app.dev.createPipeline(wire);
+    glcb::Pipeline clamped = flat;
+    clamped.depthClamp = true;
+    const glcb::PipelineId pClamped = app.dev.createPipeline(clamped);
+    glcb::Pipeline behind = flat;
+    behind.depthTest = true;
+    behind.depthFunc = GL_ALWAYS;
+    const glcb::PipelineId pBehind = app.dev.createPipeline(behind);
+    glcb::Pipeline pushed = behind;
+    pushed.depthFunc = GL_GREATER;
+    pushed.depthBias = {{0.0f, 1e8f, 0.05f}};
+    const glcb::PipelineId pPushed = app.dev.createPipeline(pushed);
+    pushed.depthBias[2] = 0.0f;
+    const glcb::PipelineId pPushedFreely = app.dev.createPipeline(pushed);
     checkCapabilities(app);
+
+    // Given: zero-to-one depth for the whole run, where the browser has it.
+    // Every other scenario draws at z = 0, which is then on the near plane and
+    // still inside the volume.
+    app.dev.setDepthZeroToOne(true);
 
     app.world.import <glcb::Module>();
     app.world.set<glcb::Gfx>({&app.dev});
@@ -493,6 +660,42 @@ int main() {
         cb.setVertexArray(corner);
         cb.draw(3);
         cb.readPixels(kCornerSlot, 0, 0, 2, 1);
+    });
+
+    // Given: the system of the wireframe scenario. The square's corners are the
+    // centres of pixels (1, 5) and (6, 10).
+    app.world.system("DrawWire").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, mainPass);
+        cb.setPipeline(pWire);
+        cb.setUniforms(0, placed(kWire, -0.5f, 0.0f, 2.5f * 2 / kCanvas, 0.0f));
+        cb.setVertexArray(square);
+        cb.draw(6);
+        cb.readPixels(kWireSlot, 4, 5, 2, 3);
+    });
+
+    // Given: the system of the three depth scenarios, each on its own rows of
+    // two columns: clip control, depth clamp, then the two halves of the bias
+    app.world.system("DrawDepth").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, mainPass);
+        cb.setVertexArray(square);
+        cb.setPipeline(pFlat);
+        cb.setUniforms(0, depthBlock(kInFront, 0, -0.5f));
+        cb.draw(6);
+        cb.setPipeline(pClamped);
+        cb.setUniforms(0, depthBlock(kBeyond, 2, 2.0f));
+        cb.draw(6);
+        cb.setPipeline(pBehind);
+        cb.setUniforms(0, depthBlock(kBehind, 4, 0.5f));
+        cb.draw(6);
+        cb.setUniforms(0, depthBlock(kBehind, 6, 0.5f));
+        cb.draw(6);
+        cb.setPipeline(pPushed);
+        cb.setUniforms(0, depthBlock(kPushed, 4, 0.3f));
+        cb.draw(6);
+        cb.setPipeline(pPushedFreely);
+        cb.setUniforms(0, depthBlock(kPushed, 6, 0.3f));
+        cb.draw(6);
+        cb.readPixels(kDepthSlot, kDepthColumn, kDepthRow, 1, 8);
     });
 
     // Given: the system of the feedback scenario

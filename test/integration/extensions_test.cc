@@ -185,6 +185,35 @@ TEST_F(ExtensionsTest, DepthBiasAndClampUseTheirExtensions) {
     EXPECT_EQ(calls("gl.polygonOffset"), 0) << trace();
 }
 
+// Scenario: a pipeline that differs only in its bias clamp sends its own bias
+//   Given a context with EXT_polygon_offset_clamp
+//   And two pipelines with bias (0, 4), one clamped to 0.25 and one not clamped
+//   When one is drawn after the other
+//   Then the clamped offset is issued for each, the clamped one first
+TEST_F(ExtensionsTest, BiasClampAloneIsAChangeOfBias) {
+    // Given
+    glcb::Device dev;
+    glcb::Pipeline clamped;
+    clamped.depthBias = {{0.0f, 4.0f, 0.25f}};
+    glcb::Pipeline free = clamped;
+    free.depthBias[2] = 0.0f;
+    const glcb::PipelineId first = dev.createPipeline(clamped);
+    const glcb::PipelineId second = dev.createPipeline(free);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    cb.setPipeline(first);
+    cb.draw(3);
+    cb.setPipeline(second);
+    cb.draw(3);
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({js("POC.polygonOffsetClampEXT", 0, 4, 0.25), "gl.drawArrays",
+                         js("POC.polygonOffsetClampEXT", 0, 4, 0), "gl.drawArrays"}))
+        << trace();
+}
+
 // Scenario: zero-to-one clip depth is only available with EXT_clip_control
 //   Given one context with the extension and one without
 //   When setDepthZeroToOne(true), then (false), is called on the first

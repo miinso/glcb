@@ -18,7 +18,7 @@ namespace {
 using ::testing::ElementsAreArray;
 
 struct Frame {
-    float offsetScale[4];
+    float place[4];  // offset x, offset y, scale, clip-space z
     float color[4];
 };
 
@@ -28,7 +28,7 @@ glcb::ProgramDesc flatColour() {
         "#version 300 es\n"
         "layout(location = 0) in vec3 a_pos;\n"
         "uniform Frame { vec4 os; vec4 color; };\n"
-        "void main() { gl_Position = vec4(a_pos.xy * os.z + os.xy, a_pos.z, 1.0); }\n";
+        "void main() { gl_Position = vec4(a_pos.xy * os.z + os.xy, os.w, 1.0); }\n";
     desc.fragment =
         "#version 300 es\n"
         "precision highp float;\n"
@@ -206,44 +206,118 @@ TEST_F(AngleExtensionsTest, WireframeLeavesInteriorsEmpty) {
     EXPECT_THAT(pixel(48, 20), ElementsAreArray({0, 0, 255, 255}));
 }
 
-// Scenario: zero-to-one clip depth is accepted by the driver
+// Scenario: zero-to-one depth moves the near plane to z = 0
 //   Given a device whose backend offers clip control
-//   When zero-to-one depth is switched on and off again
-//   Then both calls succeed without a GL error
-TEST_F(AngleExtensionsTest, ClipControlIsAccepted) {
+//   When a quad at z = -0.5 is drawn in red with the default depth
+//   And again in a new frame after zero-to-one depth is switched on
+//   Then the first frame shows the quad
+//   And the second shows the clear colour: the quad lies in front of the near plane
+TEST_F(AngleExtensionsTest, ZeroToOneDepthClipsWhatLiesBelowZero) {
+    // Given
     glcb::Device dev(realgl::angleApi());
     if (!dev.caps().clipControl) {
         GTEST_SKIP() << "this backend does not offer clip control";
     }
+    const GLuint vao = quad();
+    glcb::Pipeline fill;
+    fill.program = dev.program(flatColour());
+    const glcb::PipelineId pipeline = dev.createPipeline(fill);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(pipeline);
+    cb.setUniforms(0, Frame{{0, 0, 1, -0.5f}, {1, 0, 0, 1}});
+    cb.setVertexArray(vao);
+    cb.drawIndexed(6);
+
+    // When
+    dev.submit(bluePass(), cb);
+    const std::vector<int> minusOneToOne = pixel(32, 32);
     EXPECT_TRUE(dev.setDepthZeroToOne(true));
+    dev.submit(bluePass(), cb);
+    const std::vector<int> zeroToOne = pixel(32, 32);
+
+    // Then
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
-    EXPECT_TRUE(dev.setDepthZeroToOne(false));
+    EXPECT_THAT(minusOneToOne, ElementsAreArray({255, 0, 0, 255}));
+    EXPECT_THAT(zeroToOne, ElementsAreArray({0, 0, 255, 255}));
 }
 
-// Scenario: a clamped depth bias and depth clamp are accepted by the driver
-//   Given a device whose backend offers both
-//   When the quad is drawn with a pipeline that uses them
-//   Then the draw succeeds and the pixel is drawn
-TEST_F(AngleExtensionsTest, DepthBiasClampAndDepthClampAreAccepted) {
+// Scenario: depth clamp draws what lies beyond the far plane
+//   Given a device whose backend offers depth clamp
+//   When a quad at z = 2 is drawn on the left half without depth clamp
+//   And on the right half with it
+//   Then the left half shows the clear colour and the right half the quad
+TEST_F(AngleExtensionsTest, DepthClampDrawsWhatLiesBeyondTheFarPlane) {
+    // Given
     glcb::Device dev(realgl::angleApi());
-    if (!dev.caps().polygonOffsetClamp || !dev.caps().depthClamp) {
-        GTEST_SKIP() << "this backend does not offer both";
+    if (!dev.caps().depthClamp) {
+        GTEST_SKIP() << "this backend does not offer depth clamp";
     }
     const GLuint vao = quad();
-    glcb::Pipeline p;
-    p.program = dev.program(flatColour());
-    p.depthClamp = true;
-    p.depthBias = {{-1.0f, -1.0f, -0.01f}};
+    glcb::Pipeline clipped;
+    clipped.program = dev.program(flatColour());
+    clipped.depthTest = false;  // a clamped fragment sits on the far plane, where the clear value is
+    glcb::Pipeline clamped = clipped;
+    clamped.depthClamp = true;
 
+    // When
     glcb::CommandBuffer cb(dev.caps().uboAlign);
-    cb.setPipeline(dev.createPipeline(p));
-    cb.setUniforms(0, Frame{{0, 0, 1, 0}, {0, 1, 0, 1}});
     cb.setVertexArray(vao);
+    cb.setPipeline(dev.createPipeline(clipped));
+    cb.setUniforms(0, Frame{{-0.5f, 0, 0.5f, 2}, {1, 0, 0, 1}});
+    cb.drawIndexed(6);
+    cb.setPipeline(dev.createPipeline(clamped));
+    cb.setUniforms(0, Frame{{0.5f, 0, 0.5f, 2}, {0, 1, 0, 1}});
     cb.drawIndexed(6);
     dev.submit(bluePass(), cb);
 
+    // Then
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
-    EXPECT_THAT(pixel(32, 32), ElementsAreArray({0, 255, 0, 255}));
+    EXPECT_THAT(pixel(16, 32), ElementsAreArray({0, 0, 255, 255}));
+    EXPECT_THAT(pixel(48, 32), ElementsAreArray({0, 255, 0, 255}));
+}
+
+// Scenario: a depth bias stops at its clamp
+//   Given a device whose backend offers the clamped depth bias
+//   And a red quad at z = 0.5 in the depth buffer, across the whole target
+//   When a green quad at z = 0.3 that passes only where it is farther is drawn
+//       on the left half with a huge bias away from the viewer clamped to 0.05
+//   And on the right half with the same bias and no clamp
+//   Then the left half stays red: the clamped bias does not carry it past the red quad
+//   And the right half is green
+TEST_F(AngleExtensionsTest, DepthBiasStopsAtItsClamp) {
+    // Given
+    glcb::Device dev(realgl::angleApi());
+    if (!dev.caps().polygonOffsetClamp) {
+        GTEST_SKIP() << "this backend does not offer the clamped depth bias";
+    }
+    const GLuint vao = quad();
+    glcb::Pipeline behind;
+    behind.program = dev.program(flatColour());
+    behind.depthFunc = GL_ALWAYS;
+    glcb::Pipeline pushed = behind;
+    pushed.depthFunc = GL_GREATER;
+    pushed.depthBias = {{0.0f, 1e8f, 0.05f}};
+    glcb::Pipeline pushedFreely = pushed;
+    pushedFreely.depthBias[2] = 0.0f;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setVertexArray(vao);
+    cb.setPipeline(dev.createPipeline(behind));
+    cb.setUniforms(0, Frame{{0, 0, 1, 0.5f}, {1, 0, 0, 1}});
+    cb.drawIndexed(6);
+
+    // When
+    cb.setPipeline(dev.createPipeline(pushed));
+    cb.setUniforms(0, Frame{{-0.5f, 0, 0.5f, 0.3f}, {0, 1, 0, 1}});
+    cb.drawIndexed(6);
+    cb.setPipeline(dev.createPipeline(pushedFreely));
+    cb.setUniforms(0, Frame{{0.5f, 0, 0.5f, 0.3f}, {0, 1, 0, 1}});
+    cb.drawIndexed(6);
+    dev.submit(bluePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(pixel(16, 32), ElementsAreArray({255, 0, 0, 255}));
+    EXPECT_THAT(pixel(48, 32), ElementsAreArray({0, 255, 0, 255}));
 }
 
 }  // namespace
