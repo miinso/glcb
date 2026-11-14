@@ -45,10 +45,10 @@ jobs:
           path: ~/.cache/bazel
           key: bazel-coverage-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
       - run: bazel coverage //test/unit/... //test/integration/...
-      # Report only for now: the summary script has so far been checked against
-      # hand-run gcov, not against Bazel's own report. Gate with --fail-under
-      # once the two agree.
-      - run: python3 tools/coverage.py --show-branches
+      # Gates on line coverage. Branches are reported but not gated: Bazel's
+      # report counts the compiler's exception edges as branches and does not
+      # say which ones they are, so 100% is not reachable there.
+      - run: python3 tools/coverage.py --show-branches --fail-under 100
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-lcov
@@ -59,8 +59,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-tidy
-      - run: npm install -g @bazel/buildifier
-      - run: buildifier -mode=check -lint=warn -r .
+      - run: npx --yes @bazel/buildifier@8.2.1 -mode=check -lint=warn -r .
       - uses: actions/cache@v4
         with:
           path: ~/.cache/bazel

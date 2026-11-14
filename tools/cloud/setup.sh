@@ -21,8 +21,10 @@ $sudo apt-get install -y -qq --no-install-recommends \
     clang-tidy libegl1 libgles2 libgl1-mesa-dri python3-pip
 
 # Bazel through bazelisk (.bazelversion picks the release) and buildifier.
-command -v bazel >/dev/null 2>&1 || npm install -g @bazel/bazelisk
-command -v buildifier >/dev/null 2>&1 || npm install -g @bazel/buildifier
+# A global npm install needs root unless npm's prefix is user-owned.
+npm_global() { npm install -g "$1" || $sudo npm install -g "$1"; }
+command -v bazel >/dev/null 2>&1 || npm_global @bazel/bazelisk
+command -v buildifier >/dev/null 2>&1 || npm_global @bazel/buildifier
 
 # clangd for `clangd --check` (compile_commands.json comes from tools/compile_commands.py).
 command -v clangd >/dev/null 2>&1 || pip install --break-system-packages clangd
