@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -11,6 +12,15 @@ concurrency:
 
 permissions:
   contents: read
+
+# Caching is bazel-contrib/setup-bazel's, in three parts per job:
+#   bazelisk    the Bazel release .bazelversion names
+#   repository  what the modules download (for wasm: the Emscripten toolchain)
+#   disk        action outputs; saved again whenever a BUILD or MODULE file
+#               changes, and restored from the nearest older one otherwise
+# cache-version puts each job in a namespace of its own: the jobs fetch
+# different repositories, and a shared key would keep whichever finished
+# first. Only runs on main save; pull requests restore what main saved.
 
 jobs:
   test:
@@ -27,29 +37,35 @@ jobs:
           - name: asan
             flags: "--config=asan"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Mesa software EGL/GLES for the real_gl tier
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libegl1 libgles2 libgl1-mesa-dri
-      - uses: actions/cache@v4
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
-          path: ~/.cache/bazel
-          key: bazel-${{ matrix.name }}-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+          bazelisk-cache: true
+          repository-cache: true
+          disk-cache: ${{ matrix.name }}
+          cache-version: ${{ github.job }}
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - run: bazel test //... ${{ matrix.flags }}
 
   coverage:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
-          path: ~/.cache/bazel
-          key: bazel-coverage-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+          bazelisk-cache: true
+          repository-cache: true
+          disk-cache: true
+          cache-version: ${{ github.job }}
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - run: bazel coverage //test/unit/... //test/integration/...
       # Gates on line coverage. Branches are reported but not gated: Bazel's
       # report counts the compiler's exception edges as branches and does not
       # say which ones they are, so 100% is not reachable there.
       - run: python3 tools/coverage.py --show-branches --fail-under 100
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage-lcov
           path: bazel-out/_coverage/_coverage_report.dat
@@ -57,34 +73,43 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-tidy
       - run: npx --yes @bazel/buildifier@8.2.1 -mode=check -lint=warn -r .
-      - uses: actions/cache@v4
+      # No disk cache: this job only asks Bazel for its compile commands.
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
-          path: ~/.cache/bazel
-          key: bazel-lint-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+          bazelisk-cache: true
+          repository-cache: true
+          cache-version: ${{ github.job }}
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - run: python3 tools/compile_commands.py
       - run: python3 tools/tidy.py
 
   replay:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
-          path: ~/.cache/bazel
-          key: bazel-replay-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+          bazelisk-cache: true
+          repository-cache: true
+          disk-cache: true
+          cache-version: ${{ github.job }}
+          cache-save: ${{ github.event_name != 'pull_request' }}
       - run: tools/replay/run.sh
 
   wasm:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
-          path: ~/.cache/bazel
-          key: bazel-wasm-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+          bazelisk-cache: true
+          repository-cache: true
+          disk-cache: true
+          cache-version: ${{ github.job }}
+          cache-save: ${{ github.event_name != 'pull_request' }}
       # Builds every target tagged "wasm" with emcc, runs the unit suites in
       # node and the smoke page in headless Chrome.
       - run: tools/wasm/run.sh
