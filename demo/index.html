@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- The same particle simulation twice: plain GL as it is written for desktop
+     GLES, and the same Flecs systems through glcb. Serve the workspace root
+     over HTTP after `bazel build --config=wasm //demo:demo_wasm`. -->
+<meta charset="utf-8">
+<title>glcb: the same simulation, twice</title>
+<style>
+  body { margin: 0; padding: 16px; background: #0b0d12; color: #d7dbe6; font: 15px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p { margin: 0 0 14px; color: #9aa3b5; max-width: 70ch; }
+  .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  h2 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
+  iframe { width: 100%; aspect-ratio: 512 / 680; border: 1px solid #232838; border-radius: 6px; }
+</style>
+<h1>65536 particles, stepped on the GPU, written twice</h1>
+<p>Both sides run the same simulation by transform feedback, draw it, and read some particles back every frame.
+   The left side is plain GL, the way it is written and tested against a desktop GLES driver.
+   The right side is the same systems recording into glcb.</p>
+<div class="panes">
+  <div><h2>Plain GL (works on desktop)</h2><iframe src="pane.html?mode=raw"></iframe></div>
+  <div><h2>glcb</h2><iframe src="pane.html?mode=glcb"></iframe></div>
+</div>

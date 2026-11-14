@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- One side of the demo: //demo:demo_wasm in the mode the query string names. -->
+<meta charset="utf-8">
+<title>glcb demo pane</title>
+<style>
+  body { margin: 0; background: #0b0d12; color: #d7dbe6; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  canvas { display: block; width: 100%; aspect-ratio: 1; background: #000; }
+  pre { margin: 0; padding: 10px 12px; white-space: pre-wrap; }
+  body[data-errors]:not([data-errors="0"]) pre { color: #ff8a80; }
+</style>
+<canvas id="canvas" width="512" height="512"></canvas>
+<pre id="hud">starting</pre>
+<script>
+  const canvas = document.getElementById('canvas');
+  canvas.addEventListener('pointermove', (e) => {
+    const r = canvas.getBoundingClientRect();
+    window.pointerX = ((e.clientX - r.left) / r.width) * 2 - 1;
+    window.pointerY = 1 - ((e.clientY - r.top) / r.height) * 2;
+  });
+  canvas.addEventListener('pointerleave', () => { window.pointerX = window.pointerY = undefined; });
+</script>
+<script src="../bazel-bin/demo/demo.js"></script>
