@@ -48,6 +48,19 @@ jobs:
           cache-version: ${{ github.job }}
           cache-save: ${{ github.event_name != 'pull_request' }}
       - run: bazel test //... ${{ matrix.flags }}
+      - name: DIAGNOSTIC where the Bazel run spent its time
+        if: always()
+        run: |
+          ls -l /home/runner/.bazel/external | grep -c -- '->' || true
+          for d in /home/runner/.bazel/external/*/; do [ -L "${d%/}" ] || du -sm "${d%/}"; done | sort -rn | head -15
+          python3 - <<'PY'
+          import glob, gzip, json
+          for path in glob.glob("/home/runner/.bazel/command.profile.gz"):
+              ev = json.load(gzip.open(path))["traceEvents"]
+              xs = sorted((e for e in ev if e.get("ph") == "X" and e.get("dur", 0) > 1000000), key=lambda e: -e["dur"])
+              for e in xs[:60]:
+                  print("%7.2fs  %-28s %s" % (e["dur"] / 1e6, e.get("cat", "")[:28], e["name"][:140]))
+          PY
 
   coverage:
     runs-on: ubuntu-24.04
@@ -84,6 +97,19 @@ jobs:
           cache-version: ${{ github.job }}
           cache-save: ${{ github.event_name != 'pull_request' }}
       - run: python3 tools/compile_commands.py
+      - name: DIAGNOSTIC where the Bazel run spent its time
+        if: always()
+        run: |
+          ls -l /home/runner/.bazel/external | grep -c -- '->' || true
+          for d in /home/runner/.bazel/external/*/; do [ -L "${d%/}" ] || du -sm "${d%/}"; done | sort -rn | head -15
+          python3 - <<'PY'
+          import glob, gzip, json
+          for path in glob.glob("/home/runner/.bazel/command.profile.gz"):
+              ev = json.load(gzip.open(path))["traceEvents"]
+              xs = sorted((e for e in ev if e.get("ph") == "X" and e.get("dur", 0) > 1000000), key=lambda e: -e["dur"])
+              for e in xs[:60]:
+                  print("%7.2fs  %-28s %s" % (e["dur"] / 1e6, e.get("cat", "")[:28], e["name"][:140]))
+          PY
       - run: python3 tools/tidy.py
 
   replay:
