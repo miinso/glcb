@@ -17,7 +17,7 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
 | `test/wasm/` | The library built by emcc: a page that draws through the Flecs module on a browser's WebGL2 context and reads a pixel back |
-| `tools/wasm/` | Builds the targets tagged `wasm`, runs the unit suites in node and the smoke page in headless Chrome |
+| `tools/wasm/` | `node_test.bzl`: the test rule that runs an emcc-built program under node. `run.sh`: the wasm tests, the tag checks and the smoke page in headless Chrome |
 
 ## How the tests are grown
 
@@ -39,12 +39,16 @@ Optional extensions reach the device through `glcb::ext::Api`, a table of entry 
 ## WebAssembly
 
     bazel build --config=wasm //...   # only the targets tagged "wasm", built by emcc (emsdk module)
-    tools/wasm/run.sh                 # builds them, runs the unit suites in node and the smoke page in headless Chrome
+    bazel test --config=wasm //...    # and their tests, run under node
+    tools/wasm/run.sh                 # the tests, the tag checks and the smoke page in headless Chrome
 
-Targets tagged `wasm` are `wasm_cc_binary` rules; `.bazelrc` filters them out of every other build, so `bazel test //...` never runs the Emscripten toolchain. The `emsdk` module is still resolved there, which costs a host build a few small module downloads, not the compiler, node or Python. There are two kinds:
+Targets tagged `wasm` are built by emcc; `.bazelrc` filters them out of every other build and test run, so `bazel test //...` never runs the Emscripten toolchain. The `emsdk` module is still resolved there, which costs a host build a few small module downloads, not the compiler, node or Python. There are three kinds:
 
-- `//test/unit:<suite>_wasm`: each GL-free unit suite again, as `<suite>.js` + `<suite>.wasm`. They run as they are: `node bazel-bin/test/unit/stream_test.js`.
+- `//test/unit:<suite>_wasm`: each GL-free unit suite again, built by emcc (`<suite>_wasm_bin`: `<suite>.js` + `<suite>.wasm`) and run under node as a Bazel test. Arguments pass through: `--test_arg=--gtest_filter=Stream.*`. Bazel's own `--test_filter`, sharding and per-case XML do not reach the suite (it sees neither the environment nor the host's files).
+- `//test/wasm:exit_status_wasm`: the case for the test rule itself (`tools/wasm/node_test.bzl`): a program's exit status reaches the test. Its counterpart `exit_status_mismatch` has to fail, so it is tagged `manual` and `tools/wasm/run.sh` runs it and requires the failure.
 - `//test/wasm:smoke_wasm`: recorder, device and Flecs module against Emscripten's own GL headers. `test/wasm/smoke.html` runs it: one triangle over a 16 x 16 canvas, the centre pixel read back through `readPixels`, the result in the page title.
+
+`tools/wasm/run.sh` also checks the tags themselves: the targets and tests a plain build selects and those `--config=wasm` selects add up to everything, and every rule that builds or runs WebAssembly carries the tag.
 
 All of them are single-threaded (`threads = "off"`), like the page they target; googletest keys on that too. A program that creates a Flecs world needs more than emcc's default 64 KB stack (`-sSTACK_SIZE=1mb` on the smoke).
 

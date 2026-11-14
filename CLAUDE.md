@@ -41,8 +41,8 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. Header-only C++17 with a F
     bazel test //... -c opt                            # NDEBUG: death tests compile out
     bazel coverage //test/... && python3 tools/coverage.py --show-branches
     tools/replay/run.sh                                # mock trace replayed in headless Chrome
-    bazel build --config=wasm //...                    # the targets tagged "wasm", built by emcc
-    tools/wasm/run.sh                                  # those, run: unit suites in node, smoke page in headless Chrome
+    bazel test --config=wasm //...                     # the targets tagged "wasm": built by emcc, tests run under node
+    tools/wasm/run.sh                                  # those tests, the tag checks, and the smoke page in headless Chrome
     python3 tools/compile_commands.py && python3 tools/tidy.py
     buildifier -lint=fix -r . && buildifier -mode=check -lint=warn -r .
 
@@ -53,7 +53,8 @@ Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy rep
 - `test/mock_gl` logs every GL call as a WebGL2 JavaScript statement. The same log is what the browser replay executes, so a mock function must log valid JavaScript (or a `native.` line for calls WebGL2 does not have, which makes that trace unreplayable on purpose).
 - `GLCB_WEBGL_EXT=1` stands for an Emscripten build in the mock (`//test/mock_gl:mock_gl`); `mock_gl_core` is native GLES 3.0. Code that differs between the two needs a case in both `test/integration/core_profile_test.cc` and a WebGL-side suite.
 - WebGL2 rejects call sequences native GLES accepts: a buffer bound as a transform feedback target must not be bound anywhere else, and a buffer cannot change between index and non-index use. `test/real_gl` and the replay exist to catch these.
-- Targets tagged `wasm` are built only by `--config=wasm`; `.bazelrc` filters them out everywhere else. A new GL-free unit suite gets its `_wasm` twin from the `UNITS` table in `test/unit/BUILD.bazel`. Keep them `threads = "off"`: googletest links `-pthread` otherwise, against objects built without it.
+- Targets tagged `wasm` are built and tested only by `--config=wasm`; `.bazelrc` filters them out everywhere else, builds and tests separately. Every `wasm_cc_binary` and `wasm_node_test` needs the tag (`tools/wasm/run.sh` checks). A new GL-free unit suite gets its `_wasm` twin from the `UNITS` table in `test/unit/BUILD.bazel`. Keep them `threads = "off"`: googletest links `-pthread` otherwise, against objects built without it.
+- A suite under node sees neither the environment nor the host's files: no `--test_filter`, no sharding, no per-case XML. Pass `--test_arg=--gtest_filter=...`.
 - A wasm program that creates a Flecs world needs `-sSTACK_SIZE` above emcc's 64 KB default, or world creation overflows the stack.
 - A page that waits for a GPU fence cannot be timed with Chrome's `--virtual-time-budget` (it passes or fails by luck); `tools/wasm/page.js` waits on the real clock.
 - The `real_gl` tier is Linux x86_64 only for now (prebuilt ANGLE from `miinso/gl-boilerplate`, Mesa llvmpipe).
