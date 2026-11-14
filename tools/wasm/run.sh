@@ -23,7 +23,7 @@ command -v node >/dev/null 2>&1 || { echo "no node found (tools/wasm/page.js nee
 
 status=0
 if log="$(bazel test --config=wasm //... 2>&1)"; then
-    echo "$log" | grep -E '^//.* PASSED|^Executed'
+    echo "$log" | grep -E '^//.* PASSED|^Executed|Elapsed time|processes:'
 else
     echo "$log"
     status=1
