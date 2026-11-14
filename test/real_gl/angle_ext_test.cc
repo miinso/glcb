@@ -1,9 +1,9 @@
 // Feature: optional extensions on a real driver. In a WebGL-compatible ANGLE
 // context an extension is off until it is requested, as in a browser; the
 // device requests what it can use through an injected entry-point table.
-#include "test/real_gl/angle_ext.h"
 #include "test/real_gl/headless.h"
 
+#include "glcb/angle.h"
 #include "glcb/glcb.h"
 
 #include <gmock/gmock.h>
@@ -95,13 +95,13 @@ protected:
 //   Then multi-draw is enabled in the context and reported in the caps
 TEST_F(AngleExtensionsTest, DeviceRequestsMultiDraw) {
     // Given
-    ASSERT_FALSE(realgl::hasExtension("GL_ANGLE_multi_draw"));
+    ASSERT_FALSE(glcb::angle::has("GL_ANGLE_multi_draw"));
 
     // When
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
 
     // Then
-    EXPECT_TRUE(realgl::hasExtension("GL_ANGLE_multi_draw"));
+    EXPECT_TRUE(glcb::angle::has("GL_ANGLE_multi_draw"));
     EXPECT_TRUE(dev.caps().multiDraw);
 }
 
@@ -132,12 +132,12 @@ TEST_F(AngleExtensionsTest, CapabilitiesMatchWhatTheDriverOffers) {
     // Given
     std::string offered;
     for (Row& row : rows) {
-        row.offered = realgl::offersExtension(row.nativeName);
+        row.offered = glcb::angle::offers(row.nativeName);
         if (row.offered) offered += std::string(" ") + row.nativeName;
     }
 
     // When
-    const glcb::Device dev(realgl::angleApi());
+    const glcb::Device dev(glcb::angle::api(eglGetProcAddress));
 
     // Then
     for (const Row& row : rows) EXPECT_EQ(dev.caps().*row.capability, row.offered) << row.nativeName;
@@ -150,7 +150,7 @@ TEST_F(AngleExtensionsTest, CapabilitiesMatchWhatTheDriverOffers) {
 //   Then the context still has multi-draw off and the caps say so
 TEST_F(AngleExtensionsTest, DefaultDeviceLeavesExtensionsOff) {
     glcb::Device dev;
-    EXPECT_FALSE(realgl::hasExtension("GL_ANGLE_multi_draw"));
+    EXPECT_FALSE(glcb::angle::has("GL_ANGLE_multi_draw"));
     EXPECT_FALSE(dev.caps().multiDraw);
 }
 
@@ -160,7 +160,7 @@ TEST_F(AngleExtensionsTest, DefaultDeviceLeavesExtensionsOff) {
 //   Then a pixel in each triangle is red
 TEST_F(AngleExtensionsTest, MultiDrawDrawsEveryRange) {
     // Given
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     ASSERT_TRUE(dev.caps().multiDraw);
     const GLuint vao = quad();
     glcb::Pipeline fill;
@@ -188,7 +188,7 @@ TEST_F(AngleExtensionsTest, MultiDrawDrawsEveryRange) {
 //   When the quad is drawn with a wireframe pipeline in white
 //   Then a pixel inside a triangle keeps the clear colour
 TEST_F(AngleExtensionsTest, WireframeLeavesInteriorsEmpty) {
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     if (!dev.caps().polygonMode) {
         GTEST_SKIP() << "this backend does not offer polygon mode";
     }
@@ -216,7 +216,7 @@ TEST_F(AngleExtensionsTest, WireframeLeavesInteriorsEmpty) {
 //   And the second shows the clear colour: the quad lies in front of the near plane
 TEST_F(AngleExtensionsTest, ZeroToOneDepthClipsWhatLiesBelowZero) {
     // Given
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     if (!dev.caps().clipControl) {
         GTEST_SKIP() << "this backend does not offer clip control";
     }
@@ -250,7 +250,7 @@ TEST_F(AngleExtensionsTest, ZeroToOneDepthClipsWhatLiesBelowZero) {
 //   Then the left half shows the clear colour and the right half the quad
 TEST_F(AngleExtensionsTest, DepthClampDrawsWhatLiesBeyondTheFarPlane) {
     // Given
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     if (!dev.caps().depthClamp) {
         GTEST_SKIP() << "this backend does not offer depth clamp";
     }
@@ -288,7 +288,7 @@ TEST_F(AngleExtensionsTest, DepthClampDrawsWhatLiesBeyondTheFarPlane) {
 //   And the right half is green
 TEST_F(AngleExtensionsTest, DepthBiasStopsAtItsClamp) {
     // Given
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     if (!dev.caps().polygonOffsetClamp) {
         GTEST_SKIP() << "this backend does not offer the clamped depth bias";
     }
@@ -333,7 +333,7 @@ TEST_F(AngleExtensionsTest, DepthBiasStopsAtItsClamp) {
 //   And a slot no pass used still reports zero
 TEST_F(AngleExtensionsTest, TimedPassReportsItsGpuTime) {
     // Given
-    glcb::Device dev(realgl::angleApi());
+    glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     if (!dev.caps().timerQuery) {
         GTEST_SKIP() << "this backend does not offer timer queries";
     }

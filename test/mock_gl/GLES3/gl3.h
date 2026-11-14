@@ -20,6 +20,7 @@ typedef unsigned GLbitfield;
 typedef float GLfloat;
 typedef unsigned char GLboolean;
 typedef char GLchar;
+typedef unsigned char GLubyte;
 typedef uint64_t GLuint64;
 typedef struct __GLsync* GLsync;
 typedef ptrdiff_t GLsizeiptr;
@@ -49,6 +50,7 @@ enum : unsigned {
     GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
     GL_INTERLEAVED_ATTRIBS = 0x8C8C, GL_SEPARATE_ATTRIBS = 0x8C8D,
     GL_INVALID_INDEX = 0xFFFFFFFFu,
+    GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
 };
 
 // What the fake context supports and how its queries answer.
@@ -56,6 +58,9 @@ struct MockGl {
     bool multiDraw = true, clipControl = true, polygonOffsetClamp = true,
          polygonMode = true, depthClamp = true, timerQuery = false,
          colorBufferFloat = true, floatBlend = true, textureFloatLinear = true;
+    // A native context's extension strings: those that are on, and those ANGLE
+    // would turn on when asked (GL_REQUESTABLE_EXTENSIONS_ANGLE).
+    std::vector<std::string> extensions, requestable;
     bool queryReady = false;       // GL_QUERY_RESULT_AVAILABLE
     unsigned queryResultNs = 0;    // GL_QUERY_RESULT
     bool gpuDisjoint = false;      // GL_GPU_DISJOINT_EXT
@@ -123,7 +128,16 @@ inline void copyLog(const char* text, GLsizei bufSize, GLsizei* length, GLchar* 
 inline void glGetIntegerv(GLenum pname, GLint* v) {
     if (pname == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) *v = g_gl.uboAlign;
     else if (pname == 0x8FBB /* GL_GPU_DISJOINT_EXT */) *v = g_gl.gpuDisjoint;
+    else if (pname == GL_NUM_EXTENSIONS) *v = GLint(g_gl.extensions.size());
+    else if (pname == 0x93A9 /* GL_NUM_REQUESTABLE_EXTENSIONS_ANGLE */) *v = GLint(g_gl.requestable.size());
     else *v = 0;
+}
+inline const GLubyte* glGetStringi(GLenum name, GLuint index) {
+    const std::vector<std::string>* list = nullptr;
+    if (name == GL_EXTENSIONS) list = &g_gl.extensions;
+    if (name == 0x93A8 /* GL_REQUESTABLE_EXTENSIONS_ANGLE */) list = &g_gl.requestable;
+    if (!list || index >= list->size()) return nullptr;
+    return reinterpret_cast<const GLubyte*>((*list)[index].c_str());
 }
 inline void glGenBuffers(GLsizei n, GLuint* b) {
     for (GLsizei i = 0; i < n; ++i) {

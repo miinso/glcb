@@ -107,8 +107,8 @@ struct Caps {
 };
 
 // Optional extensions reach the device through a table of entry points, so a
-// native GLES backend can supply its own (see test/real_gl/angle_ext.h for
-// ANGLE). A null entry means the feature is unavailable.
+// native GLES backend can supply its own (angle.h has ANGLE's). A null entry
+// means the feature is unavailable.
 namespace ext {
 constexpr GLenum kDepthClamp  = 0x864F;  // GL_DEPTH_CLAMP_EXT
 constexpr GLenum kTimeElapsed = 0x88BF;  // GL_TIME_ELAPSED_EXT
