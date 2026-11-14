@@ -19,8 +19,10 @@ TEST(IndexStride, MatchesTheIndexType) {
 // Scenario: GL takes the first index as a byte offset disguised as a pointer
 //   Given 16-bit indices
 //   Then first index 3 is byte offset 6, and first index 0 is the null offset
+//   And with 8-bit indices the offset is the index itself
 TEST(IndexOffset, IsFirstIndexTimesStride) {
     EXPECT_EQ(glcb::indexOffset(3, GL_UNSIGNED_SHORT), reinterpret_cast<const void*>(uintptr_t{6}));
+    EXPECT_EQ(glcb::indexOffset(3, GL_UNSIGNED_BYTE), reinterpret_cast<const void*>(uintptr_t{3}));
     EXPECT_EQ(glcb::indexOffset(5, GL_UNSIGNED_INT), reinterpret_cast<const void*>(uintptr_t{20}));
     EXPECT_EQ(glcb::indexOffset(0, GL_UNSIGNED_INT), nullptr);
 }
