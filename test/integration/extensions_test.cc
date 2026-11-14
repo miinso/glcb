@@ -309,6 +309,29 @@ TEST_F(TimerTest, PendingQueriesAreBoundedAndResolveLater) {
     EXPECT_EQ(calls("gl.beginQuery"), 5) << trace();
 }
 
+// Scenario: the first timer slot times its pass like any other
+//   Given a context with EXT_disjoint_timer_query_webgl2
+//   When a pass on timer slot 0 is submitted, the GPU reports 3,000,000 ns and the pass is submitted again
+//   Then a query was started for it and gpuMs(0) is 3.0
+TEST_F(TimerTest, SlotZeroIsATimerSlot) {
+    // Given
+    g_gl.timerQuery = true;
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    glcb::PassDesc first = pass();
+    first.timer = 0;
+
+    // When
+    dev.submit(first, cb);
+    g_gl.queryReady = true;
+    g_gl.queryResultNs = 3000000;
+    dev.submit(first, cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.beginQuery"), 2) << trace();
+    EXPECT_DOUBLE_EQ(dev.gpuMs(0), 3.0);
+}
+
 // Scenario: a disjoint GPU event invalidates the measurement
 //   Given a finished query and a context reporting GPU_DISJOINT
 //   When the result is polled
