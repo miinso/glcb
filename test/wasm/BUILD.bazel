@@ -1,0 +1,48 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+# The library on the toolchain it is written for: built by emcc against
+# Emscripten's own GL headers and run on a browser's WebGL2 context.
+#
+#   bazel build --config=wasm //test/wasm/...
+#   tools/wasm/run.sh                              # builds, then runs smoke.html in headless Chrome
+
+WARNINGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wshadow",
+]
+
+# Only ever built through :smoke_wasm, which switches to the wasm platform.
+cc_binary(
+    name = "smoke",
+    testonly = True,
+    srcs = ["smoke.cc"],
+    copts = WARNINGS,
+    linkopts = [
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        # Flecs: creating a world overflows emcc's default 64 KB stack.
+        "-sSTACK_SIZE=1mb",
+    ],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = ["//glcb:glcb_flecs"],
+)
+
+# Scenario: the recorder, the device and the Flecs module build for the browser
+#   Given a program that draws through the Flecs module on a WebGL2 context
+#   When it is built with --config=wasm
+#   Then emcc compiles the library against Emscripten's GL headers
+#   And every GL and WebGL extension entry point it calls resolves at link time
+wasm_cc_binary(
+    name = "smoke_wasm",
+    testonly = True,
+    cc_target = ":smoke",
+    outputs = [
+        "smoke.js",
+        "smoke.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
+)

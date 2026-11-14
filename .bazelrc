@@ -1,6 +1,13 @@
 build --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
 test --test_output=errors
 
+# Targets tagged "wasm" are built by emcc and only on request:
+#   bazel build --config=wasm //...
+# Everything else leaves them out, so a host build never runs the Emscripten
+# toolchain.
+build --build_tag_filters=-wasm
+build:wasm --build_tag_filters=wasm
+
 # bazel test --config=asan //...
 build:asan --copt=-fsanitize=address,undefined --copt=-fno-omit-frame-pointer --copt=-g
 build:asan --linkopt=-fsanitize=address,undefined
