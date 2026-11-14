@@ -58,6 +58,8 @@ constexpr uint8_t kBeyond[4] = {255, 153, 0, 255};
 constexpr uint8_t kInFront[4] = {153, 0, 255, 255};
 constexpr uint8_t kBehind[4] = {0, 102, 51, 255};
 constexpr uint8_t kPushed[4] = {204, 204, 0, 255};
+constexpr int kTimedDraws = 500;                       // the canvas, drawn over this often in the timed pass
+constexpr uint32_t kDrawingTimer = 0, kEmptyTimer = 1;  // GPU timer slots
 constexpr int kDepthColumn = 9, kDepthRow = 4;  // the four depth blocks are 2 x 2, stacked upwards from here
 
 struct Frame {
@@ -92,11 +94,14 @@ struct App {
     glcb::Device dev;
     flecs::world world;
     int frames = 0;
+    int timedAt = 0;             // the frame the drawing pass first had a GPU time
+    double quickestEmptyMs = 0;  // the shortest GPU time the empty pass has had: one slow sample says little
+    double startMs = 0;          // the page's clock when the main loop was set up
     Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
         textured{"textures"}, wire{"wireframe"}, clip{"clip control"}, clamp{"depth clamp"}, bias{"depth bias clamp"},
-        feedback{"feedback buffer"};
-    std::array<Verdict*, 10> verdicts() {
-        return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback}};
+        feedback{"feedback buffer"}, timer{"GPU timer"};
+    std::array<Verdict*, 11> verdicts() {
+        return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback, &timer}};
     }
 };
 
@@ -384,6 +389,40 @@ void checkFeedback(App& app) {
     else app.feedback.text += "is " + list(got, 12) + ", expected " + list(kQuadMovedUp, 12);
 }
 
+// Scenario: a timed pass reports how long the GPU took
+//   Given a device on the WebGL2 context of the page's canvas
+//   And a pass on timer slot 0 in which a system draws over the whole canvas
+//     500 times, and a pass on timer slot 1 that no system records into
+//   When the world progresses until the first has a time, and four frames more
+//   Then with timer queries the pass that draws took at least ten times as
+//     long as the quickest empty pass
+//   And no more than has passed on the page's clock since the first frame
+//   But without them no time is ever reported
+void checkTimer(App& app) {
+    const double drawing = app.dev.gpuMs(kDrawingTimer), empty = app.dev.gpuMs(kEmptyTimer);
+    if (!app.dev.caps().timerQuery) {
+        app.timer.known = true;
+        app.timer.pass = drawing == 0.0 && empty == 0.0;
+        app.timer.text = std::string("no EXT_disjoint_timer_query_webgl2: ") +
+                         (app.timer.pass ? "no GPU time reported" : "a GPU time was reported all the same");
+        return;
+    }
+    if (empty > 0.0 && (app.quickestEmptyMs == 0.0 || empty < app.quickestEmptyMs)) app.quickestEmptyMs = empty;
+    if (drawing == 0.0) return;
+    if (!app.timedAt) app.timedAt = app.frames;
+    if (app.frames < app.timedAt + 4) return;  // the empty pass's results from those frames arrive too
+
+    // Then
+    const double passed = emscripten_get_now() - app.startMs;
+    app.timer.known = true;
+    const bool longer = drawing > 10 * app.quickestEmptyMs;
+    app.timer.pass = longer && drawing <= passed;
+    app.timer.text = "frame " + std::to_string(app.timedAt) + ": the pass that draws took " + std::to_string(drawing) +
+                     " ms of GPU time, an empty pass " + std::to_string(app.quickestEmptyMs) + " ms";
+    if (!longer) app.timer.text += ", expected the first to take ten times as long";
+    if (drawing > passed) app.timer.text += ", but only " + std::to_string(passed) + " ms have passed";
+}
+
 void frame(void* arg) {
     App& app = *static_cast<App*>(arg);
 
@@ -397,6 +436,7 @@ void frame(void* arg) {
     if (!app.wire.known) checkWire(app);
     if (!app.clip.known) checkDepth(app);
     if (!app.feedback.known) checkFeedback(app);
+    if (!app.timer.known) checkTimer(app);
     bool allKnown = true;
     for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
     if (!allKnown && app.frames < kMaxFrames) return;
@@ -406,7 +446,7 @@ void frame(void* arg) {
     bool pass = error == GL_NO_ERROR;
     std::string parts;
     for (Verdict* v : app.verdicts()) {
-        if (!v->known) v->text = std::string(v->what) + ": no readback after " + std::to_string(kMaxFrames) + " frames";
+        if (!v->known) v->text = std::string(v->what) + ": nothing after " + std::to_string(kMaxFrames) + " frames";
         pass = pass && v->pass;
         parts += v->text + " | ";
     }
@@ -613,10 +653,20 @@ int main() {
     glcb::Pass sim;
     sim.desc.raster = false;
     sim.order = 0;
+    glcb::Pass timed;
+    timed.desc.width = timed.desc.height = kCanvas;
+    timed.desc.timer = int32_t(kDrawingTimer);
+    timed.order = 1;
+    glcb::Pass idle;
+    idle.desc.raster = false;
+    idle.desc.timer = int32_t(kEmptyTimer);
+    idle.order = 2;
     glcb::Pass main;
     main.desc.width = main.desc.height = kCanvas;
-    main.order = 1;
+    main.order = 3;  // clears what the timed pass drew
     const flecs::entity simPass = app.world.entity("SimPass").set<glcb::Pass>(sim);
+    const flecs::entity timedPass = app.world.entity("TimedPass").set<glcb::Pass>(timed);
+    app.world.entity("IdlePass").set<glcb::Pass>(idle);
     const flecs::entity mainPass = app.world.entity("MainPass").set<glcb::Pass>(main);
 
     // Given: the system of the pixel scenario
@@ -711,5 +761,15 @@ int main() {
         cb.readBuffer(kFeedbackSlot, b, 0, sizeof kQuad);
     });
 
+    // Given: the system of the timer scenario
+    app.world.system("DrawOften").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, timedPass);
+        cb.setPipeline(pOverlay);
+        cb.setUniforms(0, Frame{{0.0f, 0.0f, 0.0f, 1.0f}});
+        cb.setVertexArray(coversCanvas);
+        cb.draw(3, 0, kTimedDraws);
+    });
+
+    app.startMs = emscripten_get_now();
     emscripten_set_main_loop_arg(frame, &app, 0, true);
 }

@@ -9,8 +9,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -318,6 +320,62 @@ TEST_F(AngleExtensionsTest, DepthBiasStopsAtItsClamp) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
     EXPECT_THAT(pixel(16, 32), ElementsAreArray({255, 0, 0, 255}));
     EXPECT_THAT(pixel(48, 32), ElementsAreArray({0, 255, 0, 255}));
+}
+
+// Scenario: a timed pass reports how long the GPU took
+//   Given a device whose backend offers timer queries
+//   And a pass on timer slot 0 that draws a quad over the target 2000 times
+//   And a pass on timer slot 1 that draws nothing
+//   When both are submitted, frame after frame, until the first has a result
+//       and for four frames more
+//   Then the pass that draws took at least ten times as long as the quickest empty pass
+//   And no more than has passed on the clock since the first frame
+//   And a slot no pass used still reports zero
+TEST_F(AngleExtensionsTest, TimedPassReportsItsGpuTime) {
+    // Given
+    glcb::Device dev(realgl::angleApi());
+    if (!dev.caps().timerQuery) {
+        GTEST_SKIP() << "this backend does not offer timer queries";
+    }
+    const GLuint vao = quad();
+    glcb::Pipeline fill;
+    fill.program = dev.program(flatColour());
+    fill.depthTest = false;
+    glcb::CommandBuffer heavy(dev.caps().uboAlign);
+    heavy.setPipeline(dev.createPipeline(fill));
+    heavy.setUniforms(0, Frame{{0, 0, 1, 0}, {1, 0, 0, 1}});
+    heavy.setVertexArray(vao);
+    heavy.drawIndexed(6, 0, 2000);
+    const glcb::CommandBuffer nothing(dev.caps().uboAlign);
+    glcb::PassDesc drawing = bluePass();
+    drawing.timer = 0;
+    glcb::PassDesc empty = bluePass();
+    empty.timer = 1;
+
+    // When
+    const auto start = std::chrono::steady_clock::now();
+    int frames = 0;
+    double quickestEmptyMs = 0.0;  // one slow sample of an empty pass says little
+    const auto frame = [&] {
+        dev.submit(drawing, heavy);
+        dev.submit(empty, nothing);
+        const double ms = dev.gpuMs(1);
+        if (ms > 0.0 && (quickestEmptyMs == 0.0 || ms < quickestEmptyMs)) quickestEmptyMs = ms;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ++frames;
+    };
+    while (dev.gpuMs(0) == 0.0 && frames < 500) frame();
+    for (int i = 0; i < 4; ++i) frame();  // the empty pass's results from those frames arrive too
+    const double passedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_GT(dev.gpuMs(0), 0.0) << "no result after " << frames << " frames";
+    EXPECT_GT(dev.gpuMs(0), 10 * quickestEmptyMs);
+    EXPECT_LE(dev.gpuMs(0), passedMs);
+    EXPECT_EQ(dev.gpuMs(2), 0.0);
+    GTEST_LOG_(INFO) << "after " << frames << " frames: drawing " << dev.gpuMs(0) << " ms, empty " << quickestEmptyMs
+                     << " ms";
 }
 
 }  // namespace
