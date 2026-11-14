@@ -1,9 +1,9 @@
 // Feature: the library on a real GLES 3.0 driver, under WebGL validation.
 // The mock shows what the device sends; this shows that a real WebGL-rules
 // context accepts it and produces the right bytes and pixels.
-#include "test/real_gl/angle_ext.h"
 #include "test/real_gl/headless.h"
 
+#include "glcb/angle.h"
 #include "glcb/glcb.h"
 #include "glcb/shader.h"
 
@@ -180,7 +180,7 @@ std::unique_ptr<realgl::Headless> WebGlCompatTest::context;
 //   Then it reports OpenGL ES 3.0 and has GL_ANGLE_webgl_compatibility enabled
 TEST_F(WebGlCompatTest, ContextIsEs30WithWebGlValidation) {
     EXPECT_THAT(reinterpret_cast<const char*>(glGetString(GL_VERSION)), HasSubstr("OpenGL ES 3.0"));
-    EXPECT_TRUE(realgl::hasExtension("GL_ANGLE_webgl_compatibility"));
+    EXPECT_TRUE(glcb::angle::has("GL_ANGLE_webgl_compatibility"));
 }
 
 // Scenario: an assembled chain compiles and links on a real compiler

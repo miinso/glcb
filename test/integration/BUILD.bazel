@@ -58,3 +58,16 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "angle_test",
+    size = "small",
+    srcs = ["angle_test.cc"],
+    copts = WARNINGS,
+    tags = ["integration"],
+    deps = [
+        "//glcb:angle",
+        "//test:gl_test_core",
+        "@googletest//:gtest_main",
+    ],
+)

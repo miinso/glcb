@@ -53,24 +53,11 @@ cc_test(
     tags = ["real_gl"],
     target_compatible_with = LINUX,
     deps = [
-        ":angle_ext",
         ":headless",
         "//glcb",
+        "//glcb:angle",
         "//glcb:shader",
         "@googletest//:gtest_main",
-    ],
-)
-
-# ANGLE's implementation of the extension entry points the device takes.
-cc_library(
-    name = "angle_ext",
-    testonly = True,
-    hdrs = ["angle_ext.h"],
-    target_compatible_with = LINUX,
-    deps = [
-        ":headless",
-        "//glcb",
-        "//glcb:ext_names",
     ],
 )
 
@@ -82,9 +69,9 @@ cc_test(
     tags = ["real_gl"],
     target_compatible_with = LINUX,
     deps = [
-        ":angle_ext",
         ":headless",
         "//glcb",
+        "//glcb:angle",
         "@googletest//:gtest_main",
     ],
 )

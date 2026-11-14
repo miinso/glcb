@@ -88,6 +88,16 @@ cc_library(
     ],
 )
 
+# The extension table for a context made by ANGLE: the desktop target.
+cc_library(
+    name = "angle",
+    hdrs = ["angle.h"],
+    deps = [
+        ":ext_names",
+        ":glcb",
+    ],
+)
+
 cc_library(
     name = "glcb_flecs",
     hdrs = ["glcb_flecs.h"],

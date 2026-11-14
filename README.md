@@ -10,10 +10,11 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `glcb/program_desc.h` | Unit: plain-data description of a GL program and its cache key; `feedbackProgram(chain)` |
 | `glcb/program.h` | Builds a GL program from a description: compile, link, transform feedback varyings, fixed bindings |
 | `glcb/glcb.h` | Recorder (`CommandBuffer`) and replayer (`Device`) built from the units: state filter, per-submit UBO, program cache, transform feedback, async readback, optional WebGL2 extensions |
+| `glcb/angle.h` | The extension table for a context made by ANGLE, the desktop target: `glcb::Device dev(glcb::angle::api(eglGetProcAddress))`. Requests each extension the context offers and finds the entry points through the application's loader |
 | `glcb/glcb_flecs.h` | Flecs v4 module: one stream per pass per stage, replay in a `Submit` phase |
 | `glcb/shader.h` | Fuses a chain of pointwise stages into one transform-feedback vertex shader, with a cache key |
 | `test/unit/` | Small cases, one unit per suite |
-| `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0 |
+| `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0, and `angle_test` runs ANGLE's extension table against a fake loader |
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
 | `test/wasm/` | The library built by emcc: a page that compares the device's capabilities with the browser's extension list, draws (plain, indexed and multi-draw) and runs transform feedback through the Flecs module on that WebGL2 context, and reads pixels and a buffer back |
@@ -34,7 +35,7 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 
 The `real_gl` tests use the prebuilt ANGLE and glad2 from `miinso/gl-boilerplate` (fetched by git, see `MODULE.bazel`). They are Linux x86_64 only for now, running ANGLE's GLES backend on the system EGL (Mesa llvmpipe works, no display needed). The context is created with `EGL_ANGLE_create_context_webgl_compatibility`, so WebGL2's stricter rules are enforced natively.
 
-Optional extensions reach the device through `glcb::ext::Api`, a table of entry points: WebGL's under Emscripten, empty by default elsewhere, and `test/real_gl/angle_ext.h` for ANGLE (it requests each extension first, as a browser would). On this backend ANGLE does not offer polygon mode, so that one test reports SKIPPED.
+Optional extensions reach the device through `glcb::ext::Api`, a table of entry points: WebGL's under Emscripten, empty by default elsewhere, and `glcb/angle.h` for ANGLE (it requests each extension first, as a browser would; these tests hand it `eglGetProcAddress`). On this backend ANGLE does not offer polygon mode, so that one test reports SKIPPED.
 
 ## WebAssembly
 
