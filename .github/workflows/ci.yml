@@ -43,8 +43,13 @@ jobs:
             flags: "--config=asan"
     steps:
       - uses: actions/checkout@v7
+      # The image has Mesa's drivers but not its EGL and GLES libraries
+      # (163 kB). They install from the package lists the image came with;
+      # `apt-get update` (8 s) only runs if those have gone stale.
       - name: Mesa software EGL/GLES for the real_gl tier
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libegl1 libgles2 libgl1-mesa-dri
+        run: |
+          install() { sudo apt-get install -y -qq --no-install-recommends libegl1 libgles2 libgl1-mesa-dri; }
+          install || { sudo apt-get update -qq && install; }
       - uses: bazel-contrib/setup-bazel@0.19.2
         with:
           bazelrc: common --repo_env=PATH=/usr/bin:/bin
@@ -81,7 +86,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-tidy
+      # No apt here: the image has clang-tidy-18, which tools/tidy.py finds.
       - run: npx --yes @bazel/buildifier@8.2.1 -mode=check -lint=warn -r .
       # No disk cache: this job only asks Bazel for its compile commands.
       - uses: bazel-contrib/setup-bazel@0.19.2
