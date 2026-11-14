@@ -29,6 +29,43 @@ protected:
     }
 };
 
+// Scenario: each capability follows its own extension
+//   Given a context that offers every optional extension but one
+//   When a device is created
+//   Then the capability of that one is off
+//   And every other capability is on
+TEST_F(ExtensionsTest, EachCapabilityFollowsItsOwnExtension) {
+    struct Row {
+        const char* name;
+        bool MockGl::*offered;
+        bool glcb::Caps::*capability;
+    };
+    const Row rows[] = {
+        {"WEBGL_multi_draw", &MockGl::multiDraw, &glcb::Caps::multiDraw},
+        {"EXT_clip_control", &MockGl::clipControl, &glcb::Caps::clipControl},
+        {"EXT_polygon_offset_clamp", &MockGl::polygonOffsetClamp, &glcb::Caps::polygonOffsetClamp},
+        {"WEBGL_polygon_mode", &MockGl::polygonMode, &glcb::Caps::polygonMode},
+        {"EXT_depth_clamp", &MockGl::depthClamp, &glcb::Caps::depthClamp},
+        {"EXT_disjoint_timer_query_webgl2", &MockGl::timerQuery, &glcb::Caps::timerQuery},
+        {"EXT_color_buffer_float", &MockGl::colorBufferFloat, &glcb::Caps::colorBufferFloat},
+        {"EXT_float_blend", &MockGl::floatBlend, &glcb::Caps::floatBlend},
+        {"OES_texture_float_linear", &MockGl::textureFloatLinear, &glcb::Caps::textureFloatLinear},
+    };
+    for (const Row& missing : rows) {
+        // Given
+        g_gl = MockGl{};
+        g_gl.timerQuery = true;  // the fake context leaves this one off by default
+        g_gl.*missing.offered = false;
+
+        // When
+        const glcb::Device dev;
+
+        // Then
+        for (const Row& row : rows)
+            EXPECT_EQ(dev.caps().*row.capability, &row != &missing) << row.name << ", on a context without " << missing.name;
+    }
+}
+
 // Scenario: WEBGL_multi_draw collapses sub-draws into one call
 //   Given a context with WEBGL_multi_draw
 //   When two index ranges are recorded with multiDrawIndexed and submitted

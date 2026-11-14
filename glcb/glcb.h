@@ -73,6 +73,7 @@
 #include "arena.h"
 #include "cache.h"
 #include "cached.h"
+#include "ext_names.h"
 #include "program.h"
 #include "program_desc.h"
 #include "readback.h"
@@ -114,8 +115,8 @@ constexpr GLenum kTimeElapsed = 0x88BF;  // GL_TIME_ELAPSED_EXT
 constexpr GLenum kGpuDisjoint = 0x8FBB;  // GL_GPU_DISJOINT_EXT
 
 struct Api {
-    // Turns the extension on. Takes the WebGL name ("WEBGL_multi_draw");
-    // true if the extension can be used from now on.
+    // Turns the extension on. Takes the WebGL name ("WEBGL_multi_draw", see
+    // webglExtensionName); true if the extension can be used from now on.
     bool (*enable)(const char* webglName) = nullptr;
     void (*multiDrawElements)(GLenum mode, const GLsizei* counts, GLenum type, const void* const* offsets,
                               GLsizei drawCount) = nullptr;
@@ -128,10 +129,11 @@ struct Api {
 // WebGL extensions have to be enabled before use, some through their own call.
 inline bool enableWebGl(const char* name) {
     const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
-    if (!std::strcmp(name, "WEBGL_multi_draw")) return emscripten_webgl_enable_WEBGL_multi_draw(context);
-    if (!std::strcmp(name, "EXT_clip_control")) return emscripten_webgl_enable_EXT_clip_control(context);
-    if (!std::strcmp(name, "EXT_polygon_offset_clamp")) return emscripten_webgl_enable_EXT_polygon_offset_clamp(context);
-    if (!std::strcmp(name, "WEBGL_polygon_mode")) return emscripten_webgl_enable_WEBGL_polygon_mode(context);
+    const auto is = [name](Extension e) { return !std::strcmp(name, webglExtensionName(e)); };
+    if (is(Extension::MultiDraw)) return emscripten_webgl_enable_WEBGL_multi_draw(context);
+    if (is(Extension::ClipControl)) return emscripten_webgl_enable_EXT_clip_control(context);
+    if (is(Extension::PolygonOffsetClamp)) return emscripten_webgl_enable_EXT_polygon_offset_clamp(context);
+    if (is(Extension::PolygonMode)) return emscripten_webgl_enable_WEBGL_polygon_mode(context);
     return emscripten_webgl_enable_extension(context, name);
 }
 #endif
@@ -369,15 +371,15 @@ public:
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &a);
         caps_.uboAlign           = uint32_t(a);
         // A capability that works through an entry point also needs that entry point.
-        caps_.multiDraw          = enable("WEBGL_multi_draw") && ext_.multiDrawElements;
-        caps_.clipControl        = enable("EXT_clip_control") && ext_.clipControl;
-        caps_.polygonOffsetClamp = enable("EXT_polygon_offset_clamp") && ext_.polygonOffsetClamp;
-        caps_.polygonMode        = enable("WEBGL_polygon_mode") && ext_.polygonMode;
-        caps_.depthClamp         = enable("EXT_depth_clamp");
-        caps_.timerQuery         = enable("EXT_disjoint_timer_query_webgl2");
-        caps_.colorBufferFloat   = enable("EXT_color_buffer_float");
-        caps_.floatBlend         = enable("EXT_float_blend");
-        caps_.textureFloatLinear = enable("OES_texture_float_linear");
+        caps_.multiDraw          = enable(Extension::MultiDraw) && ext_.multiDrawElements;
+        caps_.clipControl        = enable(Extension::ClipControl) && ext_.clipControl;
+        caps_.polygonOffsetClamp = enable(Extension::PolygonOffsetClamp) && ext_.polygonOffsetClamp;
+        caps_.polygonMode        = enable(Extension::PolygonMode) && ext_.polygonMode;
+        caps_.depthClamp         = enable(Extension::DepthClamp);
+        caps_.timerQuery         = enable(Extension::TimerQuery);
+        caps_.colorBufferFloat   = enable(Extension::ColorBufferFloat);
+        caps_.floatBlend         = enable(Extension::FloatBlend);
+        caps_.textureFloatLinear = enable(Extension::TextureFloatLinear);
         glGenBuffers(1, &frameUbo_);
         invalidate();
     }  // LCOV_EXCL_BR_LINE: unwinding only
@@ -462,7 +464,7 @@ public:
 private:
     static constexpr uint32_t kRing = 4;
 
-    bool enable(const char* webglName) const { return ext_.enable && ext_.enable(webglName); }
+    bool enable(Extension e) const { return ext_.enable && ext_.enable(webglExtensionName(e)); }
 
     struct TextureBinding {
         GLenum target;

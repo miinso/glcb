@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -100,6 +101,46 @@ TEST_F(AngleExtensionsTest, DeviceRequestsMultiDraw) {
     // Then
     EXPECT_TRUE(realgl::hasExtension("GL_ANGLE_multi_draw"));
     EXPECT_TRUE(dev.caps().multiDraw);
+}
+
+// Scenario: each capability is on exactly when the driver offers its extension
+//   Given a fresh WebGL-compatible context, and which of the nine optional
+//       extensions it has on or offers on request
+//   When a device is created with ANGLE's entry points
+//   Then each capability is on if its extension was offered and off if not
+//   And at least one was offered, so something was compared
+TEST_F(AngleExtensionsTest, CapabilitiesMatchWhatTheDriverOffers) {
+    struct Row {
+        const char* nativeName;
+        bool glcb::Caps::*capability;
+        bool offered;
+    };
+    Row rows[] = {
+        {"GL_ANGLE_multi_draw", &glcb::Caps::multiDraw, false},
+        {"GL_EXT_clip_control", &glcb::Caps::clipControl, false},
+        {"GL_EXT_polygon_offset_clamp", &glcb::Caps::polygonOffsetClamp, false},
+        {"GL_ANGLE_polygon_mode", &glcb::Caps::polygonMode, false},
+        {"GL_EXT_depth_clamp", &glcb::Caps::depthClamp, false},
+        {"GL_EXT_disjoint_timer_query", &glcb::Caps::timerQuery, false},
+        {"GL_EXT_color_buffer_float", &glcb::Caps::colorBufferFloat, false},
+        {"GL_EXT_float_blend", &glcb::Caps::floatBlend, false},
+        {"GL_OES_texture_float_linear", &glcb::Caps::textureFloatLinear, false},
+    };
+
+    // Given
+    std::string offered;
+    for (Row& row : rows) {
+        row.offered = realgl::offersExtension(row.nativeName);
+        if (row.offered) offered += std::string(" ") + row.nativeName;
+    }
+
+    // When
+    const glcb::Device dev(realgl::angleApi());
+
+    // Then
+    for (const Row& row : rows) EXPECT_EQ(dev.caps().*row.capability, row.offered) << row.nativeName;
+    EXPECT_FALSE(offered.empty()) << "the driver offers none of them: nothing was compared";
+    GTEST_LOG_(INFO) << "offered:" << offered;
 }
 
 // Scenario: without the entry points nothing is requested

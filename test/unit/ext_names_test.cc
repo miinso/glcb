@@ -1,10 +1,46 @@
-// Unit: glcb::nativeExtensionName, WebGL extension name -> the name a native
-// GLES driver (ANGLE included) lists it under.
+// Unit: the names of the optional extensions. glcb::webglExtensionName gives
+// the name a WebGL2 context lists an extension under; glcb::nativeExtensionName
+// turns that into the name a native GLES driver (ANGLE included) uses.
 #include "glcb/ext_names.h"
 
 #include <gtest/gtest.h>
 
+#include <set>
+#include <string>
+
 namespace {
+
+// Scenario: every optional extension goes by its WebGL registry name
+//   Given the extensions the device can use
+//   Then each is named as the WebGL extension registry spells it
+TEST(WebGlExtensionName, IsTheRegistryName) {
+    using glcb::Extension;
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::MultiDraw), "WEBGL_multi_draw");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::ClipControl), "EXT_clip_control");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::PolygonOffsetClamp), "EXT_polygon_offset_clamp");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::PolygonMode), "WEBGL_polygon_mode");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::DepthClamp), "EXT_depth_clamp");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::TimerQuery), "EXT_disjoint_timer_query_webgl2");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::ColorBufferFloat), "EXT_color_buffer_float");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::FloatBlend), "EXT_float_blend");
+    EXPECT_STREQ(glcb::webglExtensionName(Extension::TextureFloatLinear), "OES_texture_float_linear");
+}
+
+// Scenario: the list of optional extensions has no gap and no duplicate
+//   Given the number of optional extensions
+//   When each of them is asked for its name
+//   Then there are nine different names
+TEST(WebGlExtensionName, EveryExtensionHasItsOwnName) {
+    // Given
+    ASSERT_EQ(glcb::kExtensionCount, 9u);
+
+    // When
+    std::set<std::string> names;
+    for (size_t i = 0; i < glcb::kExtensionCount; ++i) names.insert(glcb::webglExtensionName(glcb::Extension(i)));
+
+    // Then
+    EXPECT_EQ(names.size(), 9u);
+}
 
 // Scenario: most extensions keep their name and gain the GL_ prefix
 TEST(NativeExtensionName, PrefixesOrdinaryNames) {
