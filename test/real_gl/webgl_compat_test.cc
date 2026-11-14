@@ -10,6 +10,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -60,6 +61,39 @@ glcb::ProgramDesc flatColour() {
         "void main() { o = color; }\n";
     desc.blocks = {{"Frame", 0}};
     return desc;
+}
+
+// A program that shows one texture on the left half of a 64-pixel-wide
+// target and another on the right, with its samplers on units 1 and 2.
+glcb::ProgramDesc twoTextures() {
+    glcb::ProgramDesc desc;
+    desc.vertex =
+        "#version 300 es\n"
+        "layout(location = 0) in vec3 a_pos;\n"
+        "void main() { gl_Position = vec4(a_pos, 1.0); }\n";
+    desc.fragment =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform sampler2D u_left;\n"
+        "uniform sampler2D u_right;\n"
+        "out vec4 o;\n"
+        "void main() { o = gl_FragCoord.x < 32.0 ? texture(u_left, vec2(0.5)) : texture(u_right, vec2(0.5)); }\n";
+    desc.samplers = {{"u_left", 1}, {"u_right", 2}};
+    return desc;
+}
+
+// A `width` x 1 RGBA8 texture of one colour. `minFilter` 0 keeps the default,
+// which needs mipmaps this texture does not have once it is wider than 1.
+GLuint makeTexture(GLsizei width, const std::array<uint8_t, 4>& rgba, GLint minFilter) {
+    std::vector<uint8_t> texels;
+    for (GLsizei i = 0; i < width; ++i) texels.insert(texels.end(), rgba.begin(), rgba.end());
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+    if (minFilter) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return t;
 }
 
 GLuint makeBuffer(GLenum target, const void* data, GLsizeiptr bytes) {
@@ -348,6 +382,48 @@ TEST_F(WebGlCompatTest, RasterPassDrawsWhatWasRecorded) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
     EXPECT_THAT(pixel(16, 16), ElementsAreArray({255, 0, 0, 255}));
     EXPECT_THAT(pixel(48, 48), ElementsAreArray({0, 0, 255, 255}));
+}
+
+// Scenario: a draw samples the textures bound to its units
+//   Given a yellow texture that is complete on its own
+//   And a cyan texture that is only complete through a sampler object
+//   And a program that shows unit 1 on the left half and unit 2 on the right
+//   When a stream binds the yellow texture to unit 1, the cyan texture and the
+//       sampler to unit 2, and draws a full-screen quad
+//   Then the left half is yellow and the right half is cyan
+TEST_F(WebGlCompatTest, DrawSamplesTheTexturesBoundToItsUnits) {
+    // Given
+    const GLuint yellow = makeTexture(1, {{255, 204, 0, 255}}, GL_NEAREST);
+    const GLuint cyan = makeTexture(2, {{0, 204, 255, 255}}, 0);
+    GLuint nearest = 0;
+    glGenSamplers(1, &nearest);
+    glSamplerParameteri(nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glcb::Device dev;
+    const GLuint positions = makeBuffer(GL_ARRAY_BUFFER, kQuadMovedUp, sizeof kQuadMovedUp);
+    const uint32_t indexData[6] = {0, 1, 2, 0, 2, 3};
+    const GLuint indices = makeBuffer(GL_ELEMENT_ARRAY_BUFFER, indexData, sizeof indexData);
+    const GLuint vao = makeVertexArray(positions, indices);
+    glcb::Pipeline textured;
+    textured.program = dev.program(twoTextures());
+    ASSERT_NE(textured.program, 0u);
+    const glcb::PipelineId pipeline = dev.createPipeline(textured);
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(pipeline);
+    cb.setTexture(1, GL_TEXTURE_2D, yellow);
+    cb.setTexture(2, GL_TEXTURE_2D, cyan, nearest);
+    cb.setVertexArray(vao);
+    cb.drawIndexed(6);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 64;
+    dev.submit(pass, cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(pixel(16, 32), ElementsAreArray({255, 204, 0, 255}));
+    EXPECT_THAT(pixel(48, 32), ElementsAreArray({0, 204, 255, 255}));
 }
 
 // Scenario: a capture's result comes back without waiting for the GPU
