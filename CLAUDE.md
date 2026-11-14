@@ -33,6 +33,18 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. Header-only C++17 with a F
 5. Close the loop with coverage. An uncovered line or branch is a missing case, dead code to delete, or, only if no test can reach it, an `LCOV_EXCL_*` marker with the reason on the same line. Branches on `assert(` lines are not counted; contract violations get death tests. Lines must stay at 100% (CI gates on it). In Bazel's report the untaken branches that remain are the compiler's exception edges; a new untaken branch on a line with a condition of yours is a missing case.
 6. Check the tests have teeth: seed a few defects in the new code (flip a condition, drop a call, off by one), confirm a suite fails for each, restore. A survivor is a missing case.
 
+## Commits and pull requests
+
+Conventional Commits, as the `bazel-contrib` repositories write them: `type(scope): summary`, lower case, imperative, no full stop. Pull requests are squash-merged, so the pull request title is the commit title and takes the same form.
+
+    feat: add texture uploads to the command buffer
+    fix(flecs): reset the streams when the stage count changes
+    test(wasm): read a buffer back on the smoke page
+    ci: cache with bazel-contrib/setup-bazel
+    chore(deps): update emsdk to 7.0.1
+
+Types: `feat`, `fix`, `test`, `refactor`, `perf`, `docs`, `build` (Bazel files and toolchains), `ci`, `chore`. The scope is optional: a unit or a tier (`arena`, `flecs`, `wasm`, `real_gl`, `replay`), or `deps` for a version change.
+
 ## Commands
 
     bazel test //...                                   # everything
