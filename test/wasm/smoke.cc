@@ -19,9 +19,16 @@ namespace {
 
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
-constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1;
+constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2;
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
+constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
+constexpr int kLeft = 2, kRight = 14;  // the pixels of the middle row the two wedges below cover
+
+// Two wedges, one from each side edge of the canvas, neither reaching the
+// centre. The index buffer lists the left one first.
+const float kWedges[12] = {-1, -3, -1, 3, -0.5f, 0, 1, -3, 1, 3, 0.5f, 0};
+const uint16_t kWedgeIndices[6] = {0, 1, 2, 3, 4, 5};
 const float kQuad[12] = {-1, -1.25f, 0, 1, -1.25f, 0, 1, 0.75f, 0, -1, 0.75f, 0};
 const float kQuadMovedUp[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};  // + 2 x (0, 0.125, 0)
 
@@ -42,7 +49,7 @@ struct App {
     glcb::Device dev;
     flecs::world world;
     int frames = 0;
-    Verdict capabilities, pixel, feedback;
+    Verdict capabilities, pixel, indexed, feedback;
 };
 
 template <class T>
@@ -57,6 +64,13 @@ std::string list(const T* values, size_t n) {
         out += (i ? "," : "") + v;
     }
     return out;
+}
+
+// Two RGBA8 pixels, equal to within one step per channel.
+bool near(const uint8_t* got, const uint8_t* want) {
+    for (int i = 0; i < 4; ++i)
+        if (std::abs(int(got[i]) - int(want[i])) > 1) return false;
+    return true;
 }
 
 // Scenario: the device turns on the extensions the browser has
@@ -115,12 +129,36 @@ void checkPixel(App& app) {
     if (r.sequence == 0) return;
 
     // Then
-    bool same = r.size == sizeof kColour;
-    for (uint32_t i = 0; same && i < r.size; ++i) same = std::abs(int(r.data[i]) - int(kColour[i])) <= 1;
+    const bool same = r.size == sizeof kColour && near(r.data, kColour);
     app.pixel.known = true;
     app.pixel.pass = same;
     app.pixel.text = "frame " + std::to_string(app.frames) + ": centre pixel " + list(r.data, r.size) +
                      (same ? "" : ", expected " + list(kColour, sizeof kColour));
+}
+
+// Scenario: an indexed draw starts at the index it was given
+//   Given a device on the WebGL2 context of the page's canvas
+//   And 16-bit indices for two wedges, the left one first
+//   And a system that, over the first scenario's fill, draws three indices
+//     from index 3 in a second colour and asks for the middle row
+//   When the world progresses until the readback is delivered
+//   Then the right wedge has the second colour
+//   And the left wedge was not drawn: the fill shows there
+void checkIndexed(App& app) {
+    const glcb::Readback r = app.dev.readback(kRowSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    const bool whole = r.size == uint32_t(kCanvas) * 4;
+    const bool same = whole && near(r.data + kRight * 4, kOverlay) && near(r.data + kLeft * 4, kColour);
+    app.indexed.known = true;
+    app.indexed.pass = same;
+    app.indexed.text = "frame " + std::to_string(app.frames) + ": indexed draw from index 3 ";
+    if (same) app.indexed.text += "coloured the right wedge only";
+    else if (!whole) app.indexed.text += "read " + std::to_string(r.size) + " bytes back, expected 64";
+    else
+        app.indexed.text += "left " + list(r.data + kLeft * 4, 4) + " and right " + list(r.data + kRight * 4, 4) +
+                            ", expected left " + list(kColour, 4) + " and right " + list(kOverlay, 4);
 }
 
 // Scenario: what a chain captured is read back from the GPU
@@ -153,17 +191,20 @@ void frame(void* arg) {
     app.world.progress();
     ++app.frames;
     if (!app.pixel.known) checkPixel(app);
+    if (!app.indexed.known) checkIndexed(app);
     if (!app.feedback.known) checkFeedback(app);
-    if (!(app.pixel.known && app.feedback.known) && app.frames < kMaxFrames) return;
+    if (!(app.pixel.known && app.indexed.known && app.feedback.known) && app.frames < kMaxFrames) return;
 
     // Then: every scenario passed, and none of it raised a GL error
     const std::string late = ": no readback after " + std::to_string(kMaxFrames) + " frames";
     if (!app.pixel.known) app.pixel.text = "centre pixel" + late;
+    if (!app.indexed.known) app.indexed.text = "indexed draw" + late;
     if (!app.feedback.known) app.feedback.text = "feedback buffer" + late;
     const GLenum error = glGetError();
-    const bool pass = app.capabilities.pass && app.pixel.pass && app.feedback.pass && error == GL_NO_ERROR;
+    const bool pass =
+        app.capabilities.pass && app.pixel.pass && app.indexed.pass && app.feedback.pass && error == GL_NO_ERROR;
     const std::string title = std::string(pass ? "PASS" : "FAIL") + " | " + app.capabilities.text + " | " + app.pixel.text +
-                              " | " + app.feedback.text + " | " +
+                              " | " + app.indexed.text + " | " + app.feedback.text + " | " +
                               (error == GL_NO_ERROR ? "0 GL errors" : "GL error " + std::to_string(error));
     emscripten_set_window_title(title.c_str());
     emscripten_cancel_main_loop();
@@ -187,6 +228,20 @@ GLuint makeVertexArray(GLuint buffer, GLint components) {
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, components, GL_FLOAT, GL_FALSE, 0, nullptr);
     glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+    return vao;
+}
+
+// A vertex array of 2D positions drawn through 16-bit indices. The index
+// buffer is one from its first bind on: WebGL does not let a buffer change sides.
+GLuint makeIndexedVertexArray(const float* positions, GLsizeiptr positionBytes, const uint16_t* indices,
+                              GLsizeiptr indexBytes) {
+    const GLuint vao = makeVertexArray(makeBuffer(positions, positionBytes, GL_STATIC_DRAW), 2);
+    GLuint ibo = 0;
+    glGenBuffers(1, &ibo);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indexBytes, indices, GL_STATIC_DRAW);
     glBindVertexArray(0);
     return vao;
 }
@@ -236,6 +291,7 @@ int main() {
 
     const float triangle[] = {-1, -1, 3, -1, -1, 3};  // covers the canvas
     const GLuint coversCanvas = makeVertexArray(makeBuffer(triangle, sizeof triangle, GL_STATIC_DRAW), 2);
+    const GLuint wedges = makeIndexedVertexArray(kWedges, sizeof kWedges, kWedgeIndices, sizeof kWedgeIndices);
     const GLuint a = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_DRAW);
     const GLuint b = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_COPY);
     const GLuint readsA = makeVertexArray(a, 3);
@@ -255,6 +311,9 @@ int main() {
         return 1;
     }
     const glcb::PipelineId pFill = app.dev.createPipeline(fill);
+    glcb::Pipeline overlay = fill;
+    overlay.depthTest = false;  // drawn over the fill, at the same depth
+    const glcb::PipelineId pOverlay = app.dev.createPipeline(overlay);
     const glcb::PipelineId pIntegrate = app.dev.createPipeline(integrate);
     checkCapabilities(app);
 
@@ -277,6 +336,16 @@ int main() {
         cb.setVertexArray(coversCanvas);
         cb.draw(3);
         cb.readPixels(kPixelSlot, kCanvas / 2, kCanvas / 2, 1, 1);
+    });
+
+    // Given: the system of the indexed scenario, after the fill in the same pass
+    app.world.system("DrawIndexed").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, mainPass);
+        cb.setPipeline(pOverlay);
+        cb.setUniforms(0, Frame{{0.2f, 0.6f, 1.0f, 1.0f}});
+        cb.setVertexArray(wedges, GL_UNSIGNED_SHORT);
+        cb.drawIndexed(3, 3);
+        cb.readPixels(kRowSlot, 0, kCanvas / 2, kCanvas, 1);
     });
 
     // Given: the system of the feedback scenario
