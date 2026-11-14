@@ -1,7 +1,7 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 
-# Spike: the same particle simulation in plain GL and through glcb.
+# Spike: one scene drawn by four Flecs systems, calling GL themselves and recording into glcb.
 #
 #   bazel build --config=wasm //demo:demo_wasm
 #   python3 -m http.server 8000        # from the workspace root, then open /demo/index.html

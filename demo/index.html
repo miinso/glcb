@@ -1,22 +1,58 @@
 <!doctype html>
-<!-- The same particle simulation twice: plain GL as it is written for desktop
-     GLES, and the same Flecs systems through glcb. Serve the workspace root
-     over HTTP after `bazel build --config=wasm //demo:demo_wasm`. -->
+<!-- One scene, drawn by the same four Flecs systems twice: calling GL
+     themselves, and recording into glcb. Serve the workspace root over HTTP
+     after `bazel build --config=wasm //demo:demo_wasm`. ?order=3,0,2,1 starts
+     with that system order. -->
 <meta charset="utf-8">
-<title>glcb: the same simulation, twice</title>
+<title>glcb: four systems, any order</title>
 <style>
   body { margin: 0; padding: 16px; background: #0b0d12; color: #d7dbe6; font: 15px/1.5 system-ui, sans-serif; }
   h1 { font-size: 18px; margin: 0 0 4px; }
-  p { margin: 0 0 14px; color: #9aa3b5; max-width: 70ch; }
+  p { margin: 0 0 12px; color: #9aa3b5; max-width: 78ch; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 14px; }
+  button { font: inherit; color: #d7dbe6; background: #1b2030; border: 1px solid #2f3650; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { background: #242b40; }
+  #order { color: #9aa3b5; font: 13px ui-monospace, Menlo, Consolas, monospace; }
   .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
   h2 { font-size: 14px; margin: 0 0 6px; font-weight: 600; }
-  iframe { width: 100%; aspect-ratio: 512 / 680; border: 1px solid #232838; border-radius: 6px; }
+  iframe { width: 100%; aspect-ratio: 512 / 700; border: 1px solid #232838; border-radius: 6px; }
 </style>
-<h1>65536 particles, stepped on the GPU, written twice</h1>
-<p>Both sides run the same simulation by transform feedback, draw it, and read some particles back every frame.
-   The left side is plain GL, the way it is written and tested against a desktop GLES driver.
-   The right side is the same systems recording into glcb.</p>
-<div class="panes">
-  <div><h2>Plain GL (works on desktop)</h2><iframe src="pane.html?mode=raw"></iframe></div>
-  <div><h2>glcb</h2><iframe src="pane.html?mode=glcb"></iframe></div>
+<h1>Four systems draw one frame. Change the order they run in.</h1>
+<p>Sky, Solids, Particles and Panel are four Flecs systems. On the left each one calls GL itself, so the frame is
+   whatever the order of the systems makes it. On the right each one records into glcb: where a layer goes in the
+   frame and what state it draws with are data, and the order of the systems stops mattering.</p>
+<div class="bar">
+  <button id="shuffle">Shuffle the system order</button>
+  <button id="declared">Back to the declared order</button>
+  <span id="order"></span>
 </div>
+<div class="panes">
+  <div><h2>Each system calls GL</h2><iframe id="raw"></iframe></div>
+  <div><h2>Each system records into glcb</h2><iframe id="glcb"></iframe></div>
+</div>
+<script>
+  const names = ['Sky', 'Solids', 'Particles', 'Panel'];
+  const panes = [document.getElementById('raw'), document.getElementById('glcb')];
+  let order = (new URLSearchParams(location.search).get('order') || '0,1,2,3').split(',').map(Number);
+  if (order.length !== 4 || ![0, 1, 2, 3].every((n) => order.includes(n))) order = [0, 1, 2, 3];
+  panes[0].src = 'pane.html?mode=raw&order=' + order.join(',');
+  panes[1].src = 'pane.html?mode=glcb&order=' + order.join(',');
+
+  function show() {
+    document.getElementById('order').textContent = 'systems run: ' + order.map((n) => names[n]).join(' > ');
+    for (const pane of panes) pane.contentWindow.postMessage({ systemOrder: order }, '*');
+  }
+  document.getElementById('shuffle').addEventListener('click', () => {
+    const before = order.join();
+    do {
+      order = order.slice();
+      for (let i = order.length - 1; i > 0; --i) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
+      }
+    } while (order.join() === before);
+    show();
+  });
+  document.getElementById('declared').addEventListener('click', () => { order = [0, 1, 2, 3]; show(); });
+  document.getElementById('order').textContent = 'systems run: ' + order.map((n) => names[n]).join(' > ');
+</script>
