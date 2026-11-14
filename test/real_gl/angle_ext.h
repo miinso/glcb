@@ -45,6 +45,12 @@ inline bool hasExtension(const std::string& nativeName) {
     return detail::listed(GL_EXTENSIONS, GL_NUM_EXTENSIONS, nativeName);
 }
 
+// Whether the current context has `nativeName` on or would turn it on when asked.
+inline bool offersExtension(const std::string& nativeName) {
+    return hasExtension(nativeName) ||
+           detail::listed(detail::kRequestableExtensions, detail::kNumRequestableExtensions, nativeName);
+}
+
 // glcb::ext::Api::enable for ANGLE: true if the extension is on, turning it on
 // first when the context offers it on request.
 inline bool angleEnable(const char* webglName) {

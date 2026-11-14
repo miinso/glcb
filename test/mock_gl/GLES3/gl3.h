@@ -54,7 +54,8 @@ enum : unsigned {
 // What the fake context supports and how its queries answer.
 struct MockGl {
     bool multiDraw = true, clipControl = true, polygonOffsetClamp = true,
-         polygonMode = true, depthClamp = true, timerQuery = false;
+         polygonMode = true, depthClamp = true, timerQuery = false,
+         colorBufferFloat = true, floatBlend = true, textureFloatLinear = true;
     bool queryReady = false;       // GL_QUERY_RESULT_AVAILABLE
     unsigned queryResultNs = 0;    // GL_QUERY_RESULT
     bool gpuDisjoint = false;      // GL_GPU_DISJOINT_EXT

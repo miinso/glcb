@@ -42,7 +42,7 @@ struct App {
     glcb::Device dev;
     flecs::world world;
     int frames = 0;
-    Verdict pixel, feedback;
+    Verdict capabilities, pixel, feedback;
 };
 
 template <class T>
@@ -57,6 +57,51 @@ std::string list(const T* values, size_t n) {
         out += (i ? "," : "") + v;
     }
     return out;
+}
+
+// Scenario: the device turns on the extensions the browser has
+//   Given a WebGL2 context on which nothing has enabled an extension
+//   And the extensions that context lists as supported
+//   When a device is created
+//   Then each optional capability is on exactly when its extension is listed
+//   And at least one of the nine is listed, so something was compared
+void checkCapabilities(App& app) {
+    struct Row {
+        const char* name;
+        bool glcb::Caps::*capability;
+    };
+    const Row rows[] = {
+        {"WEBGL_multi_draw", &glcb::Caps::multiDraw},
+        {"EXT_clip_control", &glcb::Caps::clipControl},
+        {"EXT_polygon_offset_clamp", &glcb::Caps::polygonOffsetClamp},
+        {"WEBGL_polygon_mode", &glcb::Caps::polygonMode},
+        {"EXT_depth_clamp", &glcb::Caps::depthClamp},
+        {"EXT_disjoint_timer_query_webgl2", &glcb::Caps::timerQuery},
+        {"EXT_color_buffer_float", &glcb::Caps::colorBufferFloat},
+        {"EXT_float_blend", &glcb::Caps::floatBlend},
+        {"OES_texture_float_linear", &glcb::Caps::textureFloatLinear},
+    };
+
+    // Given: the browser's own list, names separated by spaces
+    char* list = emscripten_webgl_get_supported_extensions();
+    const std::string supported = std::string(" ") + (list ? list : "") + " ";
+    std::free(list);
+
+    // Then
+    int listed = 0;
+    std::string wrong;
+    for (const Row& row : rows) {
+        const bool has = supported.find(std::string(" ") + row.name + " ") != std::string::npos;
+        listed += has;
+        if (app.dev.caps().*row.capability == has) continue;
+        wrong += std::string(wrong.empty() ? "" : ", ") + row.name +
+                 (has ? " is listed but its capability is off" : " is not listed but its capability is on");
+    }
+    app.capabilities.known = true;
+    app.capabilities.pass = wrong.empty() && listed > 0;
+    if (!wrong.empty()) app.capabilities.text = wrong;
+    else if (listed == 0) app.capabilities.text = "the browser lists none of the 9 optional extensions, nothing compared";
+    else app.capabilities.text = std::to_string(listed) + " of 9 optional extensions listed, each capability agrees";
 }
 
 // Scenario: a triangle drawn through the Flecs module is read back
@@ -116,9 +161,10 @@ void frame(void* arg) {
     if (!app.pixel.known) app.pixel.text = "centre pixel" + late;
     if (!app.feedback.known) app.feedback.text = "feedback buffer" + late;
     const GLenum error = glGetError();
-    const bool pass = app.pixel.pass && app.feedback.pass && error == GL_NO_ERROR;
-    const std::string title = std::string(pass ? "PASS" : "FAIL") + " | " + app.pixel.text + " | " + app.feedback.text +
-                              " | " + (error == GL_NO_ERROR ? "0 GL errors" : "GL error " + std::to_string(error));
+    const bool pass = app.capabilities.pass && app.pixel.pass && app.feedback.pass && error == GL_NO_ERROR;
+    const std::string title = std::string(pass ? "PASS" : "FAIL") + " | " + app.capabilities.text + " | " + app.pixel.text +
+                              " | " + app.feedback.text + " | " +
+                              (error == GL_NO_ERROR ? "0 GL errors" : "GL error " + std::to_string(error));
     emscripten_set_window_title(title.c_str());
     emscripten_cancel_main_loop();
 }
@@ -181,6 +227,7 @@ int main() {
     emscripten_webgl_init_context_attributes(&attributes);
     attributes.majorVersion = 2;
     attributes.antialias = false;
+    attributes.enableExtensionsByDefault = false;  // as on a plain WebGL page: off until asked for
     const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_create_context("#canvas", &attributes);
     if (context <= 0 || emscripten_webgl_make_context_current(context) != EMSCRIPTEN_RESULT_SUCCESS) {
         emscripten_set_window_title("FAIL | no WebGL2 context");
@@ -209,6 +256,7 @@ int main() {
     }
     const glcb::PipelineId pFill = app.dev.createPipeline(fill);
     const glcb::PipelineId pIntegrate = app.dev.createPipeline(integrate);
+    checkCapabilities(app);
 
     app.world.import <glcb::Module>();
     app.world.set<glcb::Gfx>({&app.dev});

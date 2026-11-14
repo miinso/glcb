@@ -42,6 +42,31 @@ TEST_F(CoreProfileTest, AllOptionalCapabilitiesAreOff) {
     EXPECT_THAT(g_log, ::testing::ElementsAre("B[99]=gl.createBuffer();")) << trace();  // its frame UBO, nothing else
 }
 
+// Scenario: the device asks its extension table by WebGL name
+//   Given a table whose enable() notes what it is asked for and grants nothing
+//   When a device is created
+//   Then it was asked for each of the nine optional extensions once, by the
+//       name the WebGL registry gives it
+TEST_F(CoreProfileTest, AsksForEachExtensionByItsWebGlName) {
+    // Given
+    static std::vector<std::string> asked;
+    asked.clear();
+    glcb::ext::Api api;
+    api.enable = [](const char* webglName) {
+        asked.emplace_back(webglName);
+        return false;
+    };
+
+    // When
+    const glcb::Device dev(api);
+
+    // Then
+    EXPECT_THAT(asked, ::testing::UnorderedElementsAre(
+                           "WEBGL_multi_draw", "EXT_clip_control", "EXT_polygon_offset_clamp", "WEBGL_polygon_mode",
+                           "EXT_depth_clamp", "EXT_disjoint_timer_query_webgl2", "EXT_color_buffer_float",
+                           "EXT_float_blend", "OES_texture_float_linear"));
+}
+
 // Scenario: every optional pipeline feature takes its core path
 //   Given a pipeline asking for wireframe, depth clamp and a clamped depth bias
 //   When two index ranges are drawn with multiDrawIndexed in a timed pass
