@@ -7,8 +7,12 @@
 # The builds themselves need more than that. Add to the environment's allowed
 # domains (or use "Full"):
 #   bcr.bazel.build  mirror.bazel.build  releases.bazel.build
-#   storage.googleapis.com               # Bazel's own downloads
-#   nodejs.org                           # only once the Emscripten toolchain is wired in
+#   storage.googleapis.com               # Bazel's own downloads, and the Emscripten binaries
+#   nodejs.org                           # node for emcc (bazel build --config=wasm)
+#
+# A cloud session cannot download GitHub source archives of repositories it
+# was not started with, and the emsdk module is fetched as one. Run
+# tools/cloud/github_archives.sh in the checkout once before the first build.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 

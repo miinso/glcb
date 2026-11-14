@@ -14,6 +14,9 @@
 // order-dependent passes (blending, UI) from single-threaded systems: those
 // always land in stage 0.
 //
+// Emscripten: creating a Flecs world overflows the default 64 KB stack; link
+// with -sSTACK_SIZE=1mb or more.
+//
 //   glcb::Device dev;                                   // after context creation
 //   world.import<glcb::Module>();
 //   world.set<glcb::Gfx>({&dev});

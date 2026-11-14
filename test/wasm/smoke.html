@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Runs //test/wasm:smoke_wasm. The title ends up starting with PASS or FAIL;
+     tools/wasm/run.sh serves this page to headless Chrome and gets the title
+     back on /result. Opened from disk, the report goes nowhere and the title
+     is the result. -->
+<meta charset="utf-8">
+<title>running</title>
+<canvas id="canvas" width="16" height="16"></canvas>
+<script>
+  window.onerror = (message) => { document.title = "FAIL | " + message; };
+  window.onunhandledrejection = (event) => { document.title = "FAIL | " + event.reason; };
+  const report = setInterval(() => {
+    if (!/^(PASS|FAIL)/.test(document.title)) return;
+    clearInterval(report);
+    fetch("/result", { method: "POST", body: document.title }).catch(() => {});
+  }, 20);
+</script>
+<script src="../../bazel-bin/test/wasm/smoke.js"></script>

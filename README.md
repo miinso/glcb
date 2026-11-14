@@ -16,6 +16,8 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0 |
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
+| `test/wasm/` | The library built by emcc: a page that draws through the Flecs module on a browser's WebGL2 context and reads a pixel back |
+| `tools/wasm/` | Builds the targets tagged `wasm`, runs the unit suites in node and the smoke page in headless Chrome |
 
 ## How the tests are grown
 
@@ -33,6 +35,20 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 The `real_gl` tests use the prebuilt ANGLE and glad2 from `miinso/gl-boilerplate` (fetched by git, see `MODULE.bazel`). They are Linux x86_64 only for now, running ANGLE's GLES backend on the system EGL (Mesa llvmpipe works, no display needed). The context is created with `EGL_ANGLE_create_context_webgl_compatibility`, so WebGL2's stricter rules are enforced natively.
 
 Optional extensions reach the device through `glcb::ext::Api`, a table of entry points: WebGL's under Emscripten, empty by default elsewhere, and `test/real_gl/angle_ext.h` for ANGLE (it requests each extension first, as a browser would). On this backend ANGLE does not offer polygon mode, so that one test reports SKIPPED.
+
+## WebAssembly
+
+    bazel build --config=wasm //...   # only the targets tagged "wasm", built by emcc (emsdk module)
+    tools/wasm/run.sh                 # builds them, runs the unit suites in node and the smoke page in headless Chrome
+
+Targets tagged `wasm` are `wasm_cc_binary` rules; `.bazelrc` filters them out of every other build, so `bazel test //...` never runs the Emscripten toolchain. The `emsdk` module is still resolved there, which costs a host build a few small module downloads, not the compiler, node or Python. There are two kinds:
+
+- `//test/unit:<suite>_wasm`: each GL-free unit suite again, as `<suite>.js` + `<suite>.wasm`. They run as they are: `node bazel-bin/test/unit/stream_test.js`.
+- `//test/wasm:smoke_wasm`: recorder, device and Flecs module against Emscripten's own GL headers. `test/wasm/smoke.html` runs it: one triangle over a 16 x 16 canvas, the centre pixel read back through `readPixels`, the result in the page title.
+
+All of them are single-threaded (`threads = "off"`), like the page they target; googletest keys on that too. A program that creates a Flecs world needs more than emcc's default 64 KB stack (`-sSTACK_SIZE=1mb` on the smoke).
+
+`tools/wasm/page.js` waits for the page on the real clock. Chrome's `--virtual-time-budget`, which the replay uses, is no good here: a GPU fence signals after an arbitrary number of virtual frames.
 
 ## Readback
 
@@ -70,10 +86,10 @@ By hand: `bazel run //tools/replay:dump_trace -- "$PWD/tools/replay/trace.js"`, 
 
 ## Working on this repo
 
-`CLAUDE.md` holds the working rules (TDD order, Gherkin comments, coverage markers, commands). `.github/workflows/ci.yml` runs the three test configurations, coverage, lint and the browser replay on every pull request. `tools/cloud/setup.sh` is the setup script for a Claude Code cloud environment, with the extra domains the builds need listed at its top.
+`CLAUDE.md` holds the working rules (TDD order, Gherkin comments, coverage markers, commands). `.github/workflows/ci.yml` runs the three test configurations, coverage, lint, the browser replay and the wasm build on every pull request. `tools/cloud/setup.sh` is the setup script for a Claude Code cloud environment, with the extra domains the builds need listed at its top.
 
 ## Not built here yet
 
-An Emscripten toolchain. The library has been compiled for the host against the mock GL and against ANGLE, and type-checked against Emscripten's GL headers, but never built with emcc. Adding the `emsdk` module to this workspace makes every build resolve its toolchains (node, python, ...), so a separate workspace for the wasm targets is the likely shape.
+On the wasm build only the smoke scenario runs in a browser (one draw, one pixel readback). Transform feedback, buffer readback and the optional extensions reach a browser through the replayed trace, not through Emscripten's GL glue.
 
 Readback limits: RGBA8 pixels only, no multisampled source, and under WebGL2 no index buffer as a `readBuffer` source (a WebGL buffer cannot change between index and non-index use).

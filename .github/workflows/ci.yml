@@ -76,3 +76,15 @@ jobs:
           path: ~/.cache/bazel
           key: bazel-replay-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
       - run: tools/replay/run.sh
+
+  wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/bazel
+          key: bazel-wasm-${{ hashFiles('.bazelversion', 'MODULE.bazel', 'third_party/**') }}
+      # Builds every target tagged "wasm" with emcc, runs the unit suites in
+      # node and the smoke page in headless Chrome.
+      - run: tools/wasm/run.sh
