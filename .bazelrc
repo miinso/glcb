@@ -1,0 +1,18 @@
+build --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
+test --test_output=errors
+
+# bazel test --config=asan //...
+build:asan --copt=-fsanitize=address,undefined --copt=-fno-omit-frame-pointer --copt=-g
+build:asan --linkopt=-fsanitize=address,undefined
+# bazel test --config=tsan //...   (Flecs' own counters trip TSan; filter on glcb frames)
+build:tsan --copt=-fsanitize=thread --copt=-g --linkopt=-fsanitize=thread
+
+# bazel coverage //test/...   ->  bazel-out/_coverage/_coverage_report.dat (lcov)
+# The library is header-only, so its lines are compiled inside the test
+# targets: those have to be instrumented too.
+coverage --combined_report=lcov
+coverage --instrument_test_targets
+coverage --instrumentation_filter=^//glcb[/:],^//test/unit[/:],^//test/integration[/:]
+
+# Machine-local settings (proxy registry, remote cache, ...). Not checked in.
+try-import %workspace%/user.bazelrc

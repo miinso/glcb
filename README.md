@@ -1,0 +1,74 @@
+# glcb
+
+A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
+
+| Path | What |
+| --- | --- |
+| `glcb/stream.h` `arena.h` `cached.h` `ring.h` `cache.h` `hash.h` | Units: command byte stream, uniform staging arena, state-filter slot, query slot ring, keyed cache, FNV-1a. No GL dependency |
+| `glcb/ext_names.h` | Unit: WebGL extension name -> native GLES/ANGLE name |
+| `glcb/readback.h` | Unit: in-flight read requests of one slot and the latest delivered payload. No GL dependency |
+| `glcb/program_desc.h` | Unit: plain-data description of a GL program and its cache key; `feedbackProgram(chain)` |
+| `glcb/program.h` | Builds a GL program from a description: compile, link, transform feedback varyings, fixed bindings |
+| `glcb/glcb.h` | Recorder (`CommandBuffer`) and replayer (`Device`) built from the units: state filter, per-submit UBO, program cache, transform feedback, async readback, optional WebGL2 extensions |
+| `glcb/glcb_flecs.h` | Flecs v4 module: one stream per pass per stage, replay in a `Submit` phase |
+| `glcb/shader.h` | Fuses a chain of pointwise stages into one transform-feedback vertex shader, with a cache key |
+| `test/unit/` | Small cases, one unit per suite |
+| `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0 |
+| `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
+| `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
+
+## How the tests are grown
+
+1. Unit first. A new piece of behaviour starts as a small case in `test/unit/` against one unit, written before the code (it fails to build or fails, then passes).
+2. Integration after. Once the units exist, a case in `test/integration/` covers how they combine, asserting on the GL call trace.
+3. Every case carries its Gherkin (`Scenario / Given / When / Then`) as a comment above it.
+4. Coverage closes the loop. An uncovered line means a missing case, dead code to delete, or, if no test can reach it, an `LCOV_EXCL_*` marker with the reason next to it.
+
+## Run
+
+    bazel test //...                              # everything
+    bazel test --test_tag_filters=unit //...      # or integration, real_gl
+    bazel test --config=asan //...
+
+The `real_gl` tests use the prebuilt ANGLE and glad2 from `miinso/gl-boilerplate` (fetched by git, see `MODULE.bazel`). They are Linux x86_64 only for now, running ANGLE's GLES backend on the system EGL (Mesa llvmpipe works, no display needed). The context is created with `EGL_ANGLE_create_context_webgl_compatibility`, so WebGL2's stricter rules are enforced natively.
+
+Optional extensions reach the device through `glcb::ext::Api`, a table of entry points: WebGL's under Emscripten, empty by default elsewhere, and `test/real_gl/angle_ext.h` for ANGLE (it requests each extension first, as a browser would). On this backend ANGLE does not offer polygon mode, so that one test reports SKIPPED.
+
+## Readback
+
+`cb.readBuffer(slot, buffer, offset, size)` and `cb.readPixels(slot, x, y, w, h)` never wait for the GPU. Replay copies into a staging buffer the device owns (`copyBufferSubData`, or `readPixels` into a pack buffer), leaves a fence and flushes once per submit. Each later submit asks the oldest fence of every slot with a zero timeout and, once it has signaled, fetches the bytes; `dev.readback(slot)` returns the latest payload and a `sequence` that grows with each delivery. A slot keeps four requests in flight and drops further ones.
+
+The fetch is the one call WebGL2 and GLES 3.0 do not share: `getBufferSubData` under Emscripten (which cannot map for reading), `glMapBufferRange(GL_MAP_READ_BIT)` elsewhere. `glcb::readBoundBuffer` picks at compile time; both paths have a mock test, the native one also runs on ANGLE and the WebGL one in the browser replay.
+
+With the Flecs module, a `readPixels` that must see every thread's draws goes into a pass of its own (same framebuffer, no clear, later `order`): inside the drawing pass it would sit in one thread's stream, ahead of the others.
+
+## Coverage
+
+    bazel coverage //test/...                     # gcov; writes bazel-out/_coverage/_coverage_report.dat
+    python3 tools/coverage.py --show-branches     # per-header summary, applies LCOV_EXCL markers
+    python3 tools/coverage.py --fail-under 100
+
+Markers in use: `LCOV_EXCL_LINE`, `LCOV_EXCL_START/STOP`, `LCOV_EXCL_BR_LINE`, `LCOV_EXCL_BR_START/STOP`. Branches on `assert(` lines are not counted. Each marker in the headers has its reason next to it.
+
+## Browser replay
+
+The mock cannot tell whether a GL call sequence is valid. This can:
+
+    bazel run //tools/replay:dump_trace -- "$PWD/tools/replay/trace.js"
+    # open tools/replay/index.html: the page and its title say PASS or FAIL
+
+## Editor and lint
+
+    python3 tools/compile_commands.py    # compile_commands.json for clangd; re-run after BUILD changes
+    python3 tools/tidy.py                # clang-tidy (.clang-tidy) over the library headers; exit 1 on findings
+    buildifier -lint=warn -r .
+
+`.clang-tidy` is the standing lint set (bugprone, cert, cppcoreguidelines, misc, modernize, performance, readability, minus the checks listed there with reasons). `-Weffc++` is not enabled: on this code it only reports members that default-construct themselves.
+
+`hedron_compile_commands` is not used: its HEAD calls `native.py_binary`, which Bazel 9 removed.
+
+## Not built here yet
+
+An Emscripten toolchain. The library has been compiled for the host against the mock GL and against ANGLE, and type-checked against Emscripten's GL headers, but never built with emcc. Adding the `emsdk` module to this workspace makes every build resolve its toolchains (node, python, ...), so a separate workspace for the wasm targets is the likely shape.
+
+Readback limits: RGBA8 pixels only, no multisampled source, and under WebGL2 no index buffer as a `readBuffer` source (a WebGL buffer cannot change between index and non-index use).

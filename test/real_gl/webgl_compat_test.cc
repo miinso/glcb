@@ -1,0 +1,478 @@
+// Feature: the library on a real GLES 3.0 driver, under WebGL validation.
+// The mock shows what the device sends; this shows that a real WebGL-rules
+// context accepts it and produces the right bytes and pixels.
+#include "test/real_gl/angle_ext.h"
+#include "test/real_gl/headless.h"
+
+#include "glcb/glcb.h"
+#include "glcb/shader.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using ::testing::ElementsAreArray;
+using ::testing::HasSubstr;
+
+struct Sim {
+    float delta[4];
+};
+struct Frame {
+    float offsetScale[4];
+    float color[4];
+};
+
+const float kQuad[12] = {-1, -1.25f, 0, 1, -1.25f, 0, 1, 0.75f, 0, -1, 0.75f, 0};
+const float kQuadMovedUp[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};  // + 2 x (0, 0.125, 0)
+
+// The compute program: one snippet run twice, fused into one vertex shader.
+glcb::ProgramDesc moveTwice() {
+    static const glcb::shader::Snippet move{"move", "s.pos += sim.delta.xyz;"};
+    glcb::shader::Chain chain;
+    chain.state = {{"vec3", "pos"}};
+    chain.stages = {&move, &move};
+    chain.uniforms = "uniform Sim { vec4 delta; } sim;";
+    glcb::ProgramDesc desc = glcb::feedbackProgram(chain);
+    desc.blocks = {{"Sim", 1}};
+    return desc;
+}
+
+glcb::ProgramDesc flatColour() {
+    glcb::ProgramDesc desc;
+    desc.vertex =
+        "#version 300 es\n"
+        "layout(location = 0) in vec3 a_pos;\n"
+        "uniform Frame { vec4 os; vec4 color; };\n"
+        "void main() { gl_Position = vec4(a_pos.xy * os.z + os.xy, a_pos.z, 1.0); }\n";
+    desc.fragment =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform Frame { vec4 os; vec4 color; };\n"
+        "out vec4 o;\n"
+        "void main() { o = color; }\n";
+    desc.blocks = {{"Frame", 0}};
+    return desc;
+}
+
+GLuint makeBuffer(GLenum target, const void* data, GLsizeiptr bytes) {
+    GLuint b = 0;
+    glGenBuffers(1, &b);
+    glBindBuffer(target, b);
+    glBufferData(target, bytes, data, GL_DYNAMIC_COPY);
+    glBindBuffer(target, 0);  // WebGL: a feedback target may not stay bound anywhere else
+    return b;
+}
+
+// A vertex array reading vec3 positions from `positions`, indexed by `indices` (0 = none).
+GLuint makeVertexArray(GLuint positions, GLuint indices) {
+    GLuint vao = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, positions);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    if (indices) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
+    glBindVertexArray(0);
+    return vao;
+}
+
+std::vector<float> readFloats(GLuint buffer, size_t count) {
+    std::vector<float> out(count);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    const void* p = glMapBufferRange(GL_ARRAY_BUFFER, 0, GLsizeiptr(count * sizeof(float)), GL_MAP_READ_BIT);
+    if (p) std::memcpy(out.data(), p, count * sizeof(float));
+    glUnmapBuffer(GL_ARRAY_BUFFER);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    return out;
+}
+
+std::vector<int> pixel(int x, int y) {
+    unsigned char rgba[4] = {0, 0, 0, 0};
+    glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    return {rgba[0], rgba[1], rgba[2], rgba[3]};
+}
+
+class WebGlCompatTest : public ::testing::Test {
+protected:
+    static void SetUpTestSuite() { context = std::make_unique<realgl::Headless>(/*webglCompatible=*/true, 64, 64); }
+    static void TearDownTestSuite() { context.reset(); }
+
+    void SetUp() override {
+        ASSERT_TRUE(context->ok()) << context->error();
+        while (glGetError() != GL_NO_ERROR) {}
+    }
+    void TearDown() override { EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR)) << "a GL error was left behind"; }
+
+    glcb::PipelineId computePipeline(glcb::Device& dev) {
+        glcb::Pipeline p;
+        p.program = dev.program(moveTwice());
+        p.topology = GL_POINTS;
+        p.depthTest = false;
+        return dev.createPipeline(p);
+    }
+    glcb::PassDesc computePass() {
+        glcb::PassDesc d;
+        d.raster = false;
+        return d;
+    }
+
+    // Submits empty compute passes until `slot` has delivered `sequence`
+    // reads. Returns how many submits that took, or -1 if it never happened.
+    int submitsUntilDelivered(glcb::Device& dev, uint32_t slot, uint64_t sequence) {
+        const glcb::CommandBuffer nothing(dev.caps().uboAlign);
+        for (int n = 1; n <= 500; ++n) {
+            dev.submit(computePass(), nothing);
+            if (dev.readback(slot).sequence >= sequence) return n;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return -1;
+    }
+
+    static std::unique_ptr<realgl::Headless> context;
+};
+std::unique_ptr<realgl::Headless> WebGlCompatTest::context;
+
+// Scenario: the context is what WebGL2 runs on
+//   Given a headless ANGLE context created with WebGL compatibility
+//   Then it reports OpenGL ES 3.0 and has GL_ANGLE_webgl_compatibility enabled
+TEST_F(WebGlCompatTest, ContextIsEs30WithWebGlValidation) {
+    EXPECT_THAT(reinterpret_cast<const char*>(glGetString(GL_VERSION)), HasSubstr("OpenGL ES 3.0"));
+    EXPECT_TRUE(realgl::hasExtension("GL_ANGLE_webgl_compatibility"));
+}
+
+// Scenario: an assembled chain compiles and links on a real compiler
+//   Given the fused two-stage chain program with its uniform block on slot 1
+//   When the device builds it
+//   Then a program object exists, with no error text and no GL error
+TEST_F(WebGlCompatTest, ChainProgramLinks) {
+    glcb::Device dev;
+    std::string error;
+    const GLuint program = dev.program(moveTwice(), &error);
+    EXPECT_NE(program, 0u) << error;
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_EQ(glIsProgram(program), GL_TRUE);
+}
+
+// Scenario: a shader the real compiler rejects
+//   Given a vertex shader that is not GLSL
+//   When the device builds it
+//   Then the result is 0 and the error carries the compiler's vertex log
+TEST_F(WebGlCompatTest, BrokenShaderReportsTheCompilerLog) {
+    glcb::Device dev;
+    glcb::ProgramDesc desc = moveTwice();
+    desc.vertex = "#version 300 es\nthis is not glsl\n";
+    std::string error;
+    EXPECT_EQ(dev.program(desc, &error), 0u);
+    EXPECT_THAT(error, HasSubstr("vertex: "));
+    EXPECT_GT(error.size(), sizeof("vertex: \n"));
+}
+
+// Scenario: CPU data is stepped on the GPU and comes back right
+//   Given buffer A, an empty buffer B and a vertex array reading A
+//   When one stream uploads a quad into A and captures the chain's output into B
+//   Then the context reports no error
+//   And B holds the quad moved up by twice the uniform delta
+TEST_F(WebGlCompatTest, UploadThenCaptureProducesTheChainResult) {
+    // Given
+    glcb::Device dev;
+    const GLuint a = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad);
+    const GLuint b = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad);
+    const GLuint readsA = makeVertexArray(a, 0);
+    const glcb::PipelineId integrate = computePipeline(dev);
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{b, 0, 0}};
+    cb.updateBuffer(a, 0, kQuad, sizeof kQuad);
+    cb.beginTransformFeedback(integrate, out, 1);
+    cb.setUniforms(1, Sim{{0, 0.125f, 0, 0}});
+    cb.setVertexArray(readsA);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(readFloats(b, 12), ElementsAreArray(kQuadMovedUp));
+}
+
+// Scenario: this context really enforces the WebGL double-binding rule
+//   (the control for the scenarios around it: without WebGL validation the
+//    same calls succeed, and passing here would prove nothing)
+//   Given buffer B bound as a feedback target and still bound to COPY_WRITE
+//   When a capture draw is issued with raw GL
+//   Then the draw is rejected with GL_INVALID_OPERATION
+TEST_F(WebGlCompatTest, RawGlWithAStaleBindingIsRejected) {
+    // Given
+    glcb::Device dev;
+    const GLuint a = makeBuffer(GL_ARRAY_BUFFER, kQuad, sizeof kQuad);
+    const GLuint b = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad);
+    const GLuint readsA = makeVertexArray(a, 0);
+    const GLuint program = dev.program(moveTwice());
+    const GLuint sim = makeBuffer(GL_UNIFORM_BUFFER, nullptr, 256);
+
+    // When
+    glUseProgram(program);
+    glBindBufferRange(GL_UNIFORM_BUFFER, 1, sim, 0, 16);
+    glBindVertexArray(readsA);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, b);  // the stale binding
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, b);
+    glEnable(GL_RASTERIZER_DISCARD);
+    glBeginTransformFeedback(GL_POINTS);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR)) << "setup itself must be legal";
+    glDrawArrays(GL_POINTS, 0, 4);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_INVALID_OPERATION));
+
+    glEndTransformFeedback();
+    glDisable(GL_RASTERIZER_DISCARD);
+    glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    glBindVertexArray(0);
+    dev.invalidate();
+}
+
+// Scenario: the device clears the stale binding itself
+//   Given a stream that uploads into buffer B and then captures into B
+//       (the upload leaves B on COPY_WRITE, the situation rejected above)
+//   When it is submitted
+//   Then the context reports no error and B holds the chain result
+TEST_F(WebGlCompatTest, CaptureIntoAJustUploadedBufferIsLegal) {
+    // Given
+    glcb::Device dev;
+    const GLuint a = makeBuffer(GL_ARRAY_BUFFER, kQuad, sizeof kQuad);
+    const GLuint b = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad);
+    const GLuint readsA = makeVertexArray(a, 0);
+    const glcb::PipelineId integrate = computePipeline(dev);
+    const float zeros[12] = {};
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{b, 0, 0}};
+    cb.updateBuffer(b, 0, zeros, sizeof zeros);
+    cb.beginTransformFeedback(integrate, out, 1);
+    cb.setUniforms(1, Sim{{0, 0.125f, 0, 0}});
+    cb.setVertexArray(readsA);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(readFloats(b, 12), ElementsAreArray(kQuadMovedUp));
+}
+
+// Scenario: a captured buffer is the vertex source of the next pass
+//   (ping-pong: the capture target has to be released before it can be read)
+//   Given a compute pass that captures the moved quad into buffer B
+//   When a raster pass draws B full-screen in green
+//   Then the context reports no error and the centre pixel is green
+TEST_F(WebGlCompatTest, CapturedBufferFeedsTheNextDraw) {
+    // Given
+    glcb::Device dev;
+    const GLuint a = makeBuffer(GL_ARRAY_BUFFER, kQuad, sizeof kQuad);
+    const GLuint b = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad);
+    const uint32_t indexData[6] = {0, 1, 2, 0, 2, 3};
+    const GLuint indices = makeBuffer(GL_ELEMENT_ARRAY_BUFFER, indexData, sizeof indexData);
+    const GLuint readsA = makeVertexArray(a, 0);
+    const GLuint readsB = makeVertexArray(b, indices);
+    const glcb::PipelineId integrate = computePipeline(dev);
+    glcb::Pipeline fill;
+    fill.program = dev.program(flatColour());
+    const glcb::PipelineId draw = dev.createPipeline(fill);
+
+    glcb::CommandBuffer compute(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{b, 0, 0}};
+    compute.beginTransformFeedback(integrate, out, 1);
+    compute.setUniforms(1, Sim{{0, 0.125f, 0, 0}});
+    compute.setVertexArray(readsA);
+    compute.draw(4);
+    compute.endTransformFeedback();
+    dev.submit(computePass(), compute);
+
+    // When
+    glcb::CommandBuffer raster(dev.caps().uboAlign);
+    raster.setPipeline(draw);
+    raster.setUniforms(0, Frame{{0, 0, 1, 0}, {0, 1, 0, 1}});
+    raster.setVertexArray(readsB);
+    raster.drawIndexed(6);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 64;
+    dev.submit(pass, raster);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(pixel(32, 32), ElementsAreArray({0, 255, 0, 255}));
+}
+
+// Scenario: a raster pass puts pixels in the framebuffer
+//   Given a full-screen quad and a flat-colour program with its block on slot 0
+//   When a pass clears to blue and one stream draws the quad in the lower-left quadrant in red
+//   Then a pixel inside that quadrant is red and one outside is the clear colour
+TEST_F(WebGlCompatTest, RasterPassDrawsWhatWasRecorded) {
+    // Given
+    glcb::Device dev;
+    const GLuint positions = makeBuffer(GL_ARRAY_BUFFER, kQuadMovedUp, sizeof kQuadMovedUp);
+    const uint32_t indexData[6] = {0, 1, 2, 0, 2, 3};
+    const GLuint indices = makeBuffer(GL_ELEMENT_ARRAY_BUFFER, indexData, sizeof indexData);
+    const GLuint vao = makeVertexArray(positions, indices);
+    glcb::Pipeline fill;
+    fill.program = dev.program(flatColour());
+    ASSERT_NE(fill.program, 0u);
+    const glcb::PipelineId pipeline = dev.createPipeline(fill);
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(pipeline);
+    cb.setUniforms(0, Frame{{-0.5f, -0.5f, 0.5f, 0}, {1, 0, 0, 1}});
+    cb.setVertexArray(vao);
+    cb.drawIndexed(6);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 64;
+    pass.color[0] = 0;
+    pass.color[1] = 0;
+    pass.color[2] = 1;
+    dev.submit(pass, cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(pixel(16, 16), ElementsAreArray({255, 0, 0, 255}));
+    EXPECT_THAT(pixel(48, 48), ElementsAreArray({0, 0, 255, 255}));
+}
+
+// Scenario: a capture's result comes back without waiting for the GPU
+//   Given a stream that captures the chain's output into B and asks for B's bytes
+//   When it is submitted
+//   Then nothing has been delivered yet (the submit never waits)
+//   When more submits go by
+//   Then slot 0 delivers the quad moved up by twice the delta, and no GL error was raised
+TEST_F(WebGlCompatTest, CaptureResultComesBackThroughReadBuffer) {
+    // Given
+    glcb::Device dev;
+    const GLuint a = makeBuffer(GL_ARRAY_BUFFER, kQuad, sizeof kQuad);
+    const GLuint b = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad);
+    const GLuint readsA = makeVertexArray(a, 0);
+    const glcb::PipelineId integrate = computePipeline(dev);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{b, 0, 0}};
+    cb.beginTransformFeedback(integrate, out, 1);
+    cb.setUniforms(1, Sim{{0, 0.125f, 0, 0}});
+    cb.setVertexArray(readsA);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    cb.readBuffer(0, b, 0, sizeof kQuad);
+
+    // When
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(dev.readback(0).sequence, 0u);
+
+    // When
+    const int submits = submitsUntilDelivered(dev, 0, 1);
+
+    // Then
+    ASSERT_GT(submits, 0) << "the fence never signaled";
+    RecordProperty("submits_until_delivered", submits);
+    const glcb::Readback got = dev.readback(0);
+    ASSERT_EQ(got.size, sizeof kQuad);
+    std::vector<float> floats(12);
+    std::memcpy(floats.data(), got.data, got.size);
+    EXPECT_THAT(floats, ElementsAreArray(kQuadMovedUp));
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: reading every frame does not disturb a ping-pong simulation
+//   Given buffers A and B stepped into each other, each step followed by a read of its target
+//   When six such frames are submitted
+//   Then no frame raises a GL error (staging and COPY_READ bindings never collide with a target)
+//   And the last delivery is the quad after six steps
+TEST_F(WebGlCompatTest, ReadingEveryFrameKeepsPingPongLegal) {
+    // Given
+    glcb::Device dev;
+    const GLuint buffers[2] = {makeBuffer(GL_ARRAY_BUFFER, kQuad, sizeof kQuad),
+                               makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof kQuad)};
+    const GLuint reads[2] = {makeVertexArray(buffers[0], 0), makeVertexArray(buffers[1], 0)};
+    const glcb::PipelineId integrate = computePipeline(dev);
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    for (int frame = 0; frame < 6; ++frame) {
+        const int from = frame % 2, to = 1 - from;
+        cb.reset();
+        const glcb::TfTarget out[] = {{buffers[to], 0, 0}};
+        cb.beginTransformFeedback(integrate, out, 1);
+        cb.setUniforms(1, Sim{{0, 0.0625f, 0, 0}});  // two stages: +0.125 per frame
+        cb.setVertexArray(reads[from]);
+        cb.draw(4);
+        cb.endTransformFeedback();
+        cb.readBuffer(0, buffers[to], 0, sizeof kQuad);
+        dev.submit(computePass(), cb);
+        ASSERT_EQ(glGetError(), GLenum(GL_NO_ERROR)) << "frame " << frame;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));  // let the fence signal: no request is dropped
+    }
+    const uint64_t delivered = dev.readback(0).sequence;
+    ASSERT_GT(submitsUntilDelivered(dev, 0, 6), 0) << "delivered " << delivered << " of 6";
+
+    // Then
+    const glcb::Readback got = dev.readback(0);
+    ASSERT_EQ(got.size, sizeof kQuad);
+    std::vector<float> floats(12);
+    std::memcpy(floats.data(), got.data, got.size);
+    std::vector<float> want(kQuad, kQuad + 12);
+    for (size_t i = 1; i < want.size(); i += 3) want[i] += 6 * 0.125f;
+    EXPECT_THAT(floats, ElementsAreArray(want));
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: pixels come back through a pack buffer
+//   Given a pass that clears to blue, draws the lower-left quadrant red and asks for
+//         a 2x1 block that straddles the quadrant's right edge
+//   When it is submitted and later submits go by
+//   Then the slot delivers one red and one blue pixel
+TEST_F(WebGlCompatTest, PixelsComeBackThroughReadPixels) {
+    // Given
+    glcb::Device dev;
+    const GLuint positions = makeBuffer(GL_ARRAY_BUFFER, kQuadMovedUp, sizeof kQuadMovedUp);
+    const uint32_t indexData[6] = {0, 1, 2, 0, 2, 3};
+    const GLuint indices = makeBuffer(GL_ELEMENT_ARRAY_BUFFER, indexData, sizeof indexData);
+    const GLuint vao = makeVertexArray(positions, indices);
+    glcb::Pipeline fill;
+    fill.program = dev.program(flatColour());
+    ASSERT_NE(fill.program, 0u);
+    const glcb::PipelineId pipeline = dev.createPipeline(fill);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(pipeline);
+    cb.setUniforms(0, Frame{{-0.5f, -0.5f, 0.5f, 0}, {1, 0, 0, 1}});
+    cb.setVertexArray(vao);
+    cb.drawIndexed(6);
+    cb.readPixels(3, 31, 16, 2, 1);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 64;
+    pass.color[0] = 0;
+    pass.color[1] = 0;
+    pass.color[2] = 1;
+
+    // When
+    dev.submit(pass, cb);
+    ASSERT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    ASSERT_GT(submitsUntilDelivered(dev, 3, 1), 0) << "the fence never signaled";
+
+    // Then
+    const glcb::Readback got = dev.readback(3);
+    ASSERT_EQ(got.size, 8u);
+    EXPECT_THAT(std::vector<int>(got.data, got.data + 8), ElementsAreArray({255, 0, 0, 255, 0, 0, 255, 255}));
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+}  // namespace

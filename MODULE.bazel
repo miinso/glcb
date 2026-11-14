@@ -1,0 +1,30 @@
+module(
+    name = "glcb",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "platforms", version = "1.1.0")
+
+bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True)
+
+git_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
+
+# Flecs v4.2.0. Not in the Bazel Central Registry.
+git_repository(
+    name = "flecs",
+    build_file = "//third_party:flecs.BUILD",
+    commit = "6566d4b7bdc597d0b74d5e0a4104d4ae6ac49402",
+    remote = "https://github.com/SanderMertens/flecs.git",
+)
+
+# Prebuilt ANGLE (libEGL, libGLESv2) and the glad2 loader, for tests that run
+# on a real GLES 3.0 driver. Only //test/real_gl uses it.
+git_repository(
+    name = "gl_boilerplate",
+    build_file = "//third_party:gl_boilerplate.BUILD",
+    commit = "37bbd2d80f910d1cfc6d1def3ae3473242441d68",
+    # One package for the whole tree, so the build file above can reach the files.
+    patch_cmds = ["rm -f third_party/BUILD.bazel third_party/angle/BUILD third_party/glad2/BUILD"],
+    remote = "https://github.com/miinso/gl-boilerplate.git",
+)

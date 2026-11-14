@@ -1,0 +1,66 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Small cases for one unit each. Write these first; integration tests come
+# after the units they combine exist.
+
+WARNINGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wshadow",
+]
+
+# name -> the unit under test
+UNITS = {
+    "arena_test": "//glcb:arena",
+    "cache_test": "//glcb:cache",
+    "cached_test": "//glcb:cached",
+    "ext_names_test": "//glcb:ext_names",
+    "hash_test": "//glcb:hash",
+    "program_desc_test": "//glcb:program_desc",
+    "readback_queue_test": "//glcb:readback",
+    "ring_test": "//glcb:ring",
+    "shader_test": "//glcb:shader",
+    "stream_test": "//glcb:stream",
+}
+
+[
+    cc_test(
+        name = name,
+        size = "small",
+        srcs = [name + ".cc"],
+        copts = WARNINGS,
+        tags = ["unit"],
+        deps = [
+            unit,
+            "@googletest//:gtest_main",
+        ],
+    )
+    for name, unit in UNITS.items()
+]
+
+cc_test(
+    name = "index_test",
+    size = "small",
+    srcs = ["index_test.cc"],
+    copts = WARNINGS,
+    tags = ["unit"],
+    deps = [
+        "//glcb",
+        "//test/mock_gl",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "egl_attribs_test",
+    size = "small",
+    srcs = ["egl_attribs_test.cc"],
+    copts = WARNINGS,
+    tags = ["unit"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//test/real_gl:egl_attribs",
+        "@googletest//:gtest_main",
+    ],
+)

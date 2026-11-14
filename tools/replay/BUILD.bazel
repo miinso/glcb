@@ -1,0 +1,13 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+# Not a test: needs a browser. See index.html.
+cc_binary(
+    name = "dump_trace",
+    testonly = True,
+    srcs = ["dump_trace.cc"],
+    deps = [
+        "//glcb:glcb_flecs",
+        "//glcb:shader",
+        "//test/mock_gl",
+    ],
+)

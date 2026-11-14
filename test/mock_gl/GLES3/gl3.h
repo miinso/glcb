@@ -1,0 +1,275 @@
+// Mock GLES 3.0 for host tests.
+//
+// Every call is appended to g_log as the equivalent WebGL2 JavaScript statement
+// (object ids become P[n], B[n], V[n], T[n], S[n], F[n]). Tests assert on that
+// trace, and tools/replay runs the same trace in a real browser.
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <algorithm>
+#include <string>
+#include <utility>
+#include <vector>
+
+typedef unsigned GLuint;
+typedef unsigned GLenum;
+typedef int GLint;
+typedef int GLsizei;
+typedef unsigned GLbitfield;
+typedef float GLfloat;
+typedef unsigned char GLboolean;
+typedef char GLchar;
+typedef uint64_t GLuint64;
+typedef struct __GLsync* GLsync;
+typedef ptrdiff_t GLsizeiptr;
+typedef ptrdiff_t GLintptr;
+
+enum : unsigned {
+    GL_NONE = 0, GL_ZERO = 0, GL_ONE = 1,
+    GL_POINTS = 0, GL_LINES = 1, GL_LINE_STRIP = 3, GL_TRIANGLES = 4, GL_TRIANGLE_STRIP = 5,
+    GL_LESS = 0x201, GL_LEQUAL = 0x203, GL_GREATER = 0x204,
+    GL_SRC_ALPHA = 0x302, GL_ONE_MINUS_SRC_ALPHA = 0x303,
+    GL_FRONT = 0x404, GL_BACK = 0x405, GL_FRONT_AND_BACK = 0x408,
+    GL_CULL_FACE = 0xB44, GL_DEPTH_TEST = 0xB71, GL_BLEND = 0xBE2,
+    GL_POLYGON_OFFSET_FILL = 0x8037, GL_RASTERIZER_DISCARD = 0x8C89,
+    GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405,
+    GL_TEXTURE_2D = 0xDE1, GL_TEXTURE_CUBE_MAP = 0x8513, GL_TEXTURE0 = 0x84C0,
+    GL_UNIFORM_BUFFER = 0x8A11, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34,
+    GL_COPY_WRITE_BUFFER = 0x8F37, GL_TRANSFORM_FEEDBACK_BUFFER = 0x8C8E,
+    GL_STREAM_DRAW = 0x88E0, GL_FRAMEBUFFER = 0x8D40,
+    GL_COLOR_BUFFER_BIT = 0x4000, GL_DEPTH_BUFFER_BIT = 0x100,
+    GL_DEPTH_ATTACHMENT = 0x8D00, GL_DEPTH = 0x1801,
+    GL_QUERY_RESULT = 0x8866, GL_QUERY_RESULT_AVAILABLE = 0x8867,
+    GL_FALSE = 0, GL_TRUE = 1, GL_MAP_READ_BIT = 1, GL_RGBA = 0x1908,
+    GL_STREAM_READ = 0x88E1, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_COPY_READ_BUFFER = 0x8F36,
+    GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, GL_ALREADY_SIGNALED = 0x911A, GL_TIMEOUT_EXPIRED = 0x911B,
+    GL_CONDITION_SATISFIED = 0x911C, GL_WAIT_FAILED = 0x911D,
+    GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31,
+    GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
+    GL_INTERLEAVED_ATTRIBS = 0x8C8C, GL_SEPARATE_ATTRIBS = 0x8C8D,
+    GL_INVALID_INDEX = 0xFFFFFFFFu,
+};
+
+// What the fake context supports and how its queries answer.
+struct MockGl {
+    bool multiDraw = true, clipControl = true, polygonOffsetClamp = true,
+         polygonMode = true, depthClamp = true, timerQuery = false;
+    bool queryReady = false;       // GL_QUERY_RESULT_AVAILABLE
+    unsigned queryResultNs = 0;    // GL_QUERY_RESULT
+    bool gpuDisjoint = false;      // GL_GPU_DISJOINT_EXT
+    int uboAlign = 256;
+    unsigned nextQuery = 500;
+
+    // Buffers: the first one a device creates (its frame UBO) is B[99].
+    unsigned nextBuffer = 99;
+
+    // Fences and readback.
+    unsigned nextSync = 1;
+    GLenum waitResult = GL_TIMEOUT_EXPIRED;  // what glClientWaitSync answers
+    std::vector<uint8_t> readbackData;       // what a staging buffer "contains"; padded with zeros
+    bool mapFails = false;                   // glMapBufferRange returns null
+
+    // Shaders and programs. Ids count up from here.
+    unsigned nextShader = 1, nextProgram = 100;
+    std::string compileErrorIfContains;     // a shader whose source contains this fails to compile
+    bool linkOk = true;
+    std::vector<std::string> missingNames;  // uniform blocks / uniforms the linked program does not have
+    std::vector<std::string> sources;                                // shader id -> source
+    std::vector<std::pair<unsigned, unsigned>> attachments;          // (program, shader)
+    std::vector<std::pair<unsigned, std::string>> blocks, uniforms;  // index / location -> (program, name)
+};
+inline MockGl g_gl;
+inline std::vector<std::string> g_log;
+
+namespace mockgl {
+template <class... A>
+void log(const char* fmt, A... a) {
+    const int n = std::snprintf(nullptr, 0, fmt, a...);
+    std::string s(size_t(n), '\0');
+    std::snprintf(&s[0], size_t(n) + 1, fmt, a...);
+    g_log.push_back(s);
+}
+inline void log(const char* s) { g_log.push_back(s); }
+inline std::string bytes(const void* d, size_t n) {
+    std::string s = "new Uint8Array([";
+    const uint8_t* p = static_cast<const uint8_t*>(d);
+    for (size_t i = 0; i < n; ++i) { s += std::to_string(p[i]); if (i + 1 < n) s += ','; }
+    return s + "])";
+}
+inline std::string quote(const std::string& text) {
+    std::string out = "\"";
+    for (char c : text) {
+        if (c == '\n') out += "\\n";
+        else if (c == '"' || c == '\\') { out += '\\'; out += c; }
+        else out += c;
+    }
+    return out + "\"";
+}
+inline bool compiles(unsigned shader) {
+    const std::string& bad = g_gl.compileErrorIfContains;
+    return bad.empty() || g_gl.sources[shader].find(bad) == std::string::npos;
+}
+inline bool missing(const char* name) {
+    return std::find(g_gl.missingNames.begin(), g_gl.missingNames.end(), name) != g_gl.missingNames.end();
+}
+inline void copyLog(const char* text, GLsizei bufSize, GLsizei* length, GLchar* out) {
+    const int n = std::snprintf(out, size_t(bufSize), "%s", text);
+    if (length) *length = n < bufSize ? n : bufSize - 1;
+}
+}  // namespace mockgl
+
+inline void glGetIntegerv(GLenum pname, GLint* v) {
+    if (pname == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) *v = g_gl.uboAlign;
+    else if (pname == 0x8FBB /* GL_GPU_DISJOINT_EXT */) *v = g_gl.gpuDisjoint;
+    else *v = 0;
+}
+inline void glGenBuffers(GLsizei n, GLuint* b) {
+    for (GLsizei i = 0; i < n; ++i) {
+        b[i] = g_gl.nextBuffer++;
+        mockgl::log("B[%u]=gl.createBuffer();", b[i]);
+    }
+}
+inline void glDeleteBuffers(GLsizei n, const GLuint* b) {
+    for (GLsizei i = 0; i < n; ++i)
+        if (b[i]) mockgl::log("gl.deleteBuffer(B[%u]);", b[i]);
+}
+inline GLsync glFenceSync(GLenum condition, GLbitfield flags) {
+    const unsigned id = g_gl.nextSync++;
+    mockgl::log("SY[%u]=gl.fenceSync(%u,%u);", id, condition, flags);
+    return reinterpret_cast<GLsync>(uintptr_t(id));
+}
+inline GLenum glClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+    mockgl::log("gl.clientWaitSync(SY[%u],%u,%u);", unsigned(reinterpret_cast<uintptr_t>(sync)), flags, unsigned(timeout));
+    return g_gl.waitResult;
+}
+inline void glDeleteSync(GLsync sync) { mockgl::log("gl.deleteSync(SY[%u]);", unsigned(reinterpret_cast<uintptr_t>(sync))); }
+inline void glFlush() { mockgl::log("gl.flush();"); }
+inline void glCopyBufferSubData(GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) {
+    mockgl::log("gl.copyBufferSubData(%u,%u,%d,%d,%d);", readTarget, writeTarget, int(readOffset), int(writeOffset), int(size));
+}
+inline void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, void* offset) {
+    mockgl::log("gl.readPixels(%d,%d,%d,%d,%u,%u,%d);", x, y, w, h, format, type, int(reinterpret_cast<uintptr_t>(offset)));
+}
+// Native GLES reads a buffer by mapping it. WebGL2 has no such call, so these
+// two lines are not JavaScript: a trace that contains them is not replayable.
+inline void* glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) {
+    mockgl::log("native.mapBufferRange(%u,%d,%d,%u);", target, int(offset), int(length), access);
+    if (g_gl.mapFails) return nullptr;
+    if (g_gl.readbackData.size() < size_t(offset + length)) g_gl.readbackData.resize(size_t(offset + length));
+    return g_gl.readbackData.data() + offset;
+}
+inline GLboolean glUnmapBuffer(GLenum target) {
+    mockgl::log("native.unmapBuffer(%u);", target);
+    return GL_TRUE;
+}
+inline void glGenQueries(GLsizei, GLuint* q) { *q = g_gl.nextQuery++; mockgl::log("Q[%u]=gl.createQuery();", *q); }
+inline void glDeleteQueries(GLsizei, const GLuint*) {}
+inline void glBeginQuery(GLenum t, GLuint q) { mockgl::log("gl.beginQuery(%u,Q[%u]);", t, q); }
+inline void glEndQuery(GLenum t) { mockgl::log("gl.endQuery(%u);", t); }
+inline void glGetQueryObjectuiv(GLuint q, GLenum pname, GLuint* v) {
+    mockgl::log("gl.getQueryParameter(Q[%u],%u);", q, pname);
+    *v = pname == GL_QUERY_RESULT_AVAILABLE ? GLuint(g_gl.queryReady) : g_gl.queryResultNs;
+}
+inline GLuint glCreateShader(GLenum type) {
+    const GLuint id = g_gl.nextShader++;
+    if (g_gl.sources.size() <= id) g_gl.sources.resize(id + 1);
+    mockgl::log("SH[%u]=gl.createShader(%u);", id, type);
+    return id;
+}
+inline void glShaderSource(GLuint s, GLsizei count, const GLchar* const* strings, const GLint*) {
+    std::string text;
+    for (GLsizei i = 0; i < count; ++i) text += strings[i];
+    g_gl.sources[s] = text;
+    mockgl::log("gl.shaderSource(SH[%u],%s);", s, mockgl::quote(text).c_str());
+}
+inline void glCompileShader(GLuint s) { mockgl::log("gl.compileShader(SH[%u]);", s); }
+inline void glGetShaderiv(GLuint s, GLenum pname, GLint* v) {
+    mockgl::log("gl.getShaderParameter(SH[%u],%u);", s, pname);
+    *v = pname == GL_COMPILE_STATUS ? mockgl::compiles(s) : 0;
+}
+inline void glGetShaderInfoLog(GLuint s, GLsizei bufSize, GLsizei* length, GLchar* out) {
+    mockgl::log("gl.getShaderInfoLog(SH[%u]);", s);
+    mockgl::copyLog("ERROR: mock compile failure", bufSize, length, out);
+}
+inline void glDeleteShader(GLuint s) { mockgl::log("gl.deleteShader(SH[%u]);", s); }
+inline GLuint glCreateProgram() {
+    const GLuint id = g_gl.nextProgram++;
+    mockgl::log("P[%u]=gl.createProgram();", id);
+    return id;
+}
+inline void glAttachShader(GLuint p, GLuint s) {
+    g_gl.attachments.emplace_back(p, s);
+    mockgl::log("gl.attachShader(P[%u],SH[%u]);", p, s);
+}
+inline void glDetachShader(GLuint p, GLuint s) { mockgl::log("gl.detachShader(P[%u],SH[%u]);", p, s); }
+inline void glTransformFeedbackVaryings(GLuint p, GLsizei count, const GLchar* const* names, GLenum mode) {
+    std::string list;
+    for (GLsizei i = 0; i < count; ++i) list += mockgl::quote(names[i]) + (i + 1 < count ? "," : "");
+    mockgl::log("gl.transformFeedbackVaryings(P[%u],[%s],%u);", p, list.c_str(), mode);
+}
+inline void glLinkProgram(GLuint p) { mockgl::log("gl.linkProgram(P[%u]);", p); }
+inline void glGetProgramiv(GLuint p, GLenum pname, GLint* v) {
+    mockgl::log("gl.getProgramParameter(P[%u],%u);", p, pname);
+    bool ok = g_gl.linkOk;
+    for (const auto& a : g_gl.attachments)
+        if (a.first == p && !mockgl::compiles(a.second)) ok = false;
+    *v = pname == GL_LINK_STATUS ? ok : 0;
+}
+inline void glGetProgramInfoLog(GLuint p, GLsizei bufSize, GLsizei* length, GLchar* out) {
+    mockgl::log("gl.getProgramInfoLog(P[%u]);", p);
+    mockgl::copyLog("ERROR: mock link failure", bufSize, length, out);
+}
+inline void glDeleteProgram(GLuint p) { mockgl::log("gl.deleteProgram(P[%u]);", p); }
+// Lookups are not logged on their own: the binding call that uses the result
+// logs the lookup inline, so the trace stays valid against real indices.
+inline GLuint glGetUniformBlockIndex(GLuint p, const GLchar* name) {
+    if (mockgl::missing(name)) return GL_INVALID_INDEX;
+    g_gl.blocks.emplace_back(p, name);
+    return GLuint(g_gl.blocks.size() - 1);
+}
+inline void glUniformBlockBinding(GLuint p, GLuint index, GLuint slot) {
+    mockgl::log("gl.uniformBlockBinding(P[%u],gl.getUniformBlockIndex(P[%u],%s),%u);", p, p,
+                mockgl::quote(g_gl.blocks[index].second).c_str(), slot);
+}
+inline GLint glGetUniformLocation(GLuint p, const GLchar* name) {
+    if (mockgl::missing(name)) return -1;
+    g_gl.uniforms.emplace_back(p, name);
+    return GLint(g_gl.uniforms.size() - 1);
+}
+inline void glUniform1i(GLint location, GLint v) {
+    const auto& u = g_gl.uniforms[size_t(location)];
+    mockgl::log("gl.uniform1i(gl.getUniformLocation(P[%u],%s),%d);", u.first, mockgl::quote(u.second).c_str(), v);
+}
+inline void glUseProgram(GLuint p) { mockgl::log("gl.useProgram(P[%u]);", p); }
+inline void glEnable(GLenum c) { mockgl::log("gl.enable(%u);", c); }
+inline void glDisable(GLenum c) { mockgl::log("gl.disable(%u);", c); }
+inline void glCullFace(GLenum c) { mockgl::log("gl.cullFace(%u);", c); }
+inline void glDepthMask(GLboolean b) { mockgl::log("gl.depthMask(%s);", b ? "true" : "false"); }
+inline void glDepthFunc(GLenum f) { mockgl::log("gl.depthFunc(%u);", f); }
+inline void glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) { mockgl::log("gl.blendFuncSeparate(%u,%u,%u,%u);", a, b, c, d); }
+inline void glPolygonOffset(GLfloat f, GLfloat u) { mockgl::log("gl.polygonOffset(%.9g,%.9g);", double(f), double(u)); }
+inline void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) { mockgl::log("gl.viewport(%d,%d,%d,%d);", x, y, w, h); }
+inline void glBindFramebuffer(GLenum t, GLuint f) { mockgl::log("gl.bindFramebuffer(%u,F[%u]);", t, f); }
+inline void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { mockgl::log("gl.clearColor(%.9g,%.9g,%.9g,%.9g);", double(r), double(g), double(b), double(a)); }
+inline void glClearDepthf(GLfloat d) { mockgl::log("gl.clearDepth(%.9g);", double(d)); }
+inline void glClear(GLbitfield m) { mockgl::log("gl.clear(%u);", m); }
+inline void glInvalidateFramebuffer(GLenum t, GLsizei, const GLenum* a) { mockgl::log("gl.invalidateFramebuffer(%u,[%u]);", t, *a); }
+inline void glBindVertexArray(GLuint v) { mockgl::log("gl.bindVertexArray(V[%u]);", v); }
+inline void glBindBuffer(GLenum t, GLuint b) { mockgl::log("gl.bindBuffer(%u,B[%u]);", t, b); }
+inline void glBufferData(GLenum t, GLsizeiptr n, const void* d, GLenum u) {
+    if (d) mockgl::log("gl.bufferData(%u,%s,%u);", t, mockgl::bytes(d, size_t(n)).c_str(), u);
+    else mockgl::log("gl.bufferData(%u,%d,%u);", t, int(n), u);  // allocate only
+}
+inline void glBufferSubData(GLenum t, GLintptr o, GLsizeiptr n, const void* d) { mockgl::log("gl.bufferSubData(%u,%d,%s);", t, int(o), mockgl::bytes(d, size_t(n)).c_str()); }
+inline void glBindBufferRange(GLenum t, GLuint s, GLuint b, GLintptr o, GLsizeiptr n) { mockgl::log("gl.bindBufferRange(%u,%u,B[%u],%d,%d);", t, s, b, int(o), int(n)); }
+inline void glBindBufferBase(GLenum t, GLuint s, GLuint b) { mockgl::log("gl.bindBufferBase(%u,%u,B[%u]);", t, s, b); }
+inline void glActiveTexture(GLenum u) { mockgl::log("gl.activeTexture(%u);", u); }
+inline void glBindTexture(GLenum t, GLuint x) { mockgl::log("gl.bindTexture(%u,T[%u]);", t, x); }
+inline void glBindSampler(GLuint u, GLuint s) { mockgl::log("gl.bindSampler(%u,S[%u]);", u, s); }
+inline void glDrawArrays(GLenum m, GLint f, GLsizei c) { mockgl::log("gl.drawArrays(%u,%d,%d);", m, f, c); }
+inline void glDrawArraysInstanced(GLenum m, GLint f, GLsizei c, GLsizei n) { mockgl::log("gl.drawArraysInstanced(%u,%d,%d,%d);", m, f, c, n); }
+inline void glDrawElements(GLenum m, GLsizei c, GLenum t, const void* o) { mockgl::log("gl.drawElements(%u,%d,%u,%d);", m, c, t, int(uintptr_t(o))); }
+inline void glDrawElementsInstanced(GLenum m, GLsizei c, GLenum t, const void* o, GLsizei n) { mockgl::log("gl.drawElementsInstanced(%u,%d,%u,%d,%d);", m, c, t, int(uintptr_t(o)), n); }
+inline void glBeginTransformFeedback(GLenum m) { mockgl::log("gl.beginTransformFeedback(%u);", m); }
+inline void glEndTransformFeedback() { mockgl::log("gl.endTransformFeedback();"); }

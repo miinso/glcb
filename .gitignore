@@ -1,0 +1,6 @@
+/bazel-*
+/user.bazelrc
+/MODULE.bazel.lock
+/.bazeliskrc
+/tools/replay/trace.js
+/compile_commands.json

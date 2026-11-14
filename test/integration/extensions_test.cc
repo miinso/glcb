@@ -1,0 +1,296 @@
+// Feature: optional WebGL2 extensions are used when the context has them and
+// degrade to a fallback (or to nothing) when it does not.
+#include "glcb/glcb.h"
+
+#include "test/gl_test.h"
+
+namespace {
+
+using gltest::calls;
+using gltest::inOrder;
+using gltest::js;
+using gltest::trace;
+
+glcb::PassDesc pass() {
+    glcb::PassDesc d;
+    d.width = d.height = 8;
+    return d;
+}
+
+class ExtensionsTest : public gltest::GlTest {
+protected:
+    // Two triangles of a 16-bit index buffer as separate sub-draws.
+    void recordTwoRanges(glcb::CommandBuffer& cb, glcb::PipelineId p) {
+        const int32_t counts[] = {3, 3};
+        const uint32_t firsts[] = {0, 3};
+        cb.setPipeline(p);
+        cb.setVertexArray(2, GL_UNSIGNED_SHORT);
+        cb.multiDrawIndexed(counts, firsts, 2);
+    }
+};
+
+// Scenario: WEBGL_multi_draw collapses sub-draws into one call
+//   Given a context with WEBGL_multi_draw
+//   When two index ranges are recorded with multiDrawIndexed and submitted
+//   Then one multiDrawElementsWEBGL call carries both counts and byte offsets
+//   And glDrawElements is not called
+TEST_F(ExtensionsTest, MultiDrawIsOneCallWithTheExtension) {
+    // Given
+    glcb::Device dev;
+    ASSERT_TRUE(dev.caps().multiDraw);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    recordTwoRanges(cb, dev.createPipeline(glcb::Pipeline{}));
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_EQ(calls(js("MD.multiDrawElementsWEBGL", GL_TRIANGLES, "[3,3]", 0, GL_UNSIGNED_SHORT, "[0,6]", 0, 2)), 1) << trace();
+    EXPECT_EQ(calls("gl.drawElements"), 0) << trace();
+}
+
+// Scenario: multiDrawIndexed without the extension
+//   Given a context without WEBGL_multi_draw
+//   When two index ranges are recorded with multiDrawIndexed and submitted
+//   Then each range is drawn with its own glDrawElements, in order
+TEST_F(ExtensionsTest, MultiDrawFallsBackToALoop) {
+    // Given
+    g_gl.multiDraw = false;
+    glcb::Device dev;
+    ASSERT_FALSE(dev.caps().multiDraw);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    recordTwoRanges(cb, dev.createPipeline(glcb::Pipeline{}));
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({js("gl.drawElements", GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0),
+                         js("gl.drawElements", GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 6)}));
+    EXPECT_EQ(calls("MD."), 0) << trace();
+}
+
+// Scenario: wireframe follows the pipeline
+//   Given a context with WEBGL_polygon_mode
+//   When a wireframe pipeline is drawn and then a filled one
+//   Then polygon mode is set to LINE and then back to FILL
+TEST_F(ExtensionsTest, WireframeSwitchesPolygonModeBothWays) {
+    // Given
+    glcb::Device dev;
+    glcb::Pipeline wire, fill;
+    wire.wireframe = true;
+    const glcb::PipelineId w = dev.createPipeline(wire), f = dev.createPipeline(fill);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    cb.setPipeline(w);
+    cb.draw(3);
+    cb.setPipeline(f);
+    cb.draw(3);
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({js("PM.polygonModeWEBGL", GL_FRONT_AND_BACK, GL_LINE_WEBGL), "gl.drawArrays",
+                         js("PM.polygonModeWEBGL", GL_FRONT_AND_BACK, GL_FILL_WEBGL), "gl.drawArrays"}));
+}
+
+// Scenario: pipeline features whose extension is missing are ignored
+//   Given a context without polygon mode, depth clamp or polygon offset clamp
+//   When a pipeline asking for wireframe, depth clamp and a clamped depth bias is drawn
+//   Then no extension entry point is called
+//   And the depth bias is applied unclamped through glPolygonOffset
+TEST_F(ExtensionsTest, MissingExtensionsDegradeQuietly) {
+    // Given
+    g_gl.polygonMode = g_gl.depthClamp = g_gl.polygonOffsetClamp = false;
+    glcb::Device dev;
+    glcb::Pipeline p;
+    p.wireframe = true;
+    p.depthClamp = true;
+    p.depthBias[0] = 1.0f;
+    p.depthBias[2] = 0.5f;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    cb.setPipeline(dev.createPipeline(p));
+    cb.draw(3);
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_EQ(calls("PM.") + calls("POC.") + calls(js("gl.enable", glcb::ext::kDepthClamp)), 0) << trace();
+    EXPECT_TRUE(inOrder({js("gl.enable", GL_POLYGON_OFFSET_FILL), js("gl.polygonOffset", 1, 0), "gl.drawArrays"}));
+}
+
+// Scenario: depth bias and depth clamp with their extensions
+//   Given a context with EXT_polygon_offset_clamp and EXT_depth_clamp
+//   When a pipeline with bias (-1, -2, clamp 0.25) and depth clamp is drawn twice
+//   Then the clamped offset and the depth clamp enable are each issued once
+TEST_F(ExtensionsTest, DepthBiasAndClampUseTheirExtensions) {
+    // Given
+    glcb::Device dev;
+    glcb::Pipeline p;
+    p.depthClamp = true;
+    p.depthBias[0] = -1.0f;
+    p.depthBias[1] = -2.0f;
+    p.depthBias[2] = 0.25f;
+    const glcb::PipelineId id = dev.createPipeline(p);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    for (int i = 0; i < 2; ++i) {
+        cb.setPipeline(id);
+        cb.draw(3);
+    }
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_EQ(calls(js("POC.polygonOffsetClampEXT", -1, -2, 0.25)), 1) << trace();
+    EXPECT_EQ(calls(js("gl.enable", glcb::ext::kDepthClamp)), 1) << trace();
+    EXPECT_EQ(calls("gl.polygonOffset"), 0) << trace();
+}
+
+// Scenario: zero-to-one clip depth is only available with EXT_clip_control
+//   Given one context with the extension and one without
+//   When setDepthZeroToOne(true), then (false), is called on the first
+//   Then it issues clipControlEXT with ZERO_TO_ONE, then NEGATIVE_ONE_TO_ONE, and reports true
+//   And the second issues nothing and reports false
+TEST_F(ExtensionsTest, ClipControlReportsAvailability) {
+    {
+        glcb::Device dev;
+        EXPECT_TRUE(dev.setDepthZeroToOne(true));
+        EXPECT_EQ(calls(js("CC.clipControlEXT", GL_LOWER_LEFT_EXT, GL_ZERO_TO_ONE_EXT)), 1) << trace();
+        EXPECT_TRUE(dev.setDepthZeroToOne(false));
+        EXPECT_EQ(calls(js("CC.clipControlEXT", GL_LOWER_LEFT_EXT, GL_NEGATIVE_ONE_TO_ONE_EXT)), 1) << trace();
+    }
+    g_log.clear();
+    g_gl.clipControl = false;
+    {
+        glcb::Device dev;
+        EXPECT_FALSE(dev.setDepthZeroToOne(true));
+        EXPECT_EQ(calls("CC."), 0) << trace();
+    }
+}
+
+// Scenario: a depth bias given only in units
+//   Given a pipeline with depthBias (0, 4, 0)
+//   When it is drawn
+//   Then polygon offset is enabled and set to (0, 4)
+TEST_F(ExtensionsTest, UnitsOnlyDepthBiasStillEnablesOffset) {
+    g_gl.polygonOffsetClamp = false;
+    glcb::Device dev;
+    glcb::Pipeline p;
+    p.depthBias[1] = 4.0f;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(dev.createPipeline(p));
+    cb.draw(3);
+    dev.submit(pass(), cb);
+    EXPECT_TRUE(inOrder({js("gl.enable", GL_POLYGON_OFFSET_FILL), js("gl.polygonOffset", 0, 4)}));
+}
+
+class TimerTest : public gltest::GlTest {
+protected:
+    glcb::PassDesc timed() {
+        glcb::PassDesc d = pass();
+        d.timer = 3;
+        return d;
+    }
+};
+
+// Scenario: a timed pass is bracketed by a time-elapsed query
+//   Given a context with EXT_disjoint_timer_query_webgl2
+//   When a pass with a timer slot is submitted
+//   Then the query begins before the framebuffer is bound and ends after the pass
+TEST_F(TimerTest, QueryBracketsThePass) {
+    // Given
+    g_gl.timerQuery = true;
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    dev.submit(timed(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({js("gl.beginQuery", glcb::ext::kTimeElapsed, "Q[500]"), "gl.bindFramebuffer",
+                         "gl.invalidateFramebuffer", js("gl.endQuery", glcb::ext::kTimeElapsed)}));
+}
+
+// Scenario: results arrive late and the ring never overruns
+//   Given a GPU that has not finished any query yet
+//   When a timed pass is submitted six times
+//   Then only four queries are started (the ring size) and gpuMs stays 0
+//   When the GPU then reports 2,000,000 ns and the pass is submitted again
+//   Then gpuMs is 2.0 and a new query can start
+TEST_F(TimerTest, PendingQueriesAreBoundedAndResolveLater) {
+    // Given
+    g_gl.timerQuery = true;
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    for (int i = 0; i < 6; ++i) dev.submit(timed(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.beginQuery"), 4) << trace();
+    EXPECT_EQ(calls("gl.endQuery"), 4) << trace();
+    EXPECT_DOUBLE_EQ(dev.gpuMs(3), 0.0);
+
+    // When
+    g_gl.queryReady = true;
+    g_gl.queryResultNs = 2000000;
+    dev.submit(timed(), cb);
+
+    // Then
+    EXPECT_DOUBLE_EQ(dev.gpuMs(3), 2.0);
+    EXPECT_EQ(calls("gl.beginQuery"), 5) << trace();
+}
+
+// Scenario: a disjoint GPU event invalidates the measurement
+//   Given a finished query and a context reporting GPU_DISJOINT
+//   When the result is polled
+//   Then the previous gpuMs value is kept
+TEST_F(TimerTest, DisjointResultsAreDiscarded) {
+    // Given
+    g_gl.timerQuery = true;
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    dev.submit(timed(), cb);
+    g_gl.queryReady = true;
+    g_gl.queryResultNs = 5000000;
+    g_gl.gpuDisjoint = true;
+
+    // When
+    dev.submit(timed(), cb);
+
+    // Then
+    EXPECT_DOUBLE_EQ(dev.gpuMs(3), 0.0);
+}
+
+// Scenario: an untimed pass on a context that has the timer extension
+//   Given a context with EXT_disjoint_timer_query_webgl2
+//   When a pass without a timer slot is submitted
+//   Then no query is started
+TEST_F(TimerTest, UntimedPassStartsNoQuery) {
+    g_gl.timerQuery = true;
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    dev.submit(pass(), cb);
+    EXPECT_EQ(calls("gl.beginQuery") + calls("gl.endQuery"), 0) << trace();
+}
+
+// Scenario: timers are inert without the extension
+//   Given a context without EXT_disjoint_timer_query_webgl2
+//   When a timed pass is submitted
+//   Then no query call is made and gpuMs is 0
+TEST_F(TimerTest, NoQueriesWithoutTheExtension) {
+    // Given
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
+    dev.submit(timed(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.beginQuery") + calls("gl.endQuery") + calls("gl.getQueryParameter") + calls("Q["), 0) << trace();
+    EXPECT_DOUBLE_EQ(dev.gpuMs(3), 0.0);
+}
+
+}  // namespace

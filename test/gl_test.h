@@ -1,0 +1,68 @@
+// Shared fixture and trace helpers for tests that run against //test/mock_gl.
+#pragma once
+#include <GLES3/gl3.h>
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <sstream>
+#include <string>
+
+namespace gltest {
+
+// js("gl.enable", GL_BLEND) -> "gl.enable(3042);"   js("gl.bindBuffer", GL_UNIFORM_BUFFER, "B[99]") -> ...
+inline void jsArgs(std::ostringstream&) {}
+template <class T, class... Rest>
+void jsArgs(std::ostringstream& o, const T& first, const Rest&... rest) {
+    o << first;
+    if (sizeof...(rest)) o << ',';
+    jsArgs(o, rest...);
+}
+template <class... A>
+std::string js(const char* fn, const A&... args) {
+    std::ostringstream o;
+    o << fn << '(';
+    jsArgs(o, args...);
+    o << ");";
+    return o.str();
+}
+
+// Number of logged calls that start with `prefix`.
+inline int calls(const std::string& prefix) {
+    return int(std::count_if(g_log.begin(), g_log.end(),
+                             [&](const std::string& s) { return s.rfind(prefix, 0) == 0; }));
+}
+inline std::ptrdiff_t firstIndex(const std::string& prefix, size_t from = 0) {
+    for (size_t i = from; i < g_log.size(); ++i)
+        if (g_log[i].rfind(prefix, 0) == 0) return std::ptrdiff_t(i);
+    return -1;
+}
+inline std::string trace(size_t from = 0) {
+    std::string s = "\ntrace:\n";
+    for (size_t i = from; i < g_log.size(); ++i) s += "  " + g_log[i] + "\n";
+    return s;
+}
+
+// Succeeds when the given calls all occur, in this order (not necessarily adjacent).
+inline ::testing::AssertionResult inOrder(std::initializer_list<std::string> prefixes) {
+    size_t from = 0;
+    for (const std::string& p : prefixes) {
+        const std::ptrdiff_t at = firstIndex(p, from);
+        if (at < 0) return ::testing::AssertionFailure() << "missing or out of order: " << p << trace();
+        from = size_t(at) + 1;
+    }
+    return ::testing::AssertionSuccess();
+}
+
+// Resets the fake context in the constructor, so a test can adjust g_gl
+// (extensions, query answers) before it creates a glcb::Device.
+class GlTest : public ::testing::Test {
+protected:
+    GlTest() {
+        g_gl = MockGl{};
+        g_log.clear();
+    }
+};
+
+}  // namespace gltest

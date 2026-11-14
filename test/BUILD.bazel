@@ -1,0 +1,24 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//:__subpackages__"])
+
+# Trace helpers and fixture for tests that run against //test/mock_gl.
+cc_library(
+    name = "gl_test",
+    testonly = True,
+    hdrs = ["gl_test.h"],
+    deps = [
+        "//test/mock_gl",
+        "@googletest//:gtest",
+    ],
+)
+
+cc_library(
+    name = "gl_test_core",
+    testonly = True,
+    hdrs = ["gl_test.h"],
+    deps = [
+        "//test/mock_gl:mock_gl_core",
+        "@googletest//:gtest",
+    ],
+)

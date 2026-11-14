@@ -1,0 +1,808 @@
+// glcb.h — command buffer over WebGL2 / GLES 3.0. C++17, header-only.
+//
+// Record:  any thread, no GL calls. Commands are PODs appended to a linear
+//          byte stream; uniform and buffer data are snapshotted at record time.
+// Submit:  GL thread. One UBO upload per submit, then a linear replay through
+//          a redundant-state filter.
+//
+// Built from the units in stream.h, arena.h, cached.h, ring.h, cache.h,
+// readback.h and program.h.
+//
+// A stream must set every piece of state it draws with (pipeline, VAO,
+// uniforms, textures); nothing is inherited from the stream replayed before it.
+//
+// Extensions used when present (support per web3dsurvey.com/webgl2, 2026-11):
+//   WEBGL_multi_draw                 92%  multiDrawIndexed -> one call
+//   EXT_clip_control                 93%  Device::setDepthZeroToOne (reverse-Z)
+//   EXT_polygon_offset_clamp         92%  Pipeline::depthBias[2]
+//   EXT_depth_clamp                  91%  Pipeline::depthClamp
+//   WEBGL_polygon_mode               80%  Pipeline::wireframe
+//   EXT_disjoint_timer_query_webgl2  63%  PassDesc::timer -> Device::gpuMs
+//   EXT_color_buffer_float / EXT_float_blend / OES_texture_float_linear: enabled, see caps()
+// Not used: WEBGL_draw_instanced_base_vertex_base_instance is still a draft
+// (0.18%), so vertex layout + buffers stay coupled to the VAO.
+//
+// Emscripten: -sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2
+//
+//   glcb::Device dev;                                  // after context creation
+//   glcb::Pipeline p;
+//   p.program = dev.program(desc);                     // built once per ProgramDesc, see program_desc.h
+//   glcb::PipelineId cloth = dev.createPipeline(p);
+//
+//   glcb::CommandBuffer cb(dev.caps().uboAlign);
+//   cb.updateBuffer(posVbo, 0, x.data(), bytes);       // CPU solver output
+//   cb.setPipeline(cloth);
+//   cb.setUniforms(0, frameBlock);
+//   cb.setVertexArray(clothVao);
+//   cb.drawIndexed(indexCount);
+//
+//   glcb::PassDesc pass; pass.width = w; pass.height = h;
+//   dev.submit(pass, cb);
+//   cb.reset();
+//
+// Transform feedback (ProgramDesc::varyings, e.g. from feedbackProgram(chain)):
+//   glcb::TfTarget out[] = {{bufB}};
+//   cb.beginTransformFeedback(integrate, out, 1);      // rasterizer discard on
+//   cb.setVertexArray(vaoReadingBufA);
+//   cb.draw(vertexCount);                              // glDrawArrays only
+//   cb.endTransformFeedback();
+//   glcb::PassDesc compute; compute.raster = false;    // no framebuffer touched
+//   dev.submit(compute, cb);
+//
+// Readback never waits for the GPU: the request copies into a staging buffer
+// and leaves a fence; a later submit fetches the bytes once it has signaled.
+//   cb.readBuffer(0, bufB, 0, bytes);                  // or cb.readPixels(slot, x, y, w, h)
+//   ...
+//   glcb::Readback r = dev.readback(0);                // r.sequence grows with each delivery
+#pragma once
+#include <GLES3/gl3.h>
+
+#ifndef GLCB_WEBGL_EXT
+#  ifdef __EMSCRIPTEN__
+#    define GLCB_WEBGL_EXT 1
+#  else
+#    define GLCB_WEBGL_EXT 0
+#  endif
+#endif
+#if GLCB_WEBGL_EXT
+#  include <emscripten/html5.h>
+#  include <webgl/webgl1_ext.h>
+#  include <webgl/webgl2.h>
+#endif
+
+#include "arena.h"
+#include "cache.h"
+#include "cached.h"
+#include "program.h"
+#include "program_desc.h"
+#include "readback.h"
+#include "ring.h"
+#include "stream.h"
+
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+namespace glcb {
+
+// ------------------------------------------------------------ capabilities
+
+struct Caps {
+    bool multiDraw          = false;
+    bool clipControl        = false;
+    bool depthClamp         = false;
+    bool polygonOffsetClamp = false;
+    bool polygonMode        = false;
+    bool timerQuery         = false;
+    bool colorBufferFloat   = false;
+    bool floatBlend         = false;
+    bool textureFloatLinear = false;
+    uint32_t uboAlign       = 256;
+};
+
+// Optional extensions reach the device through a table of entry points, so a
+// native GLES backend can supply its own (see test/real_gl/angle_ext.h for
+// ANGLE). A null entry means the feature is unavailable.
+namespace ext {
+constexpr GLenum kDepthClamp  = 0x864F;  // GL_DEPTH_CLAMP_EXT
+constexpr GLenum kTimeElapsed = 0x88BF;  // GL_TIME_ELAPSED_EXT
+constexpr GLenum kGpuDisjoint = 0x8FBB;  // GL_GPU_DISJOINT_EXT
+
+struct Api {
+    // Turns the extension on. Takes the WebGL name ("WEBGL_multi_draw");
+    // true if the extension can be used from now on.
+    bool (*enable)(const char* webglName) = nullptr;
+    void (*multiDrawElements)(GLenum mode, const GLsizei* counts, GLenum type, const void* const* offsets,
+                              GLsizei drawCount) = nullptr;
+    void (*clipControl)(bool zeroToOne) = nullptr;
+    void (*polygonOffsetClamp)(float factor, float units, float clamp) = nullptr;
+    void (*polygonMode)(bool line) = nullptr;
+};
+
+#if GLCB_WEBGL_EXT
+// WebGL extensions have to be enabled before use, some through their own call.
+inline bool enableWebGl(const char* name) {
+    const EMSCRIPTEN_WEBGL_CONTEXT_HANDLE context = emscripten_webgl_get_current_context();
+    if (!std::strcmp(name, "WEBGL_multi_draw")) return emscripten_webgl_enable_WEBGL_multi_draw(context);
+    if (!std::strcmp(name, "EXT_clip_control")) return emscripten_webgl_enable_EXT_clip_control(context);
+    if (!std::strcmp(name, "EXT_polygon_offset_clamp")) return emscripten_webgl_enable_EXT_polygon_offset_clamp(context);
+    if (!std::strcmp(name, "WEBGL_polygon_mode")) return emscripten_webgl_enable_WEBGL_polygon_mode(context);
+    return emscripten_webgl_enable_extension(context, name);
+}
+#endif
+
+// Emscripten: the WebGL entry points. Elsewhere: empty, so every optional
+// capability is off unless the application passes its own table.
+inline Api defaultApi() {
+    Api api;
+#if GLCB_WEBGL_EXT
+    api.enable = enableWebGl;
+    api.multiDrawElements = [](GLenum mode, const GLsizei* counts, GLenum type, const void* const* offsets, GLsizei n) {
+        glMultiDrawElementsWEBGL(mode, counts, type, offsets, n);
+    };
+    api.clipControl = [](bool zeroToOne) {
+        glClipControlEXT(GL_LOWER_LEFT_EXT, zeroToOne ? GL_ZERO_TO_ONE_EXT : GL_NEGATIVE_ONE_TO_ONE_EXT);
+    };
+    api.polygonOffsetClamp = [](float factor, float units, float clamp) { glPolygonOffsetClampEXT(factor, units, clamp); };
+    api.polygonMode = [](bool line) { glPolygonModeWEBGL(GL_FRONT_AND_BACK, line ? GL_LINE_WEBGL : GL_FILL_WEBGL); };
+#endif
+    return api;
+}
+}  // namespace ext
+
+// Copies `size` bytes of the buffer bound to `target` into `dst`. This is the
+// one place where WebGL2 and GLES 3.0 have no call in common: WebGL2 has
+// getBufferSubData and cannot map for reading; GLES 3.0 can only map.
+inline void readBoundBuffer(GLenum target, uint32_t size, uint8_t* dst) {
+#if GLCB_WEBGL_EXT
+    glGetBufferSubData(target, 0, GLsizeiptr(size), dst);
+#else
+    const void* src = glMapBufferRange(target, 0, GLsizeiptr(size), GL_MAP_READ_BIT);
+    if (!src) {  // out of memory or lost context: never leave the previous payload in place
+        std::memset(dst, 0, size);
+        return;
+    }
+    std::memcpy(dst, src, size);
+    glUnmapBuffer(target);
+#endif
+}
+
+// What Device::readback returns. `data` stays valid until the next submit.
+struct Readback {
+    const uint8_t* data = nullptr;
+    uint32_t size = 0;
+    uint64_t sequence = 0;  // deliveries so far on this slot; 0 = nothing yet
+};
+
+// ---------------------------------------------------------------- pipeline
+
+struct Pipeline {
+    GLuint program    = 0;
+    GLenum topology   = GL_TRIANGLES;
+    GLenum cull       = GL_NONE;  // GL_NONE | GL_BACK | GL_FRONT
+    bool   depthTest  = true;
+    bool   depthWrite = true;
+    GLenum depthFunc  = GL_LESS;
+    bool   blend      = false;
+    std::array<GLenum, 4> blendFunc = {{GL_ONE, GL_ZERO, GL_ONE, GL_ZERO}};  // srcRGB dstRGB srcA dstA
+    bool   wireframe  = false;          // ignored without WEBGL_polygon_mode
+    bool   depthClamp = false;          // ignored without EXT_depth_clamp
+    std::array<float, 3> depthBias = {{0, 0, 0}};  // factor, units, clamp (clamp needs EXT_polygon_offset_clamp)
+};
+
+// Index into the Device's pipeline table. Stable, 4 bytes, safe to keep in an
+// ECS component while the component storage moves around.
+using PipelineId = uint32_t;
+
+// ---------------------------------------------------------------- commands
+
+struct PassDesc {
+    bool    raster = true;         // false: compute-only (transform feedback), no framebuffer touched
+    GLuint  fbo = 0;
+    int32_t width = 0, height = 0;
+    bool    clearColor = true, clearDepth = true;
+    float   color[4] = {0, 0, 0, 1};
+    float   depth = 1.0f;
+    bool    discardDepth = true;   // invalidate depth at pass end
+    int32_t timer = -1;            // GPU timer slot, read back with Device::gpuMs
+};
+
+struct TfTarget {
+    GLuint   buffer = 0;
+    uint32_t offset = 0, size = 0;  // size 0 = whole buffer
+};
+constexpr uint32_t kMaxTfTargets = 4;  // GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS minimum
+
+enum class Op : uint32_t {
+    SetPipeline, SetViewport, SetVertexArray, BindUniforms, BindTexture,
+    Draw, DrawIndexed, MultiDrawIndexed, UpdateBuffer, BeginTF, EndTF,
+    ReadBuffer, ReadPixels,
+};
+
+namespace cmd {
+struct SetPipeline      { PipelineId id; };
+struct SetViewport      { int32_t x, y, w, h; };
+struct SetVertexArray   { GLuint vao; GLenum indexType; };
+struct BindUniforms     { uint32_t slot; GLuint buffer; uint32_t offset, size; };  // buffer 0 = frame UBO
+struct BindTexture      { uint32_t unit; GLenum target; GLuint tex, sampler; };
+struct Draw             { int32_t first, count, instances; };
+struct DrawIndexed      { int32_t count; uint32_t firstIndex; int32_t instances; };
+struct MultiDrawIndexed { uint32_t drawCount; };  // + int32 counts[n] + uint32 firstIndices[n]
+struct UpdateBuffer     { GLuint buffer; uint32_t offset, size; };  // + bytes[size]
+struct BeginTF          { PipelineId pipeline = 0; uint32_t count = 0, discard = 0; TfTarget targets[kMaxTfTargets]; };
+struct EndTF            { uint32_t unused; };
+struct ReadBuffer       { uint32_t slot; GLuint buffer; uint32_t offset, size; };
+struct ReadPixels       { uint32_t slot; int32_t x, y, w, h; };
+}  // namespace cmd
+
+// Bytes per index for a GL index type.
+constexpr uint32_t indexStride(GLenum indexType) {
+    if (indexType == GL_UNSIGNED_INT) return 4;
+    if (indexType == GL_UNSIGNED_SHORT) return 2;
+    return 1;
+}
+
+// glDrawElements takes the position in the bound index buffer as a byte
+// offset passed in a pointer parameter.
+inline const void* indexOffset(uint32_t firstIndex, GLenum indexType) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr): the GL API's own convention
+    return reinterpret_cast<const void*>(uintptr_t(firstIndex) * indexStride(indexType));
+}
+
+// ---------------------------------------------------------------- recorder
+
+class CommandBuffer {
+public:
+    explicit CommandBuffer(uint32_t uboAlign) : uniforms_(uboAlign) {}
+
+    void reset() { cmds_.clear(); uniforms_.clear(); }  // keeps capacity
+    [[nodiscard]] bool empty() const { return cmds_.empty(); }
+
+    void setPipeline(PipelineId id) { push(Op::SetPipeline, cmd::SetPipeline{id}); }
+    void setViewport(int32_t x, int32_t y, int32_t w, int32_t h) {
+        push(Op::SetViewport, cmd::SetViewport{x, y, w, h});
+    }
+    void setVertexArray(GLuint vao, GLenum indexType = GL_UNSIGNED_INT) {
+        push(Op::SetVertexArray, cmd::SetVertexArray{vao, indexType});
+    }
+
+    // Per-draw uniforms: snapshot now, upload once at submit. `size` must cover
+    // the shader's std140 block size or WebGL2 raises INVALID_OPERATION on draw.
+    void setUniforms(uint32_t slot, const void* data, uint32_t size) {
+        push(Op::BindUniforms, cmd::BindUniforms{slot, 0, uniforms_.put(data, size), size});
+    }
+    template <class T>
+    void setUniforms(uint32_t slot, const T& block) {
+        static_assert(std::is_trivially_copyable<T>::value, "uniform block must be POD");
+        setUniforms(slot, &block, uint32_t(sizeof(T)));
+    }
+    // Long-lived UBO owned by the caller.
+    void setUniformBuffer(uint32_t slot, GLuint buffer, uint32_t offset, uint32_t size) {
+        assert(buffer != 0);
+        push(Op::BindUniforms, cmd::BindUniforms{slot, buffer, offset, size});
+    }
+    void setTexture(uint32_t unit, GLenum target, GLuint tex, GLuint sampler = 0) {
+        push(Op::BindTexture, cmd::BindTexture{unit, target, tex, sampler});
+    }
+
+    void draw(int32_t count, int32_t first = 0, int32_t instances = 1) {
+        push(Op::Draw, cmd::Draw{first, count, instances});
+    }
+    void drawIndexed(int32_t count, uint32_t firstIndex = 0, int32_t instances = 1) {
+        push(Op::DrawIndexed, cmd::DrawIndexed{count, firstIndex, instances});
+    }
+    // n sub-ranges of the bound index buffer; one GL call with WEBGL_multi_draw.
+    void multiDrawIndexed(const int32_t* counts, const uint32_t* firstIndices, uint32_t n) {
+        const size_t at = cmds_.open(uint32_t(Op::MultiDrawIndexed), cmd::MultiDrawIndexed{n});
+        cmds_.blob(counts, n * sizeof(int32_t));
+        cmds_.blob(firstIndices, n * sizeof(uint32_t));
+        cmds_.close(at);
+    }
+
+    // glBufferSubData with the bytes copied into the stream (vertex or index buffers).
+    void updateBuffer(GLuint buffer, uint32_t offset, const void* data, uint32_t size) {
+        const size_t at = cmds_.open(uint32_t(Op::UpdateBuffer), cmd::UpdateBuffer{buffer, offset, size});
+        cmds_.blob(data, size);
+        cmds_.close(at);
+    }
+
+    // Draws until endTransformFeedback capture vertex shader outputs into
+    // `targets`. The pipeline is fixed for the scope (GL forbids a program
+    // switch) and its topology must be GL_POINTS, GL_LINES or GL_TRIANGLES.
+    // Only draw() is legal inside; indexed draws are an ES 3.0 error.
+    // WebGL2 also rejects the draw if a target is bound anywhere else,
+    // including as an attribute source of the bound VAO: ping-pong two buffers.
+    void beginTransformFeedback(PipelineId pipeline, const TfTarget* targets, uint32_t n,
+                                bool rasterizerDiscard = true) {
+        assert(n >= 1 && n <= kMaxTfTargets);
+        cmd::BeginTF c{};
+        c.pipeline = pipeline;
+        c.count = n;
+        c.discard = rasterizerDiscard;
+        for (uint32_t i = 0; i < n; ++i) c.targets[i] = targets[i];
+        push(Op::BeginTF, c);
+    }
+    void endTransformFeedback() { push(Op::EndTF, cmd::EndTF{0}); }
+
+    // Asks for bytes of a GL buffer (a feedback target after its capture, for
+    // instance). They show up in Device::readback(slot) a few submits later.
+    // A slot holds four requests in flight; further ones are dropped. Not
+    // legal inside transform feedback. Under WebGL2 the source must not be an
+    // index buffer (it cannot be copied into a buffer of the other kind).
+    void readBuffer(uint32_t slot, GLuint buffer, uint32_t offset, uint32_t size) {
+        push(Op::ReadBuffer, cmd::ReadBuffer{slot, buffer, offset, size});
+    }
+    // The same for a block of the pass's framebuffer, as tightly packed RGBA8
+    // rows, bottom row first. Raster passes only.
+    void readPixels(uint32_t slot, int32_t x, int32_t y, int32_t w, int32_t h) {
+        push(Op::ReadPixels, cmd::ReadPixels{slot, x, y, w, h});
+    }
+
+private:
+    friend class Device;
+
+    template <class T>
+    void push(Op op, const T& c) { cmds_.push(uint32_t(op), c); }
+
+    Stream cmds_;
+    UniformArena uniforms_;  // offsets are relative to this arena until submit
+};
+
+// ---------------------------------------------------------------- executor
+
+class Device {
+public:
+    static constexpr uint32_t kUnits = 16, kSlots = 8, kTimers = 8, kReadbacks = 8;
+
+    // `api` supplies the optional extensions; the default is WebGL's under
+    // Emscripten and none elsewhere.
+    // LCOV_EXCL_BR_LINE in the constructor and destructor: the only branches
+    // on those four lines are compiler-generated, taken when an exception
+    // unwinds past them and the member arrays (readback slots) are destroyed.
+    explicit Device(const ext::Api& api = ext::defaultApi()) : ext_(api) {  // LCOV_EXCL_BR_LINE: unwinding only
+        GLint a = 256;
+        glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &a);
+        caps_.uboAlign           = uint32_t(a);
+        // A capability that works through an entry point also needs that entry point.
+        caps_.multiDraw          = enable("WEBGL_multi_draw") && ext_.multiDrawElements;
+        caps_.clipControl        = enable("EXT_clip_control") && ext_.clipControl;
+        caps_.polygonOffsetClamp = enable("EXT_polygon_offset_clamp") && ext_.polygonOffsetClamp;
+        caps_.polygonMode        = enable("WEBGL_polygon_mode") && ext_.polygonMode;
+        caps_.depthClamp         = enable("EXT_depth_clamp");
+        caps_.timerQuery         = enable("EXT_disjoint_timer_query_webgl2");
+        caps_.colorBufferFloat   = enable("EXT_color_buffer_float");
+        caps_.floatBlend         = enable("EXT_float_blend");
+        caps_.textureFloatLinear = enable("OES_texture_float_linear");
+        glGenBuffers(1, &frameUbo_);
+        invalidate();
+    }  // LCOV_EXCL_BR_LINE: unwinding only
+    ~Device() {
+        glDeleteBuffers(1, &frameUbo_);
+        for (Timer& t : timers_) glDeleteQueries(kRing, t.q);
+        for (ReadSlot& r : readbacks_) {
+            glDeleteBuffers(kRing, r.staging);
+            for (GLsync sync : r.sync)
+                if (sync) glDeleteSync(sync);
+        }
+        programs_.forEach([](GLuint p) { glDeleteProgram(p); });  // LCOV_EXCL_BR_LINE: unwinding only
+    }  // LCOV_EXCL_BR_LINE: unwinding only
+    // Sole owner of its GL objects: neither copied nor moved.
+    Device(const Device&) = delete;
+    Device& operator=(const Device&) = delete;
+    Device(Device&&) = delete;
+    Device& operator=(Device&&) = delete;
+
+    const Caps& caps() const { return caps_; }
+
+    // The GL program for a description, built on first use and owned by the
+    // device. Returns 0 if the build fails; a failure is not cached.
+    GLuint program(const ProgramDesc& desc, std::string* error = nullptr) {
+        return programs_.getOrCreate(key(desc), [&] {
+            if (!desc.samplers.empty()) s_.program.reset();  // the build leaves the new program current
+            return buildProgram(desc, error);
+        });
+    }
+
+    [[nodiscard]] PipelineId createPipeline(const Pipeline& p) {
+        pipelines_.push_back(p);
+        return PipelineId(pipelines_.size() - 1);
+    }
+
+    // Clip-space depth in [0,1] instead of [-1,1]: what reverse-Z needs.
+    // Returns false (and changes nothing) without EXT_clip_control.
+    bool setDepthZeroToOne(bool on) {
+        if (caps_.clipControl) ext_.clipControl(on);
+        return caps_.clipControl;
+    }
+
+    // Last resolved GPU time of a pass that set PassDesc::timer. Lags a few
+    // frames; stays 0 without EXT_disjoint_timer_query_webgl2.
+    double gpuMs(uint32_t timer) const { return double(timers_[timer].ns) * 1e-6; }
+
+    // Latest delivered payload of a readback slot (CommandBuffer::readBuffer,
+    // readPixels). A request is delivered by the first submit that finds its
+    // fence signaled, usually one to three submits later.
+    Readback readback(uint32_t slot) const {
+        const ReadbackQueue<kRing>& q = readbacks_[slot].queue;
+        return {q.bytes().data(), uint32_t(q.bytes().size()), q.sequence()};
+    }
+
+    // Call after anything else (ImGui, Polyscope, ...) has touched GL state.
+    void invalidate() { s_ = State{}; }
+
+    // Replays the streams in order inside one pass. Streams recorded on
+    // different threads each carry their own uniform staging; offsets are
+    // rebased into one frame UBO here.
+    void submit(const PassDesc& pass, const CommandBuffer* cbs, size_t n) {
+        pollTimers();
+        pollReadbacks();
+        scratch_.clear();
+        bases_.clear();
+        for (size_t i = 0; i < n; ++i) bases_.push_back(cbs[i].uniforms_.appendTo(scratch_));
+        if (!scratch_.empty()) {
+            glBindBuffer(GL_UNIFORM_BUFFER, frameUbo_);
+            // Full respecify = orphan: no sync against draws still in flight.
+            glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(scratch_.size()), scratch_.data(), GL_STREAM_DRAW);
+        }
+        beginPass(pass);
+        for (size_t i = 0; i < n; ++i) exec(cbs[i], bases_[i]);
+        endPass(pass);
+        if (fenced_) {  // a fence only signals once its commands have been sent off
+            glFlush();
+            fenced_ = false;
+        }
+    }
+    void submit(const PassDesc& pass, const CommandBuffer& cb) { submit(pass, &cb, 1); }
+
+private:
+    static constexpr uint32_t kRing = 4;
+
+    bool enable(const char* webglName) const { return ext_.enable && ext_.enable(webglName); }
+
+    struct TextureBinding {
+        GLenum target;
+        GLuint tex;
+        bool operator==(const TextureBinding& o) const { return target == o.target && tex == o.tex; }
+    };
+    struct BufferRange {
+        GLuint buffer;
+        uint32_t offset, size;
+        bool operator==(const BufferRange& o) const { return buffer == o.buffer && offset == o.offset && size == o.size; }
+    };
+    // What the device believes GL state is. Every slot starts unknown.
+    struct State {
+        Cached<GLuint> program, vao;
+        Cached<GLenum> cull, depthFunc;
+        Cached<bool> depthTest, depthWrite, blend, wireframe, depthClamp, depthBias;
+        Cached<std::array<GLenum, 4>> blendFunc;
+        Cached<std::array<float, 3>> depthBiasValue;
+        Cached<std::array<int32_t, 4>> viewport;
+        Cached<uint32_t> activeUnit;
+        Cached<TextureBinding> texture[kUnits];
+        Cached<GLuint> sampler[kUnits];
+        Cached<BufferRange> uniform[kSlots];
+    };
+    struct Timer {
+        GLuint q[kRing] = {0, 0, 0, 0};
+        Ring<kRing> pending;  // queries awaiting a result
+        uint64_t ns = 0;
+    };
+    // Per request in flight: a staging buffer the GPU copies into, and the
+    // fence that says the copy is done.
+    struct ReadSlot {
+        ReadbackQueue<kRing> queue;
+        GLuint staging[kRing] = {0, 0, 0, 0};
+        uint32_t capacity[kRing] = {0, 0, 0, 0};
+        GLsync sync[kRing] = {nullptr, nullptr, nullptr, nullptr};
+    };
+
+    static void toggle(GLenum cap, Cached<bool>& cur, bool want) {
+        if (!cur.set(want)) return;
+        if (want) glEnable(cap); else glDisable(cap);
+    }
+    void depthMask(bool want) {
+        if (s_.depthWrite.set(want)) glDepthMask(want);
+    }
+    void viewport(int32_t x, int32_t y, int32_t w, int32_t h) {
+        if (s_.viewport.set({{x, y, w, h}})) glViewport(x, y, w, h);
+    }
+
+    void apply(const Pipeline& p) {
+        if (s_.program.set(p.program)) glUseProgram(p.program);
+        if (!s_.cull.is(p.cull)) {
+            if (p.cull == GL_NONE) {
+                glDisable(GL_CULL_FACE);
+            } else {
+                if (!s_.cull.known() || s_.cull.value() == GL_NONE) glEnable(GL_CULL_FACE);
+                glCullFace(p.cull);
+            }
+            s_.cull.set(p.cull);
+        }
+        toggle(GL_DEPTH_TEST, s_.depthTest, p.depthTest);
+        if (p.depthTest) {  // mask/func are dead state while the test is off
+            depthMask(p.depthWrite);
+            if (s_.depthFunc.set(p.depthFunc)) glDepthFunc(p.depthFunc);
+        }
+        toggle(GL_BLEND, s_.blend, p.blend);
+        if (p.blend && s_.blendFunc.set(p.blendFunc))
+            glBlendFuncSeparate(p.blendFunc[0], p.blendFunc[1], p.blendFunc[2], p.blendFunc[3]);
+        const bool bias = p.depthBias[0] != 0.0f || p.depthBias[1] != 0.0f;
+        toggle(GL_POLYGON_OFFSET_FILL, s_.depthBias, bias);
+        if (bias && s_.depthBiasValue.set(p.depthBias)) {
+            if (caps_.polygonOffsetClamp) ext_.polygonOffsetClamp(p.depthBias[0], p.depthBias[1], p.depthBias[2]);
+            else                          glPolygonOffset(p.depthBias[0], p.depthBias[1]);
+        }
+        if (caps_.depthClamp) toggle(ext::kDepthClamp, s_.depthClamp, p.depthClamp);
+        if (caps_.polygonMode && s_.wireframe.set(p.wireframe)) ext_.polygonMode(p.wireframe);
+    }
+
+    void pollTimers() {
+        if (!caps_.timerQuery) return;
+        for (Timer& t : timers_) {
+            while (!t.pending.empty()) {
+                const GLuint q = t.q[t.pending.front()];
+                GLuint ready = 0, ns = 0;
+                glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &ready);
+                if (!ready) break;
+                glGetQueryObjectuiv(q, GL_QUERY_RESULT, &ns);  // 32-bit ns: passes under 4.29 s
+                GLint disjoint = 0;
+                glGetIntegerv(ext::kGpuDisjoint, &disjoint);
+                if (!disjoint) t.ns = ns;
+                t.pending.pop();
+            }
+        }
+    }
+
+    void pollReadbacks() {
+        for (ReadSlot& r : readbacks_) {
+            while (r.queue.pending()) {
+                const uint32_t i = r.queue.frontSlot();
+                const GLenum status = glClientWaitSync(r.sync[i], 0, 0);  // timeout 0: ask, never wait
+                if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) break;
+                const uint32_t size = r.queue.frontSize();
+                glBindBuffer(GL_COPY_READ_BUFFER, r.staging[i]);
+                readBoundBuffer(GL_COPY_READ_BUFFER, size, r.queue.completeFront());
+                glBindBuffer(GL_COPY_READ_BUFFER, 0);
+                glDeleteSync(r.sync[i]);
+                r.sync[i] = nullptr;
+            }
+        }
+    }
+
+    // Claims a request in `r` and binds its staging buffer, at least `size`
+    // bytes large, to `target`. Returns the request's index.
+    uint32_t stage(ReadSlot& r, GLenum target, uint32_t size) {
+        const uint32_t i = r.queue.begin(size);
+        if (!r.staging[i]) glGenBuffers(1, &r.staging[i]);
+        glBindBuffer(target, r.staging[i]);
+        if (r.capacity[i] < size) {
+            glBufferData(target, GLsizeiptr(size), nullptr, GL_STREAM_READ);
+            r.capacity[i] = size;
+        }
+        return i;
+    }
+    void fence(ReadSlot& r, uint32_t i) {
+        r.sync[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        fenced_ = true;
+    }
+
+    void beginPass(const PassDesc& d) {
+        raster_ = d.raster;
+        if (caps_.timerQuery && d.timer >= 0) {
+            assert(uint32_t(d.timer) < kTimers);
+            Timer& t = timers_[d.timer];
+            if (!t.pending.full()) {  // else skip this frame's sample
+                GLuint& q = t.q[t.pending.push()];
+                if (!q) glGenQueries(1, &q);
+                glBeginQuery(ext::kTimeElapsed, q);
+                timing_ = true;
+            }
+        }
+        if (!d.raster) return;
+        glBindFramebuffer(GL_FRAMEBUFFER, d.fbo);
+        viewport(0, 0, d.width, d.height);
+        GLbitfield mask = 0;
+        if (d.clearColor) {
+            glClearColor(d.color[0], d.color[1], d.color[2], d.color[3]);
+            mask |= GL_COLOR_BUFFER_BIT;
+        }
+        if (d.clearDepth) {
+            depthMask(true);  // glClear honours the depth mask
+            glClearDepthf(d.depth);
+            mask |= GL_DEPTH_BUFFER_BIT;
+        }
+        if (mask) glClear(mask);
+    }
+
+    void endPass(const PassDesc& d) {
+        if (d.raster && d.discardDepth) {
+            const GLenum att = d.fbo ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
+        }
+        if (timing_) {
+            glEndQuery(ext::kTimeElapsed);
+            timing_ = false;
+        }
+    }
+
+    // State that lives for the replay of one stream. Nothing here is inherited
+    // from the stream replayed before it.
+    struct Replay {
+        uint32_t uboBase = 0;
+        const Pipeline* pipe = nullptr;
+        GLenum indexType = GL_UNSIGNED_INT;
+        bool capturing = false, discarding = false;  // inside begin/endTransformFeedback
+        uint32_t targets = 0;
+    };
+
+    void exec(const CommandBuffer& cb, uint32_t uboBase) {
+        Replay ctx;
+        ctx.uboBase = uboBase;
+        Stream::Record r;
+        for (Stream::Reader reader(cb.cmds_); reader.next(r);) {
+            switch (Op(r.op)) {  // LCOV_EXCL_BR_LINE: exhaustive over Op; no default to reach
+            case Op::SetPipeline:      on(ctx, r.as<cmd::SetPipeline>()); break;
+            case Op::SetViewport:      on(ctx, r.as<cmd::SetViewport>()); break;
+            case Op::SetVertexArray:   on(ctx, r.as<cmd::SetVertexArray>()); break;
+            case Op::BindUniforms:     on(ctx, r.as<cmd::BindUniforms>()); break;
+            case Op::BindTexture:      on(ctx, r.as<cmd::BindTexture>()); break;
+            case Op::Draw:             on(ctx, r.as<cmd::Draw>()); break;
+            case Op::DrawIndexed:      on(ctx, r.as<cmd::DrawIndexed>()); break;
+            case Op::MultiDrawIndexed: on(ctx, r.as<cmd::MultiDrawIndexed>(), r.after<cmd::MultiDrawIndexed>()); break;
+            case Op::UpdateBuffer:     on(ctx, r.as<cmd::UpdateBuffer>(), r.after<cmd::UpdateBuffer>()); break;
+            case Op::BeginTF:          on(ctx, r.as<cmd::BeginTF>()); break;
+            case Op::EndTF:            on(ctx, r.as<cmd::EndTF>()); break;
+            case Op::ReadBuffer:       on(ctx, r.as<cmd::ReadBuffer>()); break;
+            case Op::ReadPixels:       on(ctx, r.as<cmd::ReadPixels>()); break;
+            }
+        }
+        assert(!ctx.capturing && "stream ended inside transform feedback");
+    }
+
+    void on(Replay& ctx, const cmd::SetPipeline& c) {
+        assert(!ctx.capturing && "program switch inside transform feedback");
+        ctx.pipe = &pipelines_[c.id];
+        apply(*ctx.pipe);
+    }
+    void on(Replay&, const cmd::SetViewport& c) { viewport(c.x, c.y, c.w, c.h); }
+    void on(Replay& ctx, const cmd::SetVertexArray& c) {
+        if (s_.vao.set(c.vao)) glBindVertexArray(c.vao);
+        ctx.indexType = c.indexType;
+    }
+    void on(Replay& ctx, cmd::BindUniforms c) {
+        assert(c.slot < kSlots);
+        if (c.buffer == 0) {
+            c.buffer = frameUbo_;
+            c.offset += ctx.uboBase;
+        }
+        if (s_.uniform[c.slot].set({c.buffer, c.offset, c.size}))
+            glBindBufferRange(GL_UNIFORM_BUFFER, c.slot, c.buffer, c.offset, c.size);
+    }
+    void on(Replay&, const cmd::BindTexture& c) {
+        assert(c.unit < kUnits);
+        if (s_.texture[c.unit].set({c.target, c.tex})) {
+            if (s_.activeUnit.set(c.unit)) glActiveTexture(GL_TEXTURE0 + c.unit);
+            glBindTexture(c.target, c.tex);
+        }
+        if (s_.sampler[c.unit].set(c.sampler)) glBindSampler(c.unit, c.sampler);
+    }
+    void on(Replay& ctx, const cmd::Draw& c) {
+        assert(ctx.pipe && "draw before setPipeline in this stream");
+        assert((raster_ || (ctx.capturing && ctx.discarding)) && "draw outside a raster pass needs a discarding capture");
+        if (c.instances > 1) glDrawArraysInstanced(ctx.pipe->topology, c.first, c.count, c.instances);
+        else                 glDrawArrays(ctx.pipe->topology, c.first, c.count);
+    }
+    void on(Replay& ctx, const cmd::DrawIndexed& c) {
+        assertIndexedDraw(ctx);
+        const void* offset = indexOffset(c.firstIndex, ctx.indexType);
+        if (c.instances > 1) glDrawElementsInstanced(ctx.pipe->topology, c.count, ctx.indexType, offset, c.instances);
+        else                 glDrawElements(ctx.pipe->topology, c.count, ctx.indexType, offset);
+    }
+    // `trailing` holds int32 counts[n] then uint32 firstIndices[n].
+    void on(Replay& ctx, const cmd::MultiDrawIndexed& c, const uint8_t* trailing) {
+        assertIndexedDraw(ctx);
+        const uint32_t n = c.drawCount;
+        mdCounts_.resize(n);
+        mdOffsets_.resize(n);
+        std::memcpy(mdCounts_.data(), trailing, n * sizeof(int32_t));
+        const uint8_t* firsts = trailing + n * sizeof(int32_t);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t first = 0;
+            std::memcpy(&first, firsts + i * sizeof first, sizeof first);
+            mdOffsets_[i] = indexOffset(first, ctx.indexType);
+        }
+        if (caps_.multiDraw) {
+            ext_.multiDrawElements(ctx.pipe->topology, mdCounts_.data(), ctx.indexType, mdOffsets_.data(), GLsizei(n));
+        } else {
+            for (uint32_t i = 0; i < n; ++i)
+                glDrawElements(ctx.pipe->topology, mdCounts_[i], ctx.indexType, mdOffsets_[i]);
+        }
+    }
+    void on(Replay&, const cmd::UpdateBuffer& c, const uint8_t* bytes) {
+        // COPY_WRITE takes vertex and index buffers alike and is not VAO state.
+        glBindBuffer(GL_COPY_WRITE_BUFFER, c.buffer);
+        glBufferSubData(GL_COPY_WRITE_BUFFER, c.offset, c.size, bytes);
+        copyWriteBound_ = true;
+    }
+    void on(Replay& ctx, const cmd::BeginTF& c) {
+        assert(!ctx.capturing);
+        ctx.pipe = &pipelines_[c.pipeline];
+        assert((ctx.pipe->topology == GL_POINTS || ctx.pipe->topology == GL_LINES || ctx.pipe->topology == GL_TRIANGLES) &&
+               "transform feedback needs POINTS, LINES or TRIANGLES");
+        apply(*ctx.pipe);
+        if (copyWriteBound_) {  // a stale binding of a target would fail the draw
+            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+            copyWriteBound_ = false;
+        }
+        for (uint32_t i = 0; i < c.count; ++i) {
+            const TfTarget& t = c.targets[i];
+            if (t.size) glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, i, t.buffer, t.offset, t.size);
+            else        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, i, t.buffer);
+        }
+        if (c.discard) glEnable(GL_RASTERIZER_DISCARD);
+        glBeginTransformFeedback(ctx.pipe->topology);
+        ctx.capturing = true;
+        ctx.discarding = c.discard != 0;
+        ctx.targets = c.count;
+    }
+    void on(Replay& ctx, const cmd::EndTF&) {
+        assert(ctx.capturing);
+        glEndTransformFeedback();
+        if (ctx.discarding) glDisable(GL_RASTERIZER_DISCARD);
+        // Unbind so the targets can feed the next draw as vertex buffers.
+        for (uint32_t i = 0; i < ctx.targets; ++i) glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, i, 0);
+        ctx.capturing = false;
+    }
+    void on(Replay& ctx, const cmd::ReadBuffer& c) {
+        assert(c.slot < kReadbacks && "readback slot out of range");
+        assert(!ctx.capturing && "readBuffer inside transform feedback");
+        (void)ctx;
+        ReadSlot& r = readbacks_[c.slot];
+        if (r.queue.full()) return;  // the GPU is four reads behind: drop this one
+        const uint32_t i = stage(r, GL_COPY_WRITE_BUFFER, c.size);
+        glBindBuffer(GL_COPY_READ_BUFFER, c.buffer);
+        glCopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, c.offset, 0, c.size);
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);  // the source may be the next capture's target
+        fence(r, i);
+    }
+    void on(Replay&, const cmd::ReadPixels& c) {
+        assert(c.slot < kReadbacks && "readback slot out of range");
+        assert(raster_ && "readPixels outside a raster pass");
+        ReadSlot& r = readbacks_[c.slot];
+        if (r.queue.full()) return;
+        const uint32_t i = stage(r, GL_PIXEL_PACK_BUFFER, uint32_t(c.w) * uint32_t(c.h) * 4);
+        glReadPixels(c.x, c.y, c.w, c.h, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);  // offset 0 of the pack buffer
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        fence(r, i);
+    }
+    void assertIndexedDraw(const Replay& ctx) const {
+        assert(ctx.pipe && "draw before setPipeline in this stream");
+        assert(raster_ && "indexed draw outside a raster pass");
+        assert(!ctx.capturing && "indexed draw inside transform feedback");
+        (void)ctx;
+    }
+
+    ext::Api ext_;
+    Caps caps_;
+    State s_;
+    std::vector<Pipeline> pipelines_;
+    KeyedCache<GLuint> programs_;
+    GLuint frameUbo_ = 0;
+    std::vector<uint8_t> scratch_;
+    std::vector<uint32_t> bases_;
+    std::vector<GLsizei> mdCounts_;
+    std::vector<const void*> mdOffsets_;
+    Timer timers_[kTimers];
+    ReadSlot readbacks_[kReadbacks];
+    bool timing_ = false;
+    bool fenced_ = false;
+    bool raster_ = true;
+    bool copyWriteBound_ = false;
+};
+
+}  // namespace glcb

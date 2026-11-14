@@ -1,0 +1,21 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Stands in for the Emscripten sysroot's GL headers on the host.
+cc_library(
+    name = "mock_gl",
+    testonly = True,
+    hdrs = glob(["**/*.h"]),
+    defines = ["GLCB_WEBGL_EXT=1"],
+    includes = ["."],
+    visibility = ["//:__subpackages__"],
+)
+
+# The same fake context without the Emscripten extension entry points: what a
+# plain GLES 3.0 build of the library sees (GLCB_WEBGL_EXT stays 0).
+cc_library(
+    name = "mock_gl_core",
+    testonly = True,
+    hdrs = ["GLES3/gl3.h"],
+    includes = ["."],
+    visibility = ["//:__subpackages__"],
+)

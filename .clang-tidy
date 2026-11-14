@@ -1,0 +1,50 @@
+# The lint battery for the library headers. clangd shows these in the editor;
+# tools/tidy.py runs them over glcb/*.h.
+#
+# Enabled: the broad families. Disabled below: checks that fight what this
+# code is (a byte stream, POD commands, the GL C API) or are pure style.
+Checks: >
+  -*,
+  bugprone-*,
+  cert-*,
+  cppcoreguidelines-*,
+  google-explicit-constructor,
+  misc-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-c-arrays,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-macro-usage,
+  -cppcoreguidelines-pro-bounds-array-to-pointer-decay,
+  -cppcoreguidelines-pro-bounds-constant-array-index,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -misc-non-private-member-variables-in-classes,
+  -modernize-avoid-c-arrays,
+  -modernize-concat-nested-namespaces,
+  -modernize-use-auto,
+  -modernize-use-trailing-return-type,
+  -performance-enum-size,
+  -readability-braces-around-statements,
+  -readability-convert-member-functions-to-static,
+  -readability-identifier-length,
+  -readability-implicit-bool-conversion,
+  -readability-isolate-declaration,
+  -readability-magic-numbers,
+  -readability-make-member-function-const,
+  -readability-named-parameter,
+  -readability-uppercase-literal-suffix,
+# Why each is off:
+#   easily-swappable-parameters   GL-shaped signatures (x, y, w, h; offset, size)
+#   avoid-c-arrays, pro-bounds-*  commands are PODs copied through a byte stream
+#   magic-numbers                 GL enum values and hash constants
+#   macro-usage                   GLCB_WEBGL_EXT is a build switch
+#   non-private-member-variables  plain structs are the data model
+#   performance-enum-size         Op is a 32-bit field of the stream header
+#   make-member-function-const, convert-member-functions-to-static
+#                                 a method that only issues GL calls still changes GL state
+#   concat-nested-namespaces, use-auto, trailing-return-type, braces,
+#   identifier-length, implicit-bool-conversion, isolate-declaration,
+#   named-parameter, uppercase-literal-suffix    style only
+HeaderFilterRegex: '(^|/)glcb/[a-z_]+\.h$'

@@ -1,0 +1,4 @@
+exports_files([
+    "flecs.BUILD",
+    "gl_boilerplate.BUILD",
+])

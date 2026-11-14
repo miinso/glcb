@@ -1,0 +1,97 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Units. Each is a header with no GL dependency and its own //test/unit suite.
+
+cc_library(
+    name = "stream",
+    hdrs = ["stream.h"],
+)
+
+cc_library(
+    name = "arena",
+    hdrs = ["arena.h"],
+    deps = [
+        ":stream",
+    ],
+)
+
+cc_library(
+    name = "cache",
+    hdrs = ["cache.h"],
+)
+
+cc_library(
+    name = "ext_names",
+    hdrs = ["ext_names.h"],
+)
+
+cc_library(
+    name = "hash",
+    hdrs = ["hash.h"],
+)
+
+cc_library(
+    name = "program_desc",
+    hdrs = ["program_desc.h"],
+    deps = [
+        ":hash",
+        ":shader",
+    ],
+)
+
+cc_library(
+    name = "cached",
+    hdrs = ["cached.h"],
+)
+
+cc_library(
+    name = "readback",
+    hdrs = ["readback.h"],
+    deps = [":ring"],
+)
+
+cc_library(
+    name = "ring",
+    hdrs = ["ring.h"],
+)
+
+cc_library(
+    name = "shader",
+    hdrs = ["shader.h"],
+    deps = [":hash"],
+)
+
+# Needs <GLES3/gl3.h>, like :glcb below.
+cc_library(
+    name = "program",
+    hdrs = ["program.h"],
+    deps = [":program_desc"],
+)
+
+# Recorder and device. <GLES3/gl3.h> is not a dependency here on purpose: it
+# comes from the Emscripten sysroot in a real build and from //test/mock_gl in
+# host tests.
+cc_library(
+    name = "glcb",
+    hdrs = ["glcb.h"],
+    deps = [
+        ":arena",
+        ":cache",
+        ":cached",
+        ":program",
+        ":readback",
+        ":ring",
+        ":stream",
+    ],
+)
+
+cc_library(
+    name = "glcb_flecs",
+    hdrs = ["glcb_flecs.h"],
+    deps = [
+        ":glcb",
+        "@flecs",
+    ],
+)

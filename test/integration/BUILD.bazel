@@ -1,0 +1,60 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Units combined: recorder + device against the mock GL, and the Flecs module
+# on a real world. Each asserts on the GL call trace.
+
+WARNINGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wshadow",
+]
+
+[
+    cc_test(
+        name = name,
+        size = "small",
+        srcs = [name + ".cc"],
+        copts = WARNINGS,
+        tags = ["integration"],
+        deps = [
+            "//glcb",
+            "//test:gl_test",
+            "@googletest//:gtest_main",
+        ],
+    )
+    for name in [
+        "device_test",
+        "extensions_test",
+        "program_test",
+        "readback_test",
+        "transform_feedback_test",
+    ]
+]
+
+cc_test(
+    name = "flecs_module_test",
+    size = "small",
+    srcs = ["flecs_module_test.cc"],
+    copts = WARNINGS,
+    tags = ["integration"],
+    deps = [
+        "//glcb:glcb_flecs",
+        "//test:gl_test",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# Built without the WebGL extension layer, as on native GLES 3.0.
+cc_test(
+    name = "core_profile_test",
+    size = "small",
+    srcs = ["core_profile_test.cc"],
+    copts = WARNINGS,
+    tags = ["integration"],
+    deps = [
+        "//glcb",
+        "//test:gl_test_core",
+        "@googletest//:gtest_main",
+    ],
+)

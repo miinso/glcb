@@ -1,0 +1,339 @@
+// Feature: the device builds GL programs from plain descriptions and keeps
+// them in a cache keyed by the description.
+#include "glcb/glcb.h"
+
+#include "test/gl_test.h"
+
+namespace {
+
+using gltest::calls;
+using gltest::inOrder;
+using gltest::js;
+using gltest::trace;
+using ::testing::HasSubstr;
+
+glcb::ProgramDesc feedbackDesc() {
+    glcb::ProgramDesc d;
+    d.vertex = "VERTEX";
+    d.fragment = "FRAGMENT";
+    d.varyings = {"v_pos", "v_vel"};
+    d.blocks = {{"Sim", 1}};
+    return d;
+}
+
+class BuildProgramTest : public gltest::GlTest {};
+
+// Scenario: everything is issued before anything is asked
+//   (a status query forces the driver to finish compiling; asking only after
+//    link lets both compiles and the link overlap. tfjs #7577)
+//   Given a description with two varyings and one uniform block
+//   When the program is built
+//   Then both shaders are compiled and attached, the varyings are declared
+//       before link, and link status is the first query
+//   And the block is bound after link, and the shaders are released
+TEST_F(BuildProgramTest, IssuesCompileAndLinkBeforeTheFirstQuery) {
+    // Given
+    const glcb::ProgramDesc d = feedbackDesc();
+
+    // When
+    const GLuint p = glcb::buildProgram(d);
+
+    // Then
+    EXPECT_EQ(p, 100u);
+    EXPECT_TRUE(inOrder({
+        js("SH[1]=gl.createShader", GL_VERTEX_SHADER),
+        "gl.shaderSource(SH[1],\"VERTEX\");",
+        "gl.compileShader(SH[1]);",
+        js("SH[2]=gl.createShader", GL_FRAGMENT_SHADER),
+        "gl.shaderSource(SH[2],\"FRAGMENT\");",
+        "gl.compileShader(SH[2]);",
+        "P[100]=gl.createProgram();",
+        "gl.attachShader(P[100],SH[1]);",
+        "gl.attachShader(P[100],SH[2]);",
+        js("gl.transformFeedbackVaryings", "P[100]", "[\"v_pos\",\"v_vel\"]", GL_SEPARATE_ATTRIBS),
+        "gl.linkProgram(P[100]);",
+        js("gl.getProgramParameter", "P[100]", GL_LINK_STATUS),
+        "gl.deleteShader(SH[1]);",
+        "gl.deleteShader(SH[2]);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"Sim\"),1);",
+    }));
+    EXPECT_LT(gltest::firstIndex("gl.linkProgram"), gltest::firstIndex("gl.get")) << trace();
+}
+
+// Scenario: a successful build asks nothing about the shaders
+//   When a valid program is built
+//   Then no shader status or log is queried
+TEST_F(BuildProgramTest, SuccessDoesNotQueryShaders) {
+    (void)glcb::buildProgram(feedbackDesc());
+    EXPECT_EQ(calls("gl.getShaderParameter") + calls("gl.getShaderInfoLog") + calls("gl.getProgramInfoLog"), 0) << trace();
+}
+
+// Scenario: a program without feedback outputs
+//   Given a description with no varyings
+//   When it is built
+//   Then transformFeedbackVaryings is not called
+TEST_F(BuildProgramTest, NoVaryingsNoFeedbackDeclaration) {
+    glcb::ProgramDesc d = feedbackDesc();
+    d.varyings.clear();
+    (void)glcb::buildProgram(d);
+    EXPECT_EQ(calls("gl.transformFeedbackVaryings"), 0) << trace();
+}
+
+// Scenario: sampler uniforms are fixed to texture units once
+//   Given a description with samplers u_a -> unit 0 and u_b -> unit 3
+//   When it is built
+//   Then the program is made current and each sampler is assigned its unit
+TEST_F(BuildProgramTest, SamplersAreAssignedTheirUnits) {
+    glcb::ProgramDesc d = feedbackDesc();
+    d.samplers = {{"u_a", 0}, {"u_b", 3}};
+    (void)glcb::buildProgram(d);
+    EXPECT_TRUE(inOrder({
+        "gl.linkProgram(P[100]);",
+        "gl.useProgram(P[100]);",
+        "gl.uniform1i(gl.getUniformLocation(P[100],\"u_a\"),0);",
+        "gl.uniform1i(gl.getUniformLocation(P[100],\"u_b\"),3);",
+    }));
+}
+
+// Scenario: a program without samplers is never made current by the build
+TEST_F(BuildProgramTest, NoSamplersNoUseProgram) {
+    (void)glcb::buildProgram(feedbackDesc());
+    EXPECT_EQ(calls("gl.useProgram"), 0) << trace();
+}
+
+// Scenario: names the linker optimised away are skipped
+//   Given a block and a sampler the linked program does not have
+//   When the program is built
+//   Then no binding call is made for either, and the build still succeeds
+TEST_F(BuildProgramTest, UnknownNamesAreSkipped) {
+    g_gl.missingNames = {"Sim", "u_gone"};
+    glcb::ProgramDesc d = feedbackDesc();
+    d.samplers = {{"u_gone", 2}};
+    EXPECT_NE(glcb::buildProgram(d), 0u);
+    EXPECT_EQ(calls("gl.uniformBlockBinding") + calls("gl.uniform1i"), 0) << trace();
+}
+
+// Scenario: a shader fails to compile
+//   Given a fragment shader the compiler rejects
+//   When the program is built
+//   Then the result is 0 and the error names the fragment shader with its log
+//   And the shaders and the program are deleted, and nothing is bound
+TEST_F(BuildProgramTest, CompileFailureReportsTheShaderLog) {
+    // Given
+    g_gl.compileErrorIfContains = "FRAGMENT";
+    std::string error;
+
+    // When
+    const GLuint p = glcb::buildProgram(feedbackDesc(), &error);
+
+    // Then
+    EXPECT_EQ(p, 0u);
+    EXPECT_THAT(error, HasSubstr("fragment"));
+    EXPECT_THAT(error, HasSubstr("mock compile failure"));
+    EXPECT_THAT(error, ::testing::Not(HasSubstr("vertex")));
+    EXPECT_EQ(calls("gl.deleteShader"), 2) << trace();
+    EXPECT_EQ(calls("gl.deleteProgram(P[100]);"), 1) << trace();
+    EXPECT_EQ(calls("gl.uniformBlockBinding"), 0) << trace();
+}
+
+// Scenario: the vertex shader is the one that fails
+//   Given a vertex shader the compiler rejects
+//   When the program is built
+//   Then the error names the vertex shader and not the fragment shader
+TEST_F(BuildProgramTest, CompileFailureNamesTheVertexShader) {
+    g_gl.compileErrorIfContains = "VERTEX";
+    std::string error;
+    EXPECT_EQ(glcb::buildProgram(feedbackDesc(), &error), 0u);
+    EXPECT_THAT(error, HasSubstr("vertex: "));
+    EXPECT_THAT(error, ::testing::Not(HasSubstr("fragment")));
+    EXPECT_THAT(error, ::testing::Not(HasSubstr("link: ")));
+}
+
+// Scenario: the shaders compile but the program does not link
+//   When the program is built
+//   Then the result is 0 and the error carries the program log
+TEST_F(BuildProgramTest, LinkFailureReportsTheProgramLog) {
+    g_gl.linkOk = false;
+    std::string error;
+    EXPECT_EQ(glcb::buildProgram(feedbackDesc(), &error), 0u);
+    EXPECT_THAT(error, HasSubstr("mock link failure"));
+    EXPECT_EQ(calls("gl.deleteProgram(P[100]);"), 1) << trace();
+}
+
+// Scenario: the caller does not want the error text
+//   Given a failing build and no error string
+//   Then the result is still 0 and no log is fetched
+TEST_F(BuildProgramTest, FailureWithoutAnErrorSinkFetchesNoLog) {
+    g_gl.linkOk = false;
+    EXPECT_EQ(glcb::buildProgram(feedbackDesc()), 0u);
+    EXPECT_EQ(calls("gl.getProgramInfoLog") + calls("gl.getShaderInfoLog"), 0) << trace();
+}
+
+class DeviceProgramTest : public gltest::GlTest {
+protected:
+    glcb::PassDesc pass() {
+        glcb::PassDesc d;
+        d.width = d.height = 8;
+        return d;
+    }
+};
+
+// Scenario: the same description is requested twice
+//   When program() is called twice with equal descriptions
+//   Then the program is compiled and linked once and both calls return it
+TEST_F(DeviceProgramTest, EqualDescriptionsShareOneProgram) {
+    // Given
+    glcb::Device dev;
+
+    // When
+    const GLuint a = dev.program(feedbackDesc());
+    const GLuint b = dev.program(feedbackDesc());
+
+    // Then
+    EXPECT_EQ(a, b);
+    EXPECT_NE(a, 0u);
+    EXPECT_EQ(calls("gl.linkProgram"), 1) << trace();
+    EXPECT_EQ(calls("gl.compileShader"), 2) << trace();
+}
+
+// Scenario: a cache hit is free
+//   Given a program that is already built
+//   When it is requested again
+//   Then no GL call is made
+TEST_F(DeviceProgramTest, CacheHitMakesNoGlCalls) {
+    glcb::Device dev;
+    dev.program(feedbackDesc());
+    g_log.clear();
+    dev.program(feedbackDesc());
+    EXPECT_TRUE(g_log.empty()) << trace();
+}
+
+// Scenario: different descriptions get different programs
+//   Given two descriptions that differ only in a block's slot
+//   Then two programs are linked
+TEST_F(DeviceProgramTest, DifferentDescriptionsGetDifferentPrograms) {
+    glcb::Device dev;
+    glcb::ProgramDesc other = feedbackDesc();
+    other.blocks[0].index = 2;
+    EXPECT_NE(dev.program(feedbackDesc()), dev.program(other));
+    EXPECT_EQ(calls("gl.linkProgram"), 2) << trace();
+}
+
+// Scenario: a failed build is tried again
+//   Given a description that fails to link
+//   When it is requested, the fault goes away, and it is requested again
+//   Then the first call returns 0 with an error and the second returns a program
+TEST_F(DeviceProgramTest, FailedBuildIsNotCached) {
+    // Given
+    glcb::Device dev;
+    g_gl.linkOk = false;
+    std::string error;
+
+    // When / Then
+    EXPECT_EQ(dev.program(feedbackDesc(), &error), 0u);
+    EXPECT_FALSE(error.empty());
+    g_gl.linkOk = true;
+    EXPECT_NE(dev.program(feedbackDesc()), 0u);
+    EXPECT_EQ(calls("gl.linkProgram"), 2) << trace();
+}
+
+// Scenario: building a program must not desynchronise the state filter
+//   Given a pipeline that was drawn, so its program is current
+//   When a program with samplers is built (which makes that program current)
+//   And the first pipeline is drawn again
+//   Then its program is bound again
+TEST_F(DeviceProgramTest, BuildingWithSamplersInvalidatesTheProgramFilter) {
+    // Given
+    glcb::Device dev;
+    glcb::Pipeline first;
+    first.program = 1;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(dev.createPipeline(first));
+    cb.draw(3);
+    dev.submit(pass(), cb);
+
+    // When
+    glcb::ProgramDesc textured = feedbackDesc();
+    textured.samplers = {{"u_tex", 0}};
+    dev.program(textured);
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.useProgram(P[1]);"), 2) << trace();
+}
+
+// Scenario: building a program that never becomes current keeps the filter
+//   Given a pipeline that was drawn
+//   When a program without samplers is built and the pipeline is drawn again
+//   Then its program is not bound a second time
+TEST_F(DeviceProgramTest, BuildingWithoutSamplersKeepsTheProgramFilter) {
+    glcb::Device dev;
+    glcb::Pipeline first;
+    first.program = 1;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(dev.createPipeline(first));
+    cb.draw(3);
+    dev.submit(pass(), cb);
+    dev.program(feedbackDesc());
+    dev.submit(pass(), cb);
+    EXPECT_EQ(calls("gl.useProgram(P[1]);"), 1) << trace();
+}
+
+// Scenario: the device owns the programs it built
+//   Given a device that built two programs
+//   When it is destroyed
+//   Then both programs are deleted
+TEST_F(DeviceProgramTest, ProgramsAreDeletedWithTheDevice) {
+    {
+        glcb::Device dev;
+        glcb::ProgramDesc other = feedbackDesc();
+        other.varyings.clear();
+        dev.program(feedbackDesc());
+        dev.program(other);
+        EXPECT_EQ(calls("gl.deleteProgram"), 0) << trace();
+    }
+    EXPECT_EQ(calls("gl.deleteProgram(P[100]);") + calls("gl.deleteProgram(P[101]);"), 2) << trace();
+}
+
+// Scenario: from a pointwise chain to a captured draw
+//   Given a one-stage chain over pos with a Sim uniform block on slot 1
+//   When its program is built, wrapped in a pipeline and used for a capture
+//   Then the varyings come from the chain, the block is bound to slot 1,
+//       and the capture runs with the built program
+TEST_F(DeviceProgramTest, ChainProgramDrivesATransformFeedbackPass) {
+    // Given
+    static const glcb::shader::Snippet move{"move", "s.pos += sim.delta.xyz;"};
+    glcb::shader::Chain chain;
+    chain.state = {{"vec3", "pos"}};
+    chain.stages = {&move};
+    chain.uniforms = "uniform Sim { vec4 delta; } sim;";
+    glcb::ProgramDesc desc = glcb::feedbackProgram(chain);
+    desc.blocks = {{"Sim", 1}};
+    glcb::Device dev;
+
+    // When
+    glcb::Pipeline integrate;
+    integrate.program = dev.program(desc);
+    integrate.topology = GL_POINTS;
+    integrate.depthTest = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{11, 0, 0}};
+    cb.beginTransformFeedback(dev.createPipeline(integrate), out, 1);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    glcb::PassDesc compute;
+    compute.raster = false;
+    dev.submit(compute, cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.transformFeedbackVaryings", "P[100]", "[\"v_pos\"]", GL_SEPARATE_ATTRIBS),
+        "gl.linkProgram(P[100]);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"Sim\"),1);",
+        "gl.useProgram(P[100]);",
+        js("gl.beginTransformFeedback", GL_POINTS),
+        js("gl.drawArrays", GL_POINTS, 0, 4),
+    }));
+}
+
+}  // namespace

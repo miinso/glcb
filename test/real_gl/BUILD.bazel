@@ -1,0 +1,90 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Tests on a real GLES 3.0 driver: headless ANGLE with WebGL validation on.
+# Verified on Linux x86_64 only (ANGLE's GLES backend over Mesa llvmpipe).
+
+package(default_visibility = ["//:__subpackages__"])
+
+LINUX = ["@platforms//os:linux"]
+
+WARNINGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wshadow",
+]
+
+cc_library(
+    name = "egl_attribs",
+    testonly = True,
+    hdrs = ["egl_attribs.h"],
+    target_compatible_with = LINUX,
+    deps = ["@gl_boilerplate//:angle"],
+)
+
+# <GLES3/gl3.h> for native builds, backed by the glad2 loader.
+cc_library(
+    name = "native_gl",
+    testonly = True,
+    hdrs = ["include/GLES3/gl3.h"],
+    includes = ["include"],
+    target_compatible_with = LINUX,
+    deps = ["@gl_boilerplate//:glad_gles"],
+)
+
+cc_library(
+    name = "headless",
+    testonly = True,
+    hdrs = ["headless.h"],
+    target_compatible_with = LINUX,
+    deps = [
+        ":egl_attribs",
+        ":native_gl",
+        "@gl_boilerplate//:angle",
+    ],
+)
+
+cc_test(
+    name = "webgl_compat_test",
+    size = "small",
+    srcs = ["webgl_compat_test.cc"],
+    copts = WARNINGS,
+    tags = ["real_gl"],
+    target_compatible_with = LINUX,
+    deps = [
+        ":angle_ext",
+        ":headless",
+        "//glcb",
+        "//glcb:shader",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# ANGLE's implementation of the extension entry points the device takes.
+cc_library(
+    name = "angle_ext",
+    testonly = True,
+    hdrs = ["angle_ext.h"],
+    target_compatible_with = LINUX,
+    deps = [
+        ":headless",
+        "//glcb",
+        "//glcb:ext_names",
+    ],
+)
+
+cc_test(
+    name = "angle_ext_test",
+    size = "small",
+    srcs = ["angle_ext_test.cc"],
+    copts = WARNINGS,
+    tags = ["real_gl"],
+    target_compatible_with = LINUX,
+    deps = [
+        ":angle_ext",
+        ":headless",
+        "//glcb",
+        "@googletest//:gtest_main",
+    ],
+)
