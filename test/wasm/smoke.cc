@@ -15,12 +15,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
-constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3;
+constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3, kCornerSlot = 4;
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
 constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
@@ -38,6 +39,12 @@ const uint16_t kWedgeIndices[6] = {0, 1, 2, 3, 4, 5};
 const float kStack[18] = {-3, 1, 3, 1, 0, 0.5f, -0.3f, -0.3f, 0.3f, -0.3f, 0, 0.4f, -3, -1, 3, -1, 0, -0.5f};
 const uint16_t kStackIndices[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
 constexpr int kLow = 2, kHigh = 14;
+
+// A triangle in the bottom-left corner that covers the first two pixels of
+// the bottom row, and the colour of the texture each of the two shows.
+const float kCorner[6] = {-1, -1, -0.5f, -1, -1, -0.5f};
+constexpr uint8_t kFirstTexel[4] = {255, 204, 0, 255};
+constexpr uint8_t kSecondTexel[4] = {0, 204, 255, 255};
 const float kQuad[12] = {-1, -1.25f, 0, 1, -1.25f, 0, 1, 0.75f, 0, -1, 0.75f, 0};
 const float kQuadMovedUp[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};  // + 2 x (0, 0.125, 0)
 
@@ -61,8 +68,8 @@ struct App {
     flecs::world world;
     int frames = 0;
     Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
-        feedback{"feedback buffer"};
-    std::array<Verdict*, 5> verdicts() { return {{&capabilities, &pixel, &indexed, &multi, &feedback}}; }
+        textured{"textures"}, feedback{"feedback buffer"};
+    std::array<Verdict*, 6> verdicts() { return {{&capabilities, &pixel, &indexed, &multi, &textured, &feedback}}; }
 };
 
 template <class T>
@@ -204,6 +211,35 @@ void checkMulti(App& app) {
                           ", expected " + list(kStripes, 4) + " at both ends and " + list(kColour, 4) + " between";
 }
 
+// Scenario: a draw samples the textures bound to its units
+//   Given a device on the WebGL2 context of the page's canvas
+//   And a texture that is complete on its own and one that is only complete
+//     through a sampler object, each of one colour
+//   And a program that shows unit 1 in the first pixel column and unit 2 in
+//     the others
+//   And a system that binds the first texture to unit 1, the second and the
+//     sampler to unit 2, draws a triangle into the bottom-left corner and
+//     asks for the first two pixels of the bottom row
+//   When the world progresses until the readback is delivered
+//   Then the first pixel has the first texture's colour
+//   And the second pixel has the second texture's colour
+void checkTextured(App& app) {
+    const glcb::Readback r = app.dev.readback(kCornerSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    const bool whole = r.size == 8;
+    const bool same = whole && near(r.data, kFirstTexel) && near(r.data + 4, kSecondTexel);
+    app.textured.known = true;
+    app.textured.pass = same;
+    app.textured.text = "frame " + std::to_string(app.frames) + ": textures on units 1 and 2 ";
+    if (same) app.textured.text += "each coloured their pixel";
+    else if (!whole) app.textured.text += "read " + std::to_string(r.size) + " bytes back, expected 8";
+    else
+        app.textured.text += "gave " + list(r.data, 4) + " and " + list(r.data + 4, 4) + ", expected " +
+                             list(kFirstTexel, 4) + " and " + list(kSecondTexel, 4);
+}
+
 // Scenario: what a chain captured is read back from the GPU
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a system that uploads a quad into buffer A, runs a two-stage chain
@@ -236,6 +272,7 @@ void frame(void* arg) {
     if (!app.pixel.known) checkPixel(app);
     if (!app.indexed.known) checkIndexed(app);
     if (!app.multi.known) checkMulti(app);
+    if (!app.textured.known) checkTextured(app);
     if (!app.feedback.known) checkFeedback(app);
     bool allKnown = true;
     for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
@@ -292,6 +329,20 @@ GLuint makeIndexedVertexArray(const float* positions, GLsizeiptr positionBytes, 
     return vao;
 }
 
+// A `width` x 1 RGBA8 texture of one colour. `minFilter` 0 keeps the default,
+// which needs mipmaps this texture does not have once it is wider than 1.
+GLuint makeTexture(GLsizei width, const uint8_t* rgba, GLint minFilter) {
+    std::vector<uint8_t> texels;
+    for (GLsizei i = 0; i < width; ++i) texels.insert(texels.end(), rgba, rgba + 4);
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels.data());
+    if (minFilter) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, minFilter);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    return t;
+}
+
 // The compute program: one snippet run twice, fused into one vertex shader.
 glcb::ProgramDesc moveTwice() {
     static const glcb::shader::Snippet move{"move", "s.pos += sim.delta.xyz;"};
@@ -320,6 +371,21 @@ glcb::ProgramDesc flatColour() {
     return desc;
 }
 
+// Shows unit 1 in the first pixel column and unit 2 in the others.
+glcb::ProgramDesc twoTextures() {
+    glcb::ProgramDesc desc;
+    desc.vertex = flatColour().vertex;
+    desc.fragment =
+        "#version 300 es\n"
+        "precision highp float;\n"
+        "uniform sampler2D u_first;\n"
+        "uniform sampler2D u_others;\n"
+        "out vec4 o;\n"
+        "void main() { o = gl_FragCoord.x < 1.0 ? texture(u_first, vec2(0.5)) : texture(u_others, vec2(0.5)); }\n";
+    desc.samplers = {{"u_first", 1}, {"u_others", 2}};
+    return desc;
+}
+
 }  // namespace
 
 int main() {
@@ -342,6 +408,13 @@ int main() {
     const GLuint a = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_DRAW);
     const GLuint b = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_COPY);
     const GLuint readsA = makeVertexArray(a, 3);
+    const GLuint corner = makeVertexArray(makeBuffer(kCorner, sizeof kCorner, GL_STATIC_DRAW), 2);
+    const GLuint firstTexture = makeTexture(1, kFirstTexel, GL_NEAREST);
+    const GLuint secondTexture = makeTexture(2, kSecondTexel, 0);
+    GLuint nearest = 0;
+    glGenSamplers(1, &nearest);
+    glSamplerParameteri(nearest, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(nearest, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
     // Given: the device and its pipelines. Never destroyed: the main loop
     // below does not return to this frame.
@@ -353,7 +426,10 @@ int main() {
     integrate.program = app.dev.program(moveTwice(), &error);
     integrate.topology = GL_POINTS;
     integrate.depthTest = false;
-    if (!fill.program || !integrate.program) {
+    glcb::Pipeline textured;
+    textured.program = app.dev.program(twoTextures(), &error);
+    textured.depthTest = false;  // drawn over the fill, at the same depth
+    if (!fill.program || !integrate.program || !textured.program) {
         emscripten_set_window_title(("FAIL | program: " + error).c_str());
         return 1;
     }
@@ -362,6 +438,7 @@ int main() {
     overlay.depthTest = false;  // drawn over the fill, at the same depth
     const glcb::PipelineId pOverlay = app.dev.createPipeline(overlay);
     const glcb::PipelineId pIntegrate = app.dev.createPipeline(integrate);
+    const glcb::PipelineId pTextured = app.dev.createPipeline(textured);
     checkCapabilities(app);
 
     app.world.import <glcb::Module>();
@@ -405,6 +482,17 @@ int main() {
         cb.setVertexArray(stack, GL_UNSIGNED_SHORT);
         cb.multiDrawIndexed(counts, firsts, 2);
         cb.readPixels(kColumnSlot, kCanvas / 2, 0, 1, kCanvas);
+    });
+
+    // Given: the system of the texture scenario, after the other three draws
+    app.world.system("DrawTextured").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, mainPass);
+        cb.setPipeline(pTextured);
+        cb.setTexture(1, GL_TEXTURE_2D, firstTexture);
+        cb.setTexture(2, GL_TEXTURE_2D, secondTexture, nearest);
+        cb.setVertexArray(corner);
+        cb.draw(3);
+        cb.readPixels(kCornerSlot, 0, 0, 2, 1);
     });
 
     // Given: the system of the feedback scenario

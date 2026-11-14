@@ -45,6 +45,8 @@ Conventional Commits, as the `bazel-contrib` repositories write them: `type(scop
 
 Types: `feat`, `fix`, `test`, `refactor`, `perf`, `docs`, `build` (Bazel files and toolchains), `ci`, `chore`. The scope is optional: a unit or a tier (`arena`, `flecs`, `wasm`, `real_gl`, `replay`), or `deps` for a version change.
 
+One branch per pull request, named after the work as `type/short-topic`: `test/wasm-texture-sampling`, `fix/flecs-stage-count`, `ci/apt-cache`. A merged branch is deleted; the next one starts from `main`.
+
 ## Commands
 
     bazel test //...                                   # everything

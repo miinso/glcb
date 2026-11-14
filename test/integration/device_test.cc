@@ -518,6 +518,30 @@ TEST_F(DeviceTest, TextureRebindsOnTargetOrNameChange) {
     EXPECT_EQ(calls("gl.activeTexture"), 1) << trace();
 }
 
+// Scenario: a texture and its sampler go to the unit they were set for
+//   Given a stream that sets texture 5 on unit 1, then texture 6 with sampler 3 on unit 2
+//   When it is submitted
+//   Then unit 1 is selected before texture 5 is bound, and unit 2 before texture 6
+//   And sampler 3 is bound on unit 2
+TEST_F(DeviceTest, TextureAndSamplerGoToTheirUnit) {
+    // Given
+    glcb::Device dev;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setPipeline(dev.createPipeline(program(1)));
+    cb.setTexture(1, GL_TEXTURE_2D, 5);
+    cb.setTexture(2, GL_TEXTURE_2D, 6, 3);
+    cb.draw(3);
+
+    // When
+    dev.submit(pass(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({js("gl.activeTexture", GL_TEXTURE0 + 1), js("gl.bindTexture", GL_TEXTURE_2D, "T[5]"),
+                         js("gl.activeTexture", GL_TEXTURE0 + 2), js("gl.bindTexture", GL_TEXTURE_2D, "T[6]")}))
+        << trace();
+    EXPECT_EQ(calls(js("gl.bindSampler", 2, "S[3]")), 1) << trace();
+}
+
 // Scenario: a uniform range is rebound when offset or size changes
 //   Given buffer 7 bound on slot 0 as (offset 0, size 64)
 //   When the same buffer is bound as (256, 64), then as (256, 128), then buffer 8 as (256, 128)
