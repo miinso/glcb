@@ -10,6 +10,7 @@
 #include <emscripten/emscripten.h>
 #include <emscripten/html5.h>
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -19,16 +20,24 @@ namespace {
 
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
-constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2;
+constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3;
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
 constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
+constexpr uint8_t kStripes[4] = {153, 255, 51, 255};
 constexpr int kLeft = 2, kRight = 14;  // the pixels of the middle row the two wedges below cover
 
 // Two wedges, one from each side edge of the canvas, neither reaching the
 // centre. The index buffer lists the left one first.
 const float kWedges[12] = {-1, -3, -1, 3, -0.5f, 0, 1, -3, 1, 3, 0.5f, 0};
 const uint16_t kWedgeIndices[6] = {0, 1, 2, 3, 4, 5};
+
+// A wedge from the top edge, a triangle over the centre and a wedge from the
+// bottom edge, in that order in the index buffer. The wedges stop short of
+// the centre; rows kLow and kHigh of the middle column are inside them.
+const float kStack[18] = {-3, 1, 3, 1, 0, 0.5f, -0.3f, -0.3f, 0.3f, -0.3f, 0, 0.4f, -3, -1, 3, -1, 0, -0.5f};
+const uint16_t kStackIndices[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+constexpr int kLow = 2, kHigh = 14;
 const float kQuad[12] = {-1, -1.25f, 0, 1, -1.25f, 0, 1, 0.75f, 0, -1, 0.75f, 0};
 const float kQuadMovedUp[12] = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};  // + 2 x (0, 0.125, 0)
 
@@ -41,6 +50,8 @@ struct Sim {
 
 // What a scenario found, once its readback has been delivered.
 struct Verdict {
+    explicit Verdict(const char* name) : what(name) {}
+    const char* what;
     bool known = false, pass = false;
     std::string text;
 };
@@ -49,7 +60,9 @@ struct App {
     glcb::Device dev;
     flecs::world world;
     int frames = 0;
-    Verdict capabilities, pixel, indexed, feedback;
+    Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
+        feedback{"feedback buffer"};
+    std::array<Verdict*, 5> verdicts() { return {{&capabilities, &pixel, &indexed, &multi, &feedback}}; }
 };
 
 template <class T>
@@ -161,6 +174,36 @@ void checkIndexed(App& app) {
                             ", expected left " + list(kColour, 4) + " and right " + list(kOverlay, 4);
 }
 
+// Scenario: one multi-draw draws the ranges it was given and nothing between them
+//   Given a device on the WebGL2 context of the page's canvas
+//   And 16-bit indices for three triangles: a wedge from the top edge, one
+//     over the centre, a wedge from the bottom edge
+//   And a system that, over the fill, draws the first and the third in a third
+//     colour with one multiDrawIndexed and asks for the middle column
+//   When the world progresses until the readback is delivered
+//   Then the column has the third colour inside both wedges
+//   And the centre still shows the fill: the triangle between them was skipped
+void checkMulti(App& app) {
+    const glcb::Readback r = app.dev.readback(kColumnSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    const bool whole = r.size == uint32_t(kCanvas) * 4;
+    const uint8_t* low = r.data + kLow * 4;
+    const uint8_t* centre = r.data + (kCanvas / 2) * 4;
+    const uint8_t* high = r.data + kHigh * 4;
+    const bool same = whole && near(low, kStripes) && near(high, kStripes) && near(centre, kColour);
+    app.multi.known = true;
+    app.multi.pass = same;
+    app.multi.text = "frame " + std::to_string(app.frames) + ": multi-draw of ranges 0 and 6 " +
+                     (app.dev.caps().multiDraw ? "(WEBGL_multi_draw) " : "(no WEBGL_multi_draw: one draw each) ");
+    if (same) app.multi.text += "coloured both wedges and left the centre";
+    else if (!whole) app.multi.text += "read " + std::to_string(r.size) + " bytes back, expected 64";
+    else
+        app.multi.text += "bottom " + list(low, 4) + ", centre " + list(centre, 4) + ", top " + list(high, 4) +
+                          ", expected " + list(kStripes, 4) + " at both ends and " + list(kColour, 4) + " between";
+}
+
 // Scenario: what a chain captured is read back from the GPU
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a system that uploads a quad into buffer A, runs a two-stage chain
@@ -192,19 +235,22 @@ void frame(void* arg) {
     ++app.frames;
     if (!app.pixel.known) checkPixel(app);
     if (!app.indexed.known) checkIndexed(app);
+    if (!app.multi.known) checkMulti(app);
     if (!app.feedback.known) checkFeedback(app);
-    if (!(app.pixel.known && app.indexed.known && app.feedback.known) && app.frames < kMaxFrames) return;
+    bool allKnown = true;
+    for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
+    if (!allKnown && app.frames < kMaxFrames) return;
 
     // Then: every scenario passed, and none of it raised a GL error
-    const std::string late = ": no readback after " + std::to_string(kMaxFrames) + " frames";
-    if (!app.pixel.known) app.pixel.text = "centre pixel" + late;
-    if (!app.indexed.known) app.indexed.text = "indexed draw" + late;
-    if (!app.feedback.known) app.feedback.text = "feedback buffer" + late;
     const GLenum error = glGetError();
-    const bool pass =
-        app.capabilities.pass && app.pixel.pass && app.indexed.pass && app.feedback.pass && error == GL_NO_ERROR;
-    const std::string title = std::string(pass ? "PASS" : "FAIL") + " | " + app.capabilities.text + " | " + app.pixel.text +
-                              " | " + app.indexed.text + " | " + app.feedback.text + " | " +
+    bool pass = error == GL_NO_ERROR;
+    std::string parts;
+    for (Verdict* v : app.verdicts()) {
+        if (!v->known) v->text = std::string(v->what) + ": no readback after " + std::to_string(kMaxFrames) + " frames";
+        pass = pass && v->pass;
+        parts += v->text + " | ";
+    }
+    const std::string title = std::string(pass ? "PASS" : "FAIL") + " | " + parts +
                               (error == GL_NO_ERROR ? "0 GL errors" : "GL error " + std::to_string(error));
     emscripten_set_window_title(title.c_str());
     emscripten_cancel_main_loop();
@@ -292,6 +338,7 @@ int main() {
     const float triangle[] = {-1, -1, 3, -1, -1, 3};  // covers the canvas
     const GLuint coversCanvas = makeVertexArray(makeBuffer(triangle, sizeof triangle, GL_STATIC_DRAW), 2);
     const GLuint wedges = makeIndexedVertexArray(kWedges, sizeof kWedges, kWedgeIndices, sizeof kWedgeIndices);
+    const GLuint stack = makeIndexedVertexArray(kStack, sizeof kStack, kStackIndices, sizeof kStackIndices);
     const GLuint a = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_DRAW);
     const GLuint b = makeBuffer(nullptr, sizeof kQuad, GL_DYNAMIC_COPY);
     const GLuint readsA = makeVertexArray(a, 3);
@@ -346,6 +393,18 @@ int main() {
         cb.setVertexArray(wedges, GL_UNSIGNED_SHORT);
         cb.drawIndexed(3, 3);
         cb.readPixels(kRowSlot, 0, kCanvas / 2, kCanvas, 1);
+    });
+
+    // Given: the system of the multi-draw scenario, after the other two draws
+    app.world.system("DrawRanges").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        glcb::CommandBuffer& cb = glcb::stream(it, mainPass);
+        const int32_t counts[] = {3, 3};
+        const uint32_t firsts[] = {0, 6};
+        cb.setPipeline(pOverlay);
+        cb.setUniforms(0, Frame{{0.6f, 1.0f, 0.2f, 1.0f}});
+        cb.setVertexArray(stack, GL_UNSIGNED_SHORT);
+        cb.multiDrawIndexed(counts, firsts, 2);
+        cb.readPixels(kColumnSlot, kCanvas / 2, 0, 1, kCanvas);
     });
 
     // Given: the system of the feedback scenario
