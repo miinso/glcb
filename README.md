@@ -16,7 +16,7 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0 |
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
-| `test/wasm/` | The library built by emcc: a page that draws through the Flecs module on a browser's WebGL2 context and reads a pixel back |
+| `test/wasm/` | The library built by emcc: a page that draws and runs transform feedback through the Flecs module on a browser's WebGL2 context, and reads a pixel and a buffer back |
 | `tools/wasm/` | `node_test.bzl`: the test rule that runs an emcc-built program under node. `run.sh`: the wasm tests, the tag checks and the smoke page in headless Chrome |
 
 ## How the tests are grown
@@ -46,7 +46,7 @@ Targets tagged `wasm` are built by emcc; `.bazelrc` filters them out of every ot
 
 - `//test/unit:<suite>_wasm`: each GL-free unit suite again, built by emcc (`<suite>_wasm_bin`: `<suite>.js` + `<suite>.wasm`) and run under node as a Bazel test. Arguments pass through: `--test_arg=--gtest_filter=Stream.*`. Bazel's own `--test_filter`, sharding and per-case XML do not reach the suite (it sees neither the environment nor the host's files).
 - `//test/wasm:exit_status_wasm`: the case for the test rule itself (`tools/wasm/node_test.bzl`): a program's exit status reaches the test. Its counterpart `exit_status_mismatch` has to fail, so it is tagged `manual` and `tools/wasm/run.sh` runs it and requires the failure.
-- `//test/wasm:smoke_wasm`: recorder, device and Flecs module against Emscripten's own GL headers. `test/wasm/smoke.html` runs it: one triangle over a 16 x 16 canvas, the centre pixel read back through `readPixels`, the result in the page title.
+- `//test/wasm:smoke_wasm`: recorder, device and Flecs module against Emscripten's own GL headers. `test/wasm/smoke.html` runs it, two scenarios a frame: one triangle over a 16 x 16 canvas with the centre pixel read back through `readPixels`, and a quad uploaded from the CPU, moved by a two-stage chain through transform feedback and read back through `readBuffer`. The page title carries the result, one part per scenario.
 
 `tools/wasm/run.sh` also checks the tags themselves: the targets and tests a plain build selects and those `--config=wasm` selects add up to everything, and every rule that builds or runs WebAssembly carries the tag.
 
@@ -94,6 +94,6 @@ By hand: `bazel run //tools/replay:dump_trace -- "$PWD/tools/replay/trace.js"`, 
 
 ## Not built here yet
 
-On the wasm build only the smoke scenario runs in a browser (one draw, one pixel readback). Transform feedback, buffer readback and the optional extensions reach a browser through the replayed trace, not through Emscripten's GL glue.
+On the wasm build two scenarios run in a browser: a draw with a pixel readback, and a transform feedback capture with a buffer readback. The optional extensions, textures, indexed and multi-draws reach a browser through the replayed trace only, not through Emscripten's GL glue.
 
 Readback limits: RGBA8 pixels only, no multisampled source, and under WebGL2 no index buffer as a `readBuffer` source (a WebGL buffer cannot change between index and non-index use).
