@@ -658,6 +658,58 @@ TEST(KernelPlan, ADisagreementIsFoundInOutputsTemporariesAndWithinOneKernel) {
     EXPECT_EQ(within.backend, Backend::None);
 }
 
+// Scenario: the first disagreement is the one reported, with the kernel that named the member first
+//   Given kernels "first" and "second" that write a and b, and "third" that reads b and then a with other types
+//   When the program is planned
+//   Then the reason is about b, between "second" and "third"
+TEST(KernelPlan, TheFirstDisagreementIsReportedWithTheKernelThatNamedTheMember) {
+    // Given
+    Kernel first;
+    first.name = "first";
+    first.out = {{"a", f32}};
+    Kernel second;
+    second.name = "second";
+    second.out = {{"b", vec2}};
+    Kernel third;
+    third.name = "third";
+    third.in = {{"b", vec3}, {"a", vec2}};
+
+    // When
+    const Plan p = glcb::kernel::plan({{&first, &second, &third}}, {});
+
+    // Then
+    EXPECT_EQ(p.why, "b is vec2 in kernel second and vec3 in kernel third");
+}
+
+// Scenario: a member an earlier kernel made is not loaded from an attribute
+//   Given a kernel with no inputs that writes a hash h, and a second that reads h and x and writes x
+//   When the program is planned
+//   Then x is the program's only input, at location 0
+//   And h starts at zero while x is loaded from the attribute
+TEST(KernelPlan, AMemberAnEarlierKernelMadeIsNotLoadedFromAnAttribute) {
+    // Given
+    Kernel seed;
+    seed.name = "seed";
+    seed.out = {{"h", u32}};
+    seed.body = "s.h = uint(gid) * 747796405u;";
+    Kernel mix;
+    mix.name = "mix";
+    mix.in = {{"h", u32}, {"x", f32}};
+    mix.out = {{"x", f32}};
+    mix.body = "s.x += float(s.h >> 8u);";
+    const glcb::kernel::Program program{{&seed, &mix}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::Feedback);
+    EXPECT_THAT(p.desc.vertex, HasSubstr("layout(location = 0) in float glcb_i0;\n"));
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("glcb_i1")));
+    EXPECT_THAT(p.desc.vertex, HasSubstr("  State s;\n  s.h = uint(0);\n  s.x = glcb_i0;\n"));
+    EXPECT_THAT(p.desc.varyings, ElementsAre("glcb_o0", "glcb_o1"));
+}
+
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node
 // Scenario: every place in a program holds a kernel
 //   Given a program with a null kernel

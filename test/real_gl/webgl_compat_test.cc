@@ -406,6 +406,117 @@ TEST_F(WebGlCompatTest, PlannedKernelStepsParticlesLikeTheCpu) {
     EXPECT_NE(wantVel[1], vel[1]);  // the step moved something
 }
 
+// Scenario: two kernels fused into one draw give what they give one after the other
+//   (fusion is not bit-exact: the compiler rearranges arithmetic across the kernels)
+//   Given 1000 particles, a kernel that accelerates vel and a kernel that moves pos by vel
+//   When they run fused, as one capture
+//   And when they run as two programs, the second reading what the first captured
+//   Then the context reports no error
+//   And both give the CPU's vel and pos, to a relative 1e-6
+TEST_F(WebGlCompatTest, FusedKernelsMatchTheSameKernelsRunOneByOne) {
+    // Given
+    using glcb::kernel::Scalar;
+    glcb::kernel::Kernel accelerate;
+    accelerate.name = "accelerate";
+    accelerate.in = accelerate.out = {{"vel", {Scalar::F32, 4}}};
+    accelerate.params = {{"g", {Scalar::F32, 3}}, {"dt", {Scalar::F32, 1}}};
+    accelerate.body = "s.vel.xyz += P.g * P.dt;";
+    glcb::kernel::Kernel move;
+    move.name = "move";
+    move.in = {{"pos", {Scalar::F32, 4}}, {"vel", {Scalar::F32, 4}}};
+    move.out = {{"pos", {Scalar::F32, 4}}};
+    move.params = {{"dt", {Scalar::F32, 1}}};
+    move.body = "s.pos.xyz += s.vel.xyz * P.dt;";
+    glcb::kernel::Layout one, two;
+    one.in = one.out = {glcb::kernel::Home::Buffer};
+    two.in = two.out = {glcb::kernel::Home::Buffer, glcb::kernel::Home::Buffer};
+    glcb::kernel::Layout twoInOneOut = two;
+    twoInOneOut.out.pop_back();
+    const glcb::kernel::Plan fused = glcb::kernel::plan({{&accelerate, &move}}, two);  // in: vel, pos  out: vel, pos
+    const glcb::kernel::Plan first = glcb::kernel::plan({{&accelerate}}, one);
+    const glcb::kernel::Plan second = glcb::kernel::plan({{&move}}, twoInOneOut);
+    struct AccelerateBlock {
+        int32_t launch[4];
+        float g[3], dt;
+    };
+    struct MoveBlock {
+        int32_t launch[4];
+        float dt, pad[3];
+    };
+    struct FusedBlock {
+        int32_t launch[4];
+        float g[3], dt;
+        float moveDt, pad[3];
+    };
+    const float g[3] = {0.25f, -9.8f, 1.5f}, dt = 1.0f / 60, moveDt = 1.0f / 30;
+    constexpr size_t kCount = 1000;
+    std::vector<float> pos(kCount * 4), vel(kCount * 4), wantPos(kCount * 4), wantVel(kCount * 4);
+    for (size_t i = 0; i < kCount * 4; ++i) {
+        pos[i] = 0.003f * float(i) - 5.0f;
+        vel[i] = 0.41f * float(i % 23) - 3.0f;
+    }
+    wantPos = pos;
+    wantVel = vel;
+    for (size_t i = 0; i < kCount; ++i)
+        for (size_t c = 0; c < 3; ++c) {
+            wantVel[i * 4 + c] = vel[i * 4 + c] + g[c] * dt;
+            wantPos[i * 4 + c] = pos[i * 4 + c] + wantVel[i * 4 + c] * moveDt;
+        }
+    const GLsizeiptr bytes = GLsizeiptr(kCount * 4 * sizeof(float));
+    const GLuint inPos = makeBuffer(GL_ARRAY_BUFFER, pos.data(), bytes);
+    const GLuint inVel = makeBuffer(GL_ARRAY_BUFFER, vel.data(), bytes);
+    const GLuint fusedVel = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes), fusedPos = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes);
+    const GLuint stepVel = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes), stepPos = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes);
+    const GLuint readsVelPos = makeFloatArrays({inVel, inPos}, {4, 4});
+    const GLuint readsVel = makeFloatArrays({inVel}, {4});
+    const GLuint readsPosSteppedVel = makeFloatArrays({inPos, stepVel}, {4, 4});
+    glcb::Device dev;
+    std::string error;
+    const glcb::PipelineId fusedPipeline = kernelPipeline(dev, fused, &error);
+    const glcb::PipelineId firstPipeline = kernelPipeline(dev, first, &error);
+    const glcb::PipelineId secondPipeline = kernelPipeline(dev, second, &error);
+    ASSERT_EQ(error, "");
+    ASSERT_THAT(fused.paramSizes, ElementsAreArray({16u, 16u}));
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget fusedOut[] = {{fusedVel, 0, 0}, {fusedPos, 0, 0}};
+    cb.beginTransformFeedback(fusedPipeline, fusedOut, 2);
+    cb.setUniforms(glcb::kernel::kParamsSlot, FusedBlock{{1000, 0, 0, 0}, {g[0], g[1], g[2]}, dt, moveDt, {}});
+    cb.setVertexArray(readsVelPos);
+    cb.draw(int32_t(kCount));
+    cb.endTransformFeedback();
+
+    const glcb::TfTarget firstOut[] = {{stepVel, 0, 0}};
+    cb.beginTransformFeedback(firstPipeline, firstOut, 1);
+    cb.setUniforms(glcb::kernel::kParamsSlot, AccelerateBlock{{1000, 0, 0, 0}, {g[0], g[1], g[2]}, dt});
+    cb.setVertexArray(readsVel);
+    cb.draw(int32_t(kCount));
+    cb.endTransformFeedback();
+    const glcb::TfTarget secondOut[] = {{stepPos, 0, 0}};
+    cb.beginTransformFeedback(secondPipeline, secondOut, 1);
+    cb.setUniforms(glcb::kernel::kParamsSlot, MoveBlock{{1000, 0, 0, 0}, moveDt, {}});
+    cb.setVertexArray(readsPosSteppedVel);
+    cb.draw(int32_t(kCount));
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    const auto wrong = [&](GLuint buffer, const std::vector<float>& want) {
+        const std::vector<float> got = readFloats(buffer, kCount * 4);
+        size_t n = 0;
+        for (size_t i = 0; i < kCount * 4; ++i)
+            if (!(std::abs(got[i] - want[i]) <= 1e-6f * std::max(1.0f, std::abs(want[i])))) ++n;
+        return n;
+    };
+    EXPECT_EQ(wrong(fusedVel, wantVel), 0u);
+    EXPECT_EQ(wrong(fusedPos, wantPos), 0u);
+    EXPECT_EQ(wrong(stepVel, wantVel), 0u);
+    EXPECT_EQ(wrong(stepPos, wantPos), 0u);
+    EXPECT_NE(wantPos[0], pos[0] + vel[0] * moveDt);  // pos moved by the accelerated vel, not the old one
+}
+
 // Scenario: a parameter bounds a loop
 //   (a struct member of a std140 block as a loop bound: legal, and here is the compiler agreeing)
 //   Given a kernel that adds one to x as many times as its integer parameter says
