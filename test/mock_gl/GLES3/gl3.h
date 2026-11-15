@@ -37,6 +37,8 @@ enum : unsigned {
     GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405,
     GL_TEXTURE_2D = 0xDE1, GL_TEXTURE_CUBE_MAP = 0x8513, GL_TEXTURE0 = 0x84C0,
     GL_UNIFORM_BUFFER = 0x8A11, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34,
+    GL_MAX_VERTEX_ATTRIBS = 0x8869, GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30,
+    GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS = 0x8C8B,
     GL_COPY_WRITE_BUFFER = 0x8F37, GL_TRANSFORM_FEEDBACK_BUFFER = 0x8C8E,
     GL_STREAM_DRAW = 0x88E0, GL_FRAMEBUFFER = 0x8D40,
     GL_COLOR_BUFFER_BIT = 0x4000, GL_DEPTH_BUFFER_BIT = 0x100,
@@ -65,6 +67,8 @@ struct MockGl {
     unsigned queryResultNs = 0;    // GL_QUERY_RESULT
     bool gpuDisjoint = false;      // GL_GPU_DISJOINT_EXT
     int uboAlign = 256;
+    // Limits, at the minimum GLES 3.0 allows.
+    int maxTfSeparate = 4, maxVertexAttribs = 16, maxUniformBlockSize = 16384;
     unsigned nextQuery = 500;
 
     // Buffers: the first one a device creates (its frame UBO) is B[99].
@@ -127,6 +131,9 @@ inline void copyLog(const char* text, GLsizei bufSize, GLsizei* length, GLchar* 
 
 inline void glGetIntegerv(GLenum pname, GLint* v) {
     if (pname == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) *v = g_gl.uboAlign;
+    else if (pname == GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS) *v = g_gl.maxTfSeparate;
+    else if (pname == GL_MAX_VERTEX_ATTRIBS) *v = g_gl.maxVertexAttribs;
+    else if (pname == GL_MAX_UNIFORM_BLOCK_SIZE) *v = g_gl.maxUniformBlockSize;
     else if (pname == 0x8FBB /* GL_GPU_DISJOINT_EXT */) *v = g_gl.gpuDisjoint;
     else if (pname == GL_NUM_EXTENSIONS) *v = GLint(g_gl.extensions.size());
     else if (pname == 0x93A9 /* GL_NUM_REQUESTABLE_EXTENSIONS_ANGLE */) *v = GLint(g_gl.requestable.size());

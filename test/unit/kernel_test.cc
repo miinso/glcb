@@ -710,6 +710,92 @@ TEST(KernelPlan, AMemberAnEarlierKernelMadeIsNotLoadedFromAnAttribute) {
     EXPECT_THAT(p.desc.varyings, ElementsAre("glcb_o0", "glcb_o1"));
 }
 
+// Scenario: without a profile, plan() assumes what every GLES 3.0 context has
+//   Given a default profile
+//   When its limits are read
+//   Then a capture holds 4 arrays, a draw reads 16 attributes and a uniform block holds 16384 bytes
+TEST(KernelProfile, DefaultsToTheMinimaOfGles30) {
+    // Given / When
+    const glcb::kernel::Profile profile;
+
+    // Then
+    EXPECT_EQ(profile.captures, 4u);
+    EXPECT_EQ(profile.attributes, 16u);
+    EXPECT_EQ(profile.blockBytes, 16384u);
+}
+
+// Scenario: a program with more outputs than a capture can hold is refused
+//   Given a kernel that writes five arrays, all in buffers
+//   When it is planned for a context whose captures hold four, and for one whose captures hold five
+//   Then the first plans to nothing and the reason gives both numbers
+//   And the second is a transform feedback program
+TEST(KernelPlan, MoreOutputsThanACaptureHoldsAreRefused) {
+    // Given
+    Kernel five;
+    five.name = "five";
+    five.out = {{"a", f32}, {"b", f32}, {"c", f32}, {"d", f32}, {"e", f32}};
+    glcb::kernel::Profile four, room;
+    four.captures = 4;
+    room.captures = 5;
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&five}}, buffers(five), four);
+    const Plan planned = glcb::kernel::plan({{&five}}, buffers(five), room);
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "the program writes 5 arrays and a capture holds 4");
+    EXPECT_EQ(planned.backend, Backend::Feedback);
+}
+
+// Scenario: a program with more inputs than a draw has attributes is refused
+//   Given a kernel that reads three arrays and writes one, all in buffers
+//   When it is planned for a context with two vertex attributes, and for one with three
+//   Then the first plans to nothing and the reason gives both numbers
+//   And the second is a transform feedback program
+TEST(KernelPlan, MoreInputsThanADrawHasAttributesAreRefused) {
+    // Given
+    Kernel sum;
+    sum.name = "sum";
+    sum.in = {{"a", f32}, {"b", f32}, {"c", f32}};
+    sum.out = {{"a", f32}};
+    glcb::kernel::Profile two, three;
+    two.attributes = 2;
+    three.attributes = 3;
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&sum}}, buffers(sum), two);
+    const Plan planned = glcb::kernel::plan({{&sum}}, buffers(sum), three);
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "the program reads 3 arrays and a draw has 2 attributes");
+    EXPECT_EQ(planned.backend, Backend::Feedback);
+}
+
+// Scenario: parameters that do not fit a uniform block are refused
+//   Given the particle step, whose block is the 16-byte launch and 32 bytes of parameters
+//   When it is planned for a context whose uniform blocks hold 47 bytes, and for one whose blocks hold 48
+//   Then the first plans to nothing and the reason gives both numbers
+//   And the second is a transform feedback program
+TEST(KernelPlan, ParametersThatDoNotFitAUniformBlockAreRefused) {
+    // Given
+    const Kernel k = step();
+    glcb::kernel::Profile tight, exact;
+    tight.blockBytes = 47;
+    exact.blockBytes = 48;
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&k}}, buffers(k), tight);
+    const Plan planned = glcb::kernel::plan({{&k}}, buffers(k), exact);
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "the launch and the parameters take 48 bytes and a uniform block holds 47");
+    EXPECT_THAT(refused.paramSizes, IsEmpty());
+    EXPECT_EQ(planned.backend, Backend::Feedback);
+}
+
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node
 // Scenario: every place in a program holds a kernel
 //   Given a program with a null kernel

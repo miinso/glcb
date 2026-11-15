@@ -43,7 +43,8 @@
 // compiler rearranges arithmetic across their bodies.
 //
 // What cannot be planned comes back as Backend::None with the reason in
-// Plan::why.
+// Plan::why. That includes a program too large for the context: pass the
+// device's Profile (Device::profile()) so plan() knows its limits.
 #pragma once
 
 #include "program_desc.h"
@@ -90,6 +91,13 @@ enum class Home : uint8_t { Buffer, Texture };
 // arrays(program). An empty list puts every array of that side in a texture.
 struct Layout {
     std::vector<Home> in, out;
+};
+
+// What the context allows. The defaults are what every GLES 3.0 context has.
+struct Profile {
+    uint32_t captures = 4;        // arrays one transform feedback captures, each into its own buffer
+    uint32_t attributes = 16;     // vertex attributes
+    uint32_t blockBytes = 16384;  // bytes in a uniform block
 };
 
 enum class Backend : uint8_t { None, Feedback };
@@ -244,7 +252,7 @@ inline std::string feedbackSource(const Program& program, const Element& e) {
 
 inline Arrays arrays(const Program& program) { return detail::element(program).arrays; }
 
-inline Plan plan(const Program& program, const Layout& layout) {
+inline Plan plan(const Program& program, const Layout& layout, const Profile& profile = {}) {
     Plan p;
     if (program.kernels.empty()) {
         p.why = "the program has no kernels";
@@ -266,12 +274,34 @@ inline Plan plan(const Program& program, const Layout& layout) {
         return p;
     }
 
+    if (e.arrays.out.size() > profile.captures) {
+        p.why = "the program writes " + std::to_string(e.arrays.out.size()) + " arrays and a capture holds " +
+                std::to_string(profile.captures);
+        return p;
+    }
+    if (e.arrays.in.size() > profile.attributes) {
+        p.why = "the program reads " + std::to_string(e.arrays.in.size()) + " arrays and a draw has " +
+                std::to_string(profile.attributes) + " attributes";
+        return p;
+    }
+    std::vector<uint32_t> paramSizes;
+    uint32_t blockBytes = 16;  // the launch
+    for (const Kernel* kernel : program.kernels) {
+        paramSizes.push_back(std140(kernel->params).size);
+        blockBytes += paramSizes.back();
+    }
+    if (blockBytes > profile.blockBytes) {
+        p.why = "the launch and the parameters take " + std::to_string(blockBytes) + " bytes and a uniform block holds " +
+                std::to_string(profile.blockBytes);
+        return p;
+    }
+
     p.backend = Backend::Feedback;
+    p.paramSizes = paramSizes;
     p.desc.vertex = detail::feedbackSource(program, e);
     p.desc.fragment = shader::fragmentSource();
     for (size_t j = 0; j < e.arrays.out.size(); ++j) p.desc.varyings.push_back("glcb_o" + std::to_string(j));
     p.desc.blocks = {{"glcb_Params", kParamsSlot}};
-    for (const Kernel* kernel : program.kernels) p.paramSizes.push_back(std140(kernel->params).size);
     return p;
 }
 

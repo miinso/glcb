@@ -145,6 +145,34 @@ TEST_F(AngleExtensionsTest, CapabilitiesMatchWhatTheDriverOffers) {
     GTEST_LOG_(INFO) << "offered:" << offered;
 }
 
+// Scenario: the limits the device reports are the driver's
+//   Given a device on ANGLE
+//   When each limit it reports is compared with what the driver answers
+//   Then they are the same numbers, and none is below the minimum of GLES 3.0
+//   And its profile carries them, with captures held to the targets a capture command takes
+TEST_F(AngleExtensionsTest, LimitsAreTheDrivers) {
+    // Given
+    const glcb::Device dev;
+    GLint tfSeparate = 0, vertexAttribs = 0, uniformBlockSize = 0;
+
+    // When
+    glGetIntegerv(GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, &tfSeparate);
+    glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &vertexAttribs);
+    glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &uniformBlockSize);
+
+    // Then
+    EXPECT_EQ(dev.caps().tfSeparate, uint32_t(tfSeparate));
+    EXPECT_EQ(dev.caps().vertexAttribs, uint32_t(vertexAttribs));
+    EXPECT_EQ(dev.caps().uniformBlockSize, uint32_t(uniformBlockSize));
+    EXPECT_GE(tfSeparate, 4);
+    EXPECT_GE(vertexAttribs, 16);
+    EXPECT_GE(uniformBlockSize, 16384);
+    EXPECT_EQ(dev.profile().captures, 4u);
+    EXPECT_EQ(dev.profile().attributes, uint32_t(vertexAttribs));
+    EXPECT_EQ(dev.profile().blockBytes, uint32_t(uniformBlockSize));
+    GTEST_LOG_(INFO) << "captures " << tfSeparate << ", attributes " << vertexAttribs << ", block bytes " << uniformBlockSize;
+}
+
 // Scenario: without the entry points nothing is requested
 //   When a device is created the default way
 //   Then the context still has multi-draw off and the caps say so
