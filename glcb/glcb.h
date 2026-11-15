@@ -74,12 +74,14 @@
 #include "cache.h"
 #include "cached.h"
 #include "ext_names.h"
+#include "kernel.h"
 #include "program.h"
 #include "program_desc.h"
 #include "readback.h"
 #include "ring.h"
 #include "stream.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -104,6 +106,10 @@ struct Caps {
     bool floatBlend         = false;
     bool textureFloatLinear = false;
     uint32_t uboAlign       = 256;
+    // Limits, at the minimum GLES 3.0 allows until the device has asked.
+    uint32_t tfSeparate       = 4;      // GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS
+    uint32_t vertexAttribs    = 16;     // GL_MAX_VERTEX_ATTRIBS
+    uint32_t uniformBlockSize = 16384;  // GL_MAX_UNIFORM_BLOCK_SIZE
 };
 
 // Optional extensions reach the device through a table of entry points, so a
@@ -370,6 +376,12 @@ public:
         GLint a = 256;
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &a);
         caps_.uboAlign           = uint32_t(a);
+        glGetIntegerv(GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, &a);
+        caps_.tfSeparate         = uint32_t(a);
+        glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &a);
+        caps_.vertexAttribs      = uint32_t(a);
+        glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &a);
+        caps_.uniformBlockSize   = uint32_t(a);
         // A capability that works through an entry point also needs that entry point.
         caps_.multiDraw          = enable(Extension::MultiDraw) && ext_.multiDrawElements;
         caps_.clipControl        = enable(Extension::ClipControl) && ext_.clipControl;
@@ -400,6 +412,16 @@ public:
     Device& operator=(Device&&) = delete;
 
     const Caps& caps() const { return caps_; }
+
+    // What kernel::plan() may count on in this context. A capture command
+    // carries kMaxTfTargets targets, whatever the context could take.
+    kernel::Profile profile() const {
+        kernel::Profile p;
+        p.captures = std::min(caps_.tfSeparate, kMaxTfTargets);
+        p.attributes = caps_.vertexAttribs;
+        p.blockBytes = caps_.uniformBlockSize;
+        return p;
+    }
 
     // The GL program for a description, built on first use and owned by the
     // device. Returns 0 if the build fails; a failure is not cached.

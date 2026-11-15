@@ -42,6 +42,45 @@ TEST_F(CoreProfileTest, AllOptionalCapabilitiesAreOff) {
     EXPECT_THAT(g_log, ::testing::ElementsAre("B[99]=gl.createBuffer();")) << trace();  // its frame UBO, nothing else
 }
 
+// Scenario: the device reports the limits compute is planned against
+//   Given a context whose captures hold 6 arrays, with 24 vertex attributes and 65536-byte uniform blocks
+//   When a device is created
+//   Then its capabilities carry those three numbers
+//   And its profile hands them to the planner, with captures held to the 4 targets a capture command carries
+TEST_F(CoreProfileTest, ReportsTheLimitsComputeIsPlannedAgainst) {
+    // Given
+    g_gl.maxTfSeparate = 6;
+    g_gl.maxVertexAttribs = 24;
+    g_gl.maxUniformBlockSize = 65536;
+
+    // When
+    const glcb::Device dev;
+
+    // Then
+    EXPECT_EQ(dev.caps().tfSeparate, 6u);
+    EXPECT_EQ(dev.caps().vertexAttribs, 24u);
+    EXPECT_EQ(dev.caps().uniformBlockSize, 65536u);
+    const glcb::kernel::Profile profile = dev.profile();
+    EXPECT_EQ(profile.captures, 4u);
+    EXPECT_EQ(profile.attributes, 24u);
+    EXPECT_EQ(profile.blockBytes, 65536u);
+}
+
+// Scenario: a context that captures fewer arrays than a capture command carries
+//   Given a context whose captures hold 3 arrays
+//   When a device is created
+//   Then its profile says 3
+TEST_F(CoreProfileTest, AProfileNeverPromisesMoreCapturesThanTheContextHas) {
+    // Given
+    g_gl.maxTfSeparate = 3;
+
+    // When
+    const glcb::Device dev;
+
+    // Then
+    EXPECT_EQ(dev.profile().captures, 3u);
+}
+
 // Scenario: the device asks its extension table by WebGL name
 //   Given a table whose enable() notes what it is asked for and grants nothing
 //   When a device is created
