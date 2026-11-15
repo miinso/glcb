@@ -19,6 +19,7 @@ WARNINGS = [
         tags = ["integration"],
         deps = [
             "//glcb",
+            "//glcb:kernel",
             "//test:gl_test",
             "@googletest//:gtest_main",
         ],
