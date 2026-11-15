@@ -61,6 +61,41 @@ Layout buffers(const Kernel& k) {
     return l;
 }
 
+// Every array of the program in a buffer.
+Layout buffers(const glcb::kernel::Program& program) {
+    const glcb::kernel::Arrays arrays = glcb::kernel::arrays(program);
+    Layout l;
+    l.in.assign(arrays.in.size(), Home::Buffer);
+    l.out.assign(arrays.out.size(), Home::Buffer);
+    return l;
+}
+
+// The particle step as two kernels: accelerate changes vel, move changes pos by it.
+Kernel accelerate() {
+    Kernel k;
+    k.name = "accelerate";
+    k.in = {{"vel", vec4}};
+    k.out = {{"vel", vec4}};
+    k.params = {{"g", vec3}, {"dt", f32}};
+    k.body = "s.vel.xyz += P.g * P.dt;";
+    return k;
+}
+Kernel move() {
+    Kernel k;
+    k.name = "move";
+    k.in = {{"pos", vec4}, {"vel", vec4}};
+    k.out = {{"pos", vec4}};
+    k.params = {{"dt", f32}};
+    k.body = "s.pos.xyz += s.vel.xyz * P.dt;";
+    return k;
+}
+
+std::vector<std::string> names(const std::vector<Var>& vars) {
+    std::vector<std::string> n;
+    for (const Var& v : vars) n.push_back(v.name);
+    return n;
+}
+
 }  // namespace
 
 // Scenario: a type is spelled the way GLSL spells it
@@ -236,8 +271,8 @@ TEST(KernelPlan, ParametersAreAStructInTheBlockAndPNamesIt) {
 
     // Then
     EXPECT_TRUE(inOrder(src, {
-        "struct P_step {\n  vec3 g;\n  float dt;\n  float damping;\n};\n",
-        "layout(std140) uniform glcb_Params {\n  ivec4 launch;\n  P_step k0;\n} D;\n",
+        "struct P0_step {\n  vec3 g;\n  float dt;\n  float damping;\n};\n",
+        "layout(std140) uniform glcb_Params {\n  ivec4 launch;\n  P0_step k0;\n} D;\n",
         "#define P D.k0\n",
         "void k0_step(",
         "#undef P\n",
@@ -264,7 +299,7 @@ TEST(KernelPlan, AKernelWithoutParametersHasNoStructAndNoP) {
     // Then
     EXPECT_EQ(p.backend, Backend::Feedback);
     EXPECT_THAT(p.desc.vertex, HasSubstr("uniform glcb_Params {\n  ivec4 launch;\n} D;\n"));
-    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("struct P_")));
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("struct P")));
     EXPECT_THAT(p.desc.vertex, Not(HasSubstr("#define P")));
     EXPECT_THAT(p.desc.vertex, Not(HasSubstr("#undef P")));
     EXPECT_THAT(p.paramSizes, ElementsAre(0u));
@@ -334,29 +369,11 @@ TEST(KernelPlan, AnEmptyProgramIsRefused) {
     EXPECT_EQ(p.desc.vertex, "");
 }
 
-// Scenario: fusion is not planned yet
-//   Given a program of two kernels
-//   When it is planned
-//   Then nothing is planned and the reason names both kernels
-TEST(KernelPlan, TwoKernelsAreRefusedForNow) {
-    // Given
-    const Kernel a = step();
-    Kernel b = step();
-    b.name = "again";
-
-    // When
-    const Plan p = glcb::kernel::plan({{&a, &b}}, buffers(a));
-
-    // Then
-    EXPECT_EQ(p.backend, Backend::None);
-    EXPECT_EQ(p.why, "kernels step and again: fusing kernels is not planned yet");
-}
-
-// Scenario: a kernel that writes nothing
+// Scenario: a program that writes nothing
 //   Given a kernel with an input and no outputs
-//   When it is planned
-//   Then nothing is planned and the reason names the kernel
-TEST(KernelPlan, AKernelThatWritesNothingIsRefused) {
+//   When it is planned alone
+//   Then nothing is planned and the reason says so
+TEST(KernelPlan, AProgramThatWritesNothingIsRefused) {
     // Given
     Kernel k;
     k.name = "idle";
@@ -367,13 +384,13 @@ TEST(KernelPlan, AKernelThatWritesNothingIsRefused) {
 
     // Then
     EXPECT_EQ(p.backend, Backend::None);
-    EXPECT_EQ(p.why, "kernel idle writes no array");
+    EXPECT_EQ(p.why, "no kernel of the program writes an array");
 }
 
 // Scenario: arrays in textures are not planned yet
 //   Given the particle step with no layout, with an input in a texture, and with an output in a texture
 //   When each is planned
-//   Then nothing is planned and the reason names the kernel
+//   Then nothing is planned and the reason says so
 TEST(KernelPlan, ArraysInTexturesAreRefusedForNow) {
     // Given
     const Kernel k = step();
@@ -390,7 +407,7 @@ TEST(KernelPlan, ArraysInTexturesAreRefusedForNow) {
     // Then
     for (const Plan* p : {&byDefault, &input, &output}) {
         EXPECT_EQ(p->backend, Backend::None);
-        EXPECT_EQ(p->why, "kernel step: only arrays in buffers are planned so far");
+        EXPECT_EQ(p->why, "only arrays in buffers are planned so far");
     }
 }
 
@@ -410,5 +427,248 @@ TEST(KernelPlanDeathTest, ALayoutNamesEveryArrayOfASideOrNone) {
     // When / Then
     EXPECT_DEATH((void)glcb::kernel::plan({{&k}}, oneInput), "every input or none");
     EXPECT_DEATH((void)glcb::kernel::plan({{&k}}, oneOutput), "every output or none");
+}
+#endif
+
+// Scenario: what an earlier kernel wrote is not read from an array again
+//   Given a program where accelerate reads and writes vel, then move reads pos and vel and writes pos
+//   When the program's arrays are listed
+//   Then it reads vel and pos, each once, in the order the kernels first read them
+//   And it writes vel and pos, in the order the kernels first write them
+TEST(KernelArrays, AnInputAnEarlierKernelWroteIsNotAnArrayOfTheProgram) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+
+    // When
+    const glcb::kernel::Arrays arrays = glcb::kernel::arrays({{&a, &m}});
+
+    // Then
+    EXPECT_THAT(names(arrays.in), ElementsAre("vel", "pos"));
+    EXPECT_THAT(names(arrays.out), ElementsAre("vel", "pos"));
+}
+
+// Scenario: a temporary carries a value from one kernel to the next
+//   Given a kernel that keeps a force in a temporary and a second kernel that reads force and writes vel
+//   When the program's arrays are listed
+//   Then force is not read from an array and not written to one
+TEST(KernelArrays, ATemporaryOfAnEarlierKernelIsNotAnArray) {
+    // Given
+    Kernel gravity;
+    gravity.name = "gravity";
+    gravity.in = {{"pos", vec4}};
+    gravity.temps = {{"force", vec3}};
+    Kernel apply;
+    apply.name = "apply";
+    apply.in = {{"force", vec3}, {"vel", vec4}};
+    apply.out = {{"vel", vec4}};
+
+    // When
+    const glcb::kernel::Arrays arrays = glcb::kernel::arrays({{&gravity, &apply}});
+
+    // Then
+    EXPECT_THAT(names(arrays.in), ElementsAre("pos", "vel"));
+    EXPECT_THAT(names(arrays.out), ElementsAre("vel"));
+}
+
+// Scenario: two kernels share an input, and two kernels write the same output
+//   Given a kernel that reads x and writes y, and a second that reads x and y and writes y and z
+//   When the program's arrays are listed
+//   Then x is read once, and y is written once
+TEST(KernelArrays, ASharedInputAndARewrittenOutputAreListedOnce) {
+    // Given
+    Kernel first;
+    first.name = "first";
+    first.in = {{"x", f32}};
+    first.out = {{"y", f32}};
+    Kernel second;
+    second.name = "second";
+    second.in = {{"x", f32}, {"y", f32}};
+    second.out = {{"y", f32}, {"z", f32}};
+
+    // When
+    const glcb::kernel::Arrays arrays = glcb::kernel::arrays({{&first, &second}});
+
+    // Then
+    EXPECT_THAT(names(arrays.in), ElementsAre("x"));
+    EXPECT_THAT(names(arrays.out), ElementsAre("y", "z"));
+}
+
+// Scenario: two kernels are fused into one main
+//   Given a program of accelerate, then move, with every array in a buffer
+//   When it is planned
+//   Then it is one transform feedback program
+//   And each kernel has its own function, called in program order on the same element
+//   And move sees the vel accelerate left in the element: vel is loaded from its attribute once
+//   And the outputs are stored after the last kernel
+TEST(KernelPlan, TwoKernelsAreFusedIntoOneMainInOrder) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    const glcb::kernel::Program program{{&a, &m}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::Feedback);
+    EXPECT_EQ(p.why, "");
+    EXPECT_TRUE(inOrder(p.desc.vertex, {
+        "layout(location = 0) in vec4 glcb_i0;\nlayout(location = 1) in vec4 glcb_i1;\n",
+        "out vec4 glcb_o0;\nout vec4 glcb_o1;\n",
+        "struct State {\n  vec4 vel;\n  vec4 pos;\n};\n",
+        "void k0_accelerate(inout State s, int gid) {\n" + a.body + "\n}\n",
+        "void k1_move(inout State s, int gid) {\n" + m.body + "\n}\n",
+        "void main() {\n",
+        "  State s;\n  s.vel = glcb_i0;\n  s.pos = glcb_i1;\n",
+        "  k0_accelerate(s, gid);\n  k1_move(s, gid);\n",
+        "  glcb_o0 = s.vel;\n  glcb_o1 = s.pos;\n",
+        "  gl_Position = vec4(0.0);\n}\n",
+    }));
+    EXPECT_THAT(p.desc.varyings, ElementsAre("glcb_o0", "glcb_o1"));
+}
+
+// Scenario: each fused kernel keeps its own parameters
+//   Given the planned program of accelerate (vec3 g, float dt) and move (float dt)
+//   When its vertex shader is read
+//   Then the block holds the launch and then one struct per kernel, in program order
+//   And while a kernel's function is defined P stands for that kernel's struct
+//   And each struct takes 16 bytes
+TEST(KernelPlan, EachFusedKernelReadsItsOwnParametersThroughP) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    const glcb::kernel::Program program{{&a, &m}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    EXPECT_TRUE(inOrder(p.desc.vertex, {
+        "struct P0_accelerate {\n  vec3 g;\n  float dt;\n};\n",
+        "struct P1_move {\n  float dt;\n};\n",
+        "uniform glcb_Params {\n  ivec4 launch;\n  P0_accelerate k0;\n  P1_move k1;\n} D;\n",
+        "#define P D.k0\nvoid k0_accelerate(",
+        "#undef P\n#define P D.k1\nvoid k1_move(",
+        "#undef P\nvoid main() {",
+    }));
+    EXPECT_THAT(p.paramSizes, ElementsAre(16u, 16u));
+}
+
+// Scenario: a kernel without parameters between two that have them
+//   Given accelerate, a kernel that takes no parameters, and move
+//   When the program is planned
+//   Then the block has no member for the middle kernel and its parameters take no bytes
+//   And the other two keep the member named after their place in the program
+TEST(KernelPlan, AFusedKernelWithoutParametersHasNoMemberInTheBlock) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    Kernel clamp;
+    clamp.name = "clamp";
+    clamp.in = {{"vel", vec4}};
+    clamp.out = {{"vel", vec4}};
+    clamp.body = "s.vel = clamp(s.vel, -1.0, 1.0);";
+    const glcb::kernel::Program program{{&a, &clamp, &m}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    EXPECT_THAT(p.desc.vertex, HasSubstr("  ivec4 launch;\n  P0_accelerate k0;\n  P2_move k2;\n} D;\n"));
+    EXPECT_THAT(p.desc.vertex, HasSubstr("#undef P\nvoid k1_clamp(inout State s, int gid) {\n" + clamp.body + "\n}\n#define P D.k2\n"));
+    EXPECT_THAT(p.paramSizes, ElementsAre(16u, 0u, 16u));
+}
+
+// Scenario: the same kernel twice in a program
+//   Given a kernel that doubles x, listed twice
+//   When the program is planned
+//   Then it has a function per place in the program and calls both: x is doubled twice
+//   And x is still one input and one output
+TEST(KernelPlan, AKernelListedTwiceRunsTwice) {
+    // Given
+    Kernel twice;
+    twice.name = "twice";
+    twice.in = {{"x", f32}};
+    twice.out = {{"x", f32}};
+    twice.body = "s.x *= 2.0;";
+    const glcb::kernel::Program program{{&twice, &twice}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::Feedback);
+    EXPECT_TRUE(inOrder(p.desc.vertex, {"void k0_twice(", "void k1_twice(", "  k0_twice(s, gid);\n  k1_twice(s, gid);\n"}));
+    EXPECT_THAT(p.desc.varyings, ElementsAre("glcb_o0"));
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("glcb_i1")));
+}
+
+// Scenario: two kernels disagree about the type of a member
+//   Given a kernel "wide" that writes x as a vec4 and a kernel "narrow" that reads x as a vec3
+//   When the program is planned
+//   Then nothing is planned, and the reason names x, both types and both kernels
+TEST(KernelPlan, KernelsThatDisagreeOnATypeAreRefused) {
+    // Given
+    Kernel wide;
+    wide.name = "wide";
+    wide.out = {{"x", vec4}};
+    Kernel narrow;
+    narrow.name = "narrow";
+    narrow.in = {{"x", vec3}};
+    narrow.out = {{"y", f32}};
+    const glcb::kernel::Program program{{&wide, &narrow}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::None);
+    EXPECT_EQ(p.why, "x is vec4 in kernel wide and vec3 in kernel narrow");
+    EXPECT_EQ(p.desc.vertex, "");
+}
+
+// Scenario: a disagreement is found wherever the second use is
+//   Given kernels whose output, or whose temporary, has another type than an earlier use of the name
+//   And a kernel that reads x as an int and writes it as a uint
+//   When each program is planned
+//   Then each is refused with the name, the types and the kernels
+TEST(KernelPlan, ADisagreementIsFoundInOutputsTemporariesAndWithinOneKernel) {
+    // Given
+    Kernel reads;
+    reads.name = "reads";
+    reads.in = {{"x", f32}};
+    reads.out = {{"y", f32}};
+    Kernel writesWider;
+    writesWider.name = "writesWider";
+    writesWider.out = {{"x", vec2}};
+    Kernel keepsWider;
+    keepsWider.name = "keepsWider";
+    keepsWider.temps = {{"x", vec2}};
+    Kernel signs;
+    signs.name = "signs";
+    signs.in = {{"x", {Scalar::I32, 1}}};
+    signs.out = {{"x", u32}};
+
+    // When
+    const Plan output = glcb::kernel::plan({{&reads, &writesWider}}, {});
+    const Plan temporary = glcb::kernel::plan({{&reads, &keepsWider}}, {});
+    const Plan within = glcb::kernel::plan({{&signs}}, {});
+
+    // Then
+    EXPECT_EQ(output.why, "x is float in kernel reads and vec2 in kernel writesWider");
+    EXPECT_EQ(temporary.why, "x is float in kernel reads and vec2 in kernel keepsWider");
+    EXPECT_EQ(within.why, "x is int in kernel signs and uint in kernel signs");
+    EXPECT_EQ(within.backend, Backend::None);
+}
+
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node
+// Scenario: every place in a program holds a kernel
+//   Given a program with a null kernel
+//   When it is planned, or its arrays are listed
+//   Then the contract is violated
+TEST(KernelPlanDeathTest, AProgramHoldsNoNullKernel) {
+    // Given
+    const glcb::kernel::Program program{{nullptr}};
+
+    // When / Then
+    EXPECT_DEATH((void)glcb::kernel::plan(program, {}), "null kernel");
+    EXPECT_DEATH((void)glcb::kernel::arrays(program), "null kernel");
 }
 #endif

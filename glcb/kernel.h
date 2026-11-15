@@ -9,25 +9,38 @@
 //   P.<name>   the kernel's parameters
 //   gid        the index of the element in the launch, from 0
 //
-//   Kernel step;
-//   step.name   = "step";
-//   step.in     = {{"pos", vec4}, {"vel", vec4}};
-//   step.out    = {{"pos", vec4}, {"vel", vec4}};
-//   step.params = {{"g", vec3}, {"dt", f32}, {"damping", f32}};
-//   step.body   = "s.vel.xyz = (s.vel.xyz + P.g * P.dt) * P.damping;\n"
-//                 "s.pos.xyz += s.vel.xyz * P.dt;";
+//   Kernel accelerate;
+//   accelerate.name   = "accelerate";
+//   accelerate.in     = {{"vel", vec4}};
+//   accelerate.out    = {{"vel", vec4}};
+//   accelerate.params = {{"g", vec3}, {"dt", f32}};
+//   accelerate.body   = "s.vel.xyz += P.g * P.dt;";
 //
-//   Layout buffers;                       // where each array lives
+//   Kernel move;                          // in: pos, vel   out: pos   params: dt
+//   move.body = "s.pos.xyz += s.vel.xyz * P.dt;";
+//
+// A Program is kernels fused in order: they run one after the other on the
+// same element, in one shader and one draw. What an earlier kernel wrote, or
+// kept in a temporary, a later one reads from the element and not from an
+// array, so the program above reads the arrays vel and pos and writes vel
+// and pos. arrays(program) lists them.
+//
+//   const Program program{{&accelerate, &move}};
+//   Layout buffers;                       // where each array of the program lives
 //   buffers.in = buffers.out = {Home::Buffer, Home::Buffer};
-//   const Plan p = plan({{&step}}, buffers);
+//   const Plan p = plan(program, buffers);
 //
-// Where the arrays live decides how the kernel runs. With every array in a
+// Where the arrays live decides how the program runs. With every array in a
 // buffer it is a transform feedback draw (Backend::Feedback): input i is the
 // vertex attribute at location i, output j is captured into target j, and
 // one uniform block, glcb_Params on slot kParamsSlot, holds
 //
 //   ivec4 launch;        // y: the first vertex of the draw (gid = gl_VertexID - y)
-//   P_<kernel> k0;       // the parameters, a std140 struct of Plan::paramSizes[0] bytes
+//   P<k>_<kernel> k<k>;  // per kernel k that has parameters: a std140 struct of
+//                        // Plan::paramSizes[k] bytes, each starting on a multiple of 16
+//
+// A fused program is not bit-identical to its kernels run one by one: the
+// compiler rearranges arithmetic across their bodies.
 //
 // What cannot be planned comes back as Backend::None with the reason in
 // Plan::why.
@@ -59,7 +72,7 @@ struct Var {
 };
 
 struct Kernel {
-    std::string name;       // an identifier: it names the kernel's function and parameter struct
+    std::string name;       // an identifier: part of the names of the kernel's function and parameter struct
     std::vector<Var> in;    // arrays read at the element; a name that is also in `out` is the same member of s
     std::vector<Var> out;   // arrays written at the element
     std::vector<Var> temps; // members of s that are neither read from nor written to an array
@@ -73,8 +86,8 @@ struct Program {
 
 enum class Home : uint8_t { Buffer, Texture };
 
-// Where each input and output lives. An empty list puts every array of that
-// side in a texture.
+// Where each input and output of a program lives, in the order of
+// arrays(program). An empty list puts every array of that side in a texture.
 struct Layout {
     std::vector<Home> in, out;
 };
@@ -118,6 +131,12 @@ inline Std140 std140(const std::vector<Var>& members) {
     return at;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
+// The arrays a program reads and writes, each once, in the order its kernels
+// first name them. A Layout follows these lists.
+struct Arrays {
+    std::vector<Var> in, out;
+};
+
 namespace detail {
 
 inline bool allInBuffers(const std::vector<Home>& homes, size_t arrays) {
@@ -132,55 +151,98 @@ inline size_t find(const std::vector<Var>& vars, const std::string& name) {
     return i;
 }
 
-// The members of the element: every input, then the outputs and temporaries
-// that are not already there.
-inline std::vector<Var> state(const Kernel& k) {
-    std::vector<Var> members = k.in;
-    for (const std::vector<Var>* more : {&k.out, &k.temps})
-        for (const Var& v : *more)
-            if (find(members, v.name) == members.size()) members.push_back(v);
-    return members;
+// The element the kernels of a program share.
+struct Element {
+    std::vector<Var> members;     // of `State`, in the order the kernels first name them
+    std::vector<size_t> namedBy;  // per member: the kernel that named it first
+    Arrays arrays;
+    std::string why;              // set when two uses of a name disagree on its type
+};
+
+// Adds `v`, named by kernel `k`, to the element. False if the member is already there.
+inline bool add(Element& e, const Program& program, size_t k, const Var& v) {
+    const size_t m = find(e.members, v.name);
+    if (m == e.members.size()) {
+        e.members.push_back(v);
+        e.namedBy.push_back(k);
+        return true;
+    }
+    const Type had = e.members[m].type;
+    if ((had.scalar != v.type.scalar || had.lanes != v.type.lanes) && e.why.empty())
+        e.why = v.name + " is " + glslType(had) + " in kernel " + program.kernels[e.namedBy[m]]->name + " and " +
+                glslType(v.type) + " in kernel " + program.kernels[k]->name;
+    return false;
+}
+
+inline Element element(const Program& program) {
+    Element e;
+    for (size_t k = 0; k < program.kernels.size(); ++k) {
+        assert(program.kernels[k] && "a program holds no null kernel");
+        const Kernel& kernel = *program.kernels[k];
+        // A member no kernel has named yet comes from an array; one an earlier
+        // kernel wrote, or kept as a temporary, is already in the element.
+        for (const Var& v : kernel.in)
+            if (add(e, program, k, v)) e.arrays.in.push_back(v);
+        for (const Var& v : kernel.out) {
+            add(e, program, k, v);
+            if (find(e.arrays.out, v.name) == e.arrays.out.size()) e.arrays.out.push_back(v);
+        }
+        for (const Var& v : kernel.temps) add(e, program, k, v);
+    }
+    return e;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
-// One kernel as a transform feedback vertex shader.
-inline std::string feedbackSource(const Kernel& k) {
-    const std::vector<Var> members = state(k);
-    const std::string function = "k0_" + k.name;
+// A program's kernels, fused in order into one transform feedback vertex shader.
+inline std::string feedbackSource(const Program& program, const Element& e) {
+    const auto place = [&](size_t k) { return "k" + std::to_string(k); };
+    const auto params = [&](size_t k) { return "P" + std::to_string(k) + "_" + program.kernels[k]->name; };
 
     std::string src = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
-    if (!k.params.empty()) {
-        src += "struct P_" + k.name + " {\n";
-        for (const Var& p : k.params) src += "  " + glslType(p.type) + " " + p.name + ";\n";
+    for (size_t k = 0; k < program.kernels.size(); ++k) {
+        if (program.kernels[k]->params.empty()) continue;
+        src += "struct " + params(k) + " {\n";
+        for (const Var& p : program.kernels[k]->params) src += "  " + glslType(p.type) + " " + p.name + ";\n";
         src += "};\n";
     }
     src += "layout(std140) uniform glcb_Params {\n  ivec4 launch;\n";
-    if (!k.params.empty()) src += "  P_" + k.name + " k0;\n";
+    for (size_t k = 0; k < program.kernels.size(); ++k)
+        if (!program.kernels[k]->params.empty()) src += "  " + params(k) + " " + place(k) + ";\n";
     src += "} D;\n";
-    for (size_t i = 0; i < k.in.size(); ++i)
-        src += "layout(location = " + std::to_string(i) + ") in " + glslType(k.in[i].type) + " glcb_i" + std::to_string(i) + ";\n";
+    for (size_t i = 0; i < e.arrays.in.size(); ++i)
+        src += "layout(location = " + std::to_string(i) + ") in " + glslType(e.arrays.in[i].type) + " glcb_i" +
+               std::to_string(i) + ";\n";
     // An integer output that is not flat does not compile.
-    for (size_t j = 0; j < k.out.size(); ++j)
-        src += std::string(k.out[j].type.scalar == Scalar::F32 ? "out " : "flat out ") + glslType(k.out[j].type) +
-               " glcb_o" + std::to_string(j) + ";\n";
+    for (size_t j = 0; j < e.arrays.out.size(); ++j)
+        src += std::string(e.arrays.out[j].type.scalar == Scalar::F32 ? "out " : "flat out ") +
+               glslType(e.arrays.out[j].type) + " glcb_o" + std::to_string(j) + ";\n";
     src += "struct State {\n";
-    for (const Var& m : members) src += "  " + glslType(m.type) + " " + m.name + ";\n";
+    for (const Var& m : e.members) src += "  " + glslType(m.type) + " " + m.name + ";\n";
     src += "};\n";
 
-    if (!k.params.empty()) src += "#define P D.k0\n";
-    src += "void " + function + "(inout State s, int gid) {\n" + k.body + "\n}\n";
-    if (!k.params.empty()) src += "#undef P\n";
+    for (size_t k = 0; k < program.kernels.size(); ++k) {
+        const Kernel& kernel = *program.kernels[k];
+        if (!kernel.params.empty()) src += "#define P D." + place(k) + "\n";
+        src += "void " + place(k) + "_" + kernel.name + "(inout State s, int gid) {\n" + kernel.body + "\n}\n";
+        if (!kernel.params.empty()) src += "#undef P\n";
+    }
 
     src += "void main() {\n  int gid = gl_VertexID - D.launch.y;\n  State s;\n";
-    for (size_t m = 0; m < members.size(); ++m)
-        src += "  s." + members[m].name + " = " +
-               (m < k.in.size() ? "glcb_i" + std::to_string(m) : glslType(members[m].type) + "(0)") + ";\n";
-    src += "  " + function + "(s, gid);\n";
-    for (size_t j = 0; j < k.out.size(); ++j) src += "  glcb_o" + std::to_string(j) + " = s." + k.out[j].name + ";\n";
+    for (const Var& m : e.members) {
+        const size_t i = find(e.arrays.in, m.name);
+        src += "  s." + m.name + " = " +
+               (i < e.arrays.in.size() ? "glcb_i" + std::to_string(i) : glslType(m.type) + "(0)") + ";\n";
+    }
+    for (size_t k = 0; k < program.kernels.size(); ++k)
+        src += "  " + place(k) + "_" + program.kernels[k]->name + "(s, gid);\n";
+    for (size_t j = 0; j < e.arrays.out.size(); ++j)
+        src += "  glcb_o" + std::to_string(j) + " = s." + e.arrays.out[j].name + ";\n";
     src += "  gl_Position = vec4(0.0);\n}\n";
     return src;
 }
 
 }  // namespace detail
+
+inline Arrays arrays(const Program& program) { return detail::element(program).arrays; }
 
 inline Plan plan(const Program& program, const Layout& layout) {
     Plan p;
@@ -188,28 +250,28 @@ inline Plan plan(const Program& program, const Layout& layout) {
         p.why = "the program has no kernels";
         return p;
     }
-    const Kernel& k = *program.kernels[0];
-    if (program.kernels.size() > 1) {
-        p.why = "kernels " + k.name + " and " + program.kernels[1]->name + ": fusing kernels is not planned yet";
+    const detail::Element e = detail::element(program);
+    if (!e.why.empty()) {
+        p.why = e.why;
         return p;
     }
-    assert((layout.in.empty() || layout.in.size() == k.in.size()) && "a layout names every input or none");
-    assert((layout.out.empty() || layout.out.size() == k.out.size()) && "a layout names every output or none");
-    if (k.out.empty()) {
-        p.why = "kernel " + k.name + " writes no array";
+    assert((layout.in.empty() || layout.in.size() == e.arrays.in.size()) && "a layout names every input or none");
+    assert((layout.out.empty() || layout.out.size() == e.arrays.out.size()) && "a layout names every output or none");
+    if (e.arrays.out.empty()) {
+        p.why = "no kernel of the program writes an array";
         return p;
     }
-    if (!detail::allInBuffers(layout.in, k.in.size()) || !detail::allInBuffers(layout.out, k.out.size())) {
-        p.why = "kernel " + k.name + ": only arrays in buffers are planned so far";
+    if (!detail::allInBuffers(layout.in, e.arrays.in.size()) || !detail::allInBuffers(layout.out, e.arrays.out.size())) {
+        p.why = "only arrays in buffers are planned so far";
         return p;
     }
 
     p.backend = Backend::Feedback;
-    p.desc.vertex = detail::feedbackSource(k);
+    p.desc.vertex = detail::feedbackSource(program, e);
     p.desc.fragment = shader::fragmentSource();
-    for (size_t j = 0; j < k.out.size(); ++j) p.desc.varyings.push_back("glcb_o" + std::to_string(j));
+    for (size_t j = 0; j < e.arrays.out.size(); ++j) p.desc.varyings.push_back("glcb_o" + std::to_string(j));
     p.desc.blocks = {{"glcb_Params", kParamsSlot}};
-    p.paramSizes = {std140(k.params).size};
+    for (const Kernel* kernel : program.kernels) p.paramSizes.push_back(std140(kernel->params).size);
     return p;
 }
 
