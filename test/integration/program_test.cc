@@ -60,6 +60,29 @@ TEST_F(BuildProgramTest, IssuesCompileAndLinkBeforeTheFirstQuery) {
     EXPECT_LT(gltest::firstIndex("gl.linkProgram"), gltest::firstIndex("gl.get")) << trace();
 }
 
+// Scenario: an integer field of a chain reaches the compiler flat
+//   Given a chain whose state is an unsigned hash h and a float x
+//   When its program is built
+//   Then the vertex source handed to the compiler declares h as a flat output
+//   And h and x are captured in state order, each into its own buffer
+TEST_F(BuildProgramTest, IntegerChainFieldReachesTheCompilerFlat) {
+    // Given
+    glcb::shader::Chain chain;
+    chain.state = {{"uint", "h"}, {"float", "x"}};
+
+    // When
+    const GLuint p = glcb::buildProgram(glcb::feedbackProgram(chain));
+
+    // Then
+    EXPECT_NE(p, 0u);
+    EXPECT_THAT(g_gl.sources[1], HasSubstr("\nflat out uint v_h;\nout float v_x;\n"));
+    EXPECT_TRUE(inOrder({
+        "gl.compileShader(SH[1]);",
+        js("gl.transformFeedbackVaryings", "P[100]", "[\"v_h\",\"v_x\"]", GL_SEPARATE_ATTRIBS),
+        "gl.linkProgram(P[100]);",
+    }));
+}
+
 // Scenario: a successful build asks nothing about the shaders
 //   When a valid program is built
 //   Then no shader status or log is queried

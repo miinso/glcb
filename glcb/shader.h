@@ -39,6 +39,10 @@ struct Field {
     const char* name;
 };
 
+// int, uint and their vectors: of the types a field can have, the ones that
+// start with i or u.
+inline bool isInteger(const char* type) { return type[0] == 'i' || type[0] == 'u'; }
+
 // A pointwise step. `body` is the inside of `void f(inout State s) { ... }`.
 // Identity is the object's address: reuse one Snippet to reuse its function.
 struct Snippet {
@@ -86,7 +90,9 @@ inline std::string vertexSource(const Chain& c) {
         const Field& f = c.state[i];
         src += "layout(location = " + std::to_string(i) + ") in " + f.type + " a_" + f.name + ";\n";
     }
-    for (const Field& f : c.state) src += std::string("out ") + f.type + " v_" + f.name + ";\n";
+    // An integer output that is not flat does not compile.
+    for (const Field& f : c.state)
+        src += std::string(isInteger(f.type) ? "flat out " : "out ") + f.type + " v_" + f.name + ";\n";
     for (size_t k = 0; k < calls.unique.size(); ++k)
         src += "void " + functionName(k, *calls.unique[k]) + "(inout State s) {\n  " + calls.unique[k]->body + "\n}\n";
 
