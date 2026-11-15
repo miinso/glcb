@@ -121,6 +121,22 @@ TEST(KernelParams, VectorsStartOnTheirAlignment) {
     EXPECT_EQ(at.size, 48u);
 }
 
+// Scenario: a vec3 is aligned like a vec4
+//   Given a float followed by a vec3
+//   When they are laid out
+//   Then the vec3 starts at 16, not at the next multiple of 8
+TEST(KernelParams, AVec3StartsOnAMultipleOf16) {
+    // Given
+    const std::vector<Var> params = {{"a", f32}, {"b", vec3}};
+
+    // When
+    const glcb::kernel::Std140 at = glcb::kernel::std140(params);
+
+    // Then
+    EXPECT_THAT(at.offsets, ElementsAre(0u, 16u));
+    EXPECT_EQ(at.size, 32u);
+}
+
 // Scenario: a kernel without parameters
 //   Given no parameters
 //   When they are laid out
@@ -286,7 +302,7 @@ TEST(KernelPlan, OutputsAndTemporariesThatAreNotReadStartAtZero) {
 //   Given a kernel with no inputs that writes an unsigned hash of gid and a float
 //   When it is planned
 //   Then the hash leaves the shader flat and the float does not
-//   And nothing is declared as an attribute
+//   And nothing is declared as an attribute, and both members start at zero
 TEST(KernelPlan, IntegerOutputsAreCapturedFlat) {
     // Given
     Kernel k;
@@ -301,6 +317,7 @@ TEST(KernelPlan, IntegerOutputsAreCapturedFlat) {
     EXPECT_EQ(p.backend, Backend::Feedback);
     EXPECT_THAT(p.desc.vertex, HasSubstr("\nflat out uint glcb_o0;\nout float glcb_o1;\n"));
     EXPECT_THAT(p.desc.vertex, Not(HasSubstr(" in ")));
+    EXPECT_THAT(p.desc.vertex, HasSubstr("  State s;\n  s.h = uint(0);\n  s.x = float(0);\n"));
 }
 
 // Scenario: a program with no kernels
