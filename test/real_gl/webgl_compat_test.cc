@@ -239,6 +239,76 @@ TEST_F(WebGlCompatTest, UploadThenCaptureProducesTheChainResult) {
     EXPECT_THAT(readFloats(b, 12), ElementsAreArray(kQuadMovedUp));
 }
 
+// Scenario: a chain over integers runs on a real compiler and matches the CPU bit for bit
+//   (an integer vertex output that is not flat does not compile)
+//   Given 65536 unsigned seeds and a chain that hashes each one and turns the hash into a float
+//   When the chain is captured into a buffer of hashes and a buffer of floats
+//   Then the program built, and the context reports no error
+//   And both buffers hold exactly what the same hash gives on the CPU
+TEST_F(WebGlCompatTest, IntegerChainMatchesTheCpuBitForBit) {
+    // Given
+    static const glcb::shader::Snippet pcg{
+        "pcg", "s.h = s.h * 747796405u + 2891336453u;"
+               " uint w = ((s.h >> ((s.h >> 28u) + 4u)) ^ s.h) * 277803737u;"
+               " s.h = (w >> 22u) ^ w;"
+               " s.x = float(s.h >> 8u) * (1.0 / 16777216.0);"};
+    glcb::shader::Chain chain;
+    chain.state = {{"uint", "h"}, {"float", "x"}};
+    chain.stages = {&pcg};
+    constexpr uint32_t kCount = 65536;
+    std::vector<uint32_t> seeds(kCount), wantHash(kCount);
+    std::vector<float> zeros(kCount, 0.0f), wantFloat(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) {
+        seeds[i] = i * 2654435761u + 12345u;
+        const uint32_t state = seeds[i] * 747796405u + 2891336453u;
+        const uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+        wantHash[i] = (word >> 22u) ^ word;
+        wantFloat[i] = float(wantHash[i] >> 8u) * (1.0f / 16777216.0f);
+    }
+    const GLsizeiptr bytes = GLsizeiptr(kCount * 4);
+    const GLuint inHash = makeBuffer(GL_ARRAY_BUFFER, seeds.data(), bytes);
+    const GLuint inFloat = makeBuffer(GL_ARRAY_BUFFER, zeros.data(), bytes);
+    const GLuint outHash = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes);
+    const GLuint outFloat = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes);
+    GLuint vao = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, inHash);
+    glEnableVertexAttribArray(0);
+    glVertexAttribIPointer(0, 1, GL_UNSIGNED_INT, 0, nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, inFloat);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+    glcb::Device dev;
+    std::string error;
+    glcb::Pipeline hash;
+    hash.program = dev.program(glcb::feedbackProgram(chain), &error);
+    hash.topology = GL_POINTS;
+    hash.depthTest = false;
+    ASSERT_NE(hash.program, 0u) << error;
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{outHash, 0, 0}, {outFloat, 0, 0}};
+    cb.beginTransformFeedback(dev.createPipeline(hash), out, 2);
+    cb.setVertexArray(vao);
+    cb.draw(int32_t(kCount));
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    const std::vector<float> gotBits = readFloats(outHash, kCount);
+    std::vector<uint32_t> gotHash(kCount);
+    std::memcpy(gotHash.data(), gotBits.data(), kCount * sizeof(uint32_t));
+    EXPECT_EQ(gotHash, wantHash);
+    const std::vector<float> gotFloat = readFloats(outFloat, kCount);
+    EXPECT_EQ(std::memcmp(gotFloat.data(), wantFloat.data(), kCount * sizeof(float)), 0);
+    EXPECT_GT(wantFloat[1], 0.0f);  // the reference is not all zeros
+}
+
 // Scenario: this context really enforces the WebGL double-binding rule
 //   (the control for the scenarios around it: without WebGL validation the
 //    same calls succeed, and passing here would prove nothing)

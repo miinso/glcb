@@ -134,6 +134,40 @@ TEST(ShaderChain, AttributesHaveExplicitLocationsInStateOrder) {
     EXPECT_THAT(src, HasSubstr("out vec3 v_vel;"));
 }
 
+// Scenario: an unsigned state field is captured flat
+//   (GLSL ES 3.00 refuses an integer vertex output that is not flat)
+//   Given a chain whose state is an unsigned hash h and a float x
+//   When its vertex shader is generated
+//   Then h leaves the shader as a flat output
+//   And x leaves it as a plain output
+TEST(ShaderChain, IntegerFieldsAreCapturedFlat) {
+    // Given
+    Chain c;
+    c.state = {{"uint", "h"}, {"float", "x"}};
+
+    // When
+    const std::string src = glcb::shader::vertexSource(c);
+
+    // Then
+    EXPECT_THAT(src, HasSubstr("\nflat out uint v_h;\n"));
+    EXPECT_THAT(src, HasSubstr("\nout float v_x;\n"));
+}
+
+// Scenario: which state types count as integers
+//   Given the scalar and vector types a state field can have
+//   When each is asked whether it is an integer type
+//   Then int, uint and their vectors are
+//   And float, its vectors and the matrices are not
+TEST(ShaderChain, IntegerTypesAreTheSignedAndUnsignedScalarsAndVectors) {
+    // Given
+    const char* const integers[] = {"int", "uint", "ivec2", "ivec3", "ivec4", "uvec2", "uvec3", "uvec4"};
+    const char* const others[] = {"float", "vec2", "vec3", "vec4", "mat2", "mat3", "mat4", "mat2x3"};
+
+    // When / Then
+    for (const char* type : integers) EXPECT_TRUE(glcb::shader::isInteger(type)) << type;
+    for (const char* type : others) EXPECT_FALSE(glcb::shader::isInteger(type)) << type;
+}
+
 // Scenario: the uniform declarations are visible to every stage
 //   Given a chain with a uniform block
 //   When the vertex shader is assembled
