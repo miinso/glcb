@@ -1,6 +1,7 @@
 // Feature: the device builds GL programs from plain descriptions and keeps
 // them in a cache keyed by the description.
 #include "glcb/glcb.h"
+#include "glcb/kernel.h"
 
 #include "test/gl_test.h"
 
@@ -80,6 +81,35 @@ TEST_F(BuildProgramTest, IntegerChainFieldReachesTheCompilerFlat) {
         "gl.compileShader(SH[1]);",
         js("gl.transformFeedbackVaryings", "P[100]", "[\"v_h\",\"v_x\"]", GL_SEPARATE_ATTRIBS),
         "gl.linkProgram(P[100]);",
+    }));
+}
+
+// Scenario: a planned kernel builds like any other program
+//   Given a kernel that reads and writes pos and vel in buffers, planned
+//   When the planned description is built
+//   Then both outputs are declared for capture before the link, each into its own buffer
+//   And the parameter block is bound to its slot after the link
+TEST_F(BuildProgramTest, APlannedKernelCapturesItsOutputsAndBindsItsParameters) {
+    // Given
+    glcb::kernel::Kernel step;
+    step.name = "step";
+    step.in = step.out = {{"pos", {glcb::kernel::Scalar::F32, 4}}, {"vel", {glcb::kernel::Scalar::F32, 4}}};
+    step.params = {{"dt", {glcb::kernel::Scalar::F32, 1}}};
+    step.body = "s.pos += s.vel * P.dt;";
+    glcb::kernel::Layout buffers;
+    buffers.in = buffers.out = {glcb::kernel::Home::Buffer, glcb::kernel::Home::Buffer};
+    const glcb::kernel::Plan plan = glcb::kernel::plan({{&step}}, buffers);
+
+    // When
+    const GLuint p = glcb::buildProgram(plan.desc);
+
+    // Then
+    EXPECT_NE(p, 0u);
+    EXPECT_EQ(g_gl.sources[1], plan.desc.vertex);
+    EXPECT_TRUE(inOrder({
+        js("gl.transformFeedbackVaryings", "P[100]", "[\"glcb_o0\",\"glcb_o1\"]", GL_SEPARATE_ATTRIBS),
+        "gl.linkProgram(P[100]);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"glcb_Params\"),6);",
     }));
 }
 

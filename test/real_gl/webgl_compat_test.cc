@@ -5,13 +5,17 @@
 
 #include "glcb/angle.h"
 #include "glcb/glcb.h"
+#include "glcb/kernel.h"
 #include "glcb/shader.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -117,6 +121,30 @@ GLuint makeVertexArray(GLuint positions, GLuint indices) {
     if (indices) glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
     glBindVertexArray(0);
     return vao;
+}
+
+// A vertex array reading one float attribute per buffer: attribute i has `lanes[i]` lanes.
+GLuint makeFloatArrays(const std::vector<GLuint>& buffers, const std::vector<GLint>& lanes) {
+    GLuint vao = 0;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[i]);
+        glEnableVertexAttribArray(GLuint(i));
+        glVertexAttribPointer(GLuint(i), lanes[i], GL_FLOAT, GL_FALSE, 0, nullptr);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindVertexArray(0);
+    return vao;
+}
+
+// A capture pipeline for a planned kernel; 0 with the reason in `error` if it does not build.
+glcb::PipelineId kernelPipeline(glcb::Device& dev, const glcb::kernel::Plan& plan, std::string* error) {
+    glcb::Pipeline p;
+    p.program = dev.program(plan.desc, error);
+    p.topology = GL_POINTS;
+    p.depthTest = false;
+    return p.program ? dev.createPipeline(p) : 0;
 }
 
 std::vector<float> readFloats(GLuint buffer, size_t count) {
@@ -307,6 +335,160 @@ TEST_F(WebGlCompatTest, IntegerChainMatchesTheCpuBitForBit) {
     const std::vector<float> gotFloat = readFloats(outFloat, kCount);
     EXPECT_EQ(std::memcmp(gotFloat.data(), wantFloat.data(), kCount * sizeof(float)), 0);
     EXPECT_GT(wantFloat[1], 0.0f);  // the reference is not all zeros
+}
+
+// Scenario: a planned kernel steps particles on the GPU as the CPU does
+//   Given 1000 particles and a kernel that integrates vel and pos with parameters g, dt and damping
+//   When the planned program is captured with the launch and the parameters in the block on slot 6
+//   Then the program built, and the context reports no error
+//   And the captured pos and vel are the CPU's step, to a relative 1e-6
+TEST_F(WebGlCompatTest, PlannedKernelStepsParticlesLikeTheCpu) {
+    // Given
+    using glcb::kernel::Scalar;
+    glcb::kernel::Kernel step;
+    step.name = "step";
+    step.in = step.out = {{"pos", {Scalar::F32, 4}}, {"vel", {Scalar::F32, 4}}};
+    step.params = {{"g", {Scalar::F32, 3}}, {"dt", {Scalar::F32, 1}}, {"damping", {Scalar::F32, 1}}};
+    step.body = "s.vel.xyz = (s.vel.xyz + P.g * P.dt) * P.damping;\ns.pos.xyz += s.vel.xyz * P.dt;";
+    glcb::kernel::Layout buffers;
+    buffers.in = buffers.out = {glcb::kernel::Home::Buffer, glcb::kernel::Home::Buffer};
+    const glcb::kernel::Plan plan = glcb::kernel::plan({{&step}}, buffers);
+    struct Block {
+        int32_t launch[4];
+        float g[3], dt, damping, pad[3];
+    };
+    const Block block{{1000, 0, 0, 0}, {0.0f, -9.8f, 0.5f}, 1.0f / 60, 0.999f, {}};
+    ASSERT_EQ(sizeof(Block), 16u + plan.paramSizes[0]);
+    constexpr size_t kCount = 1000;
+    std::vector<float> pos(kCount * 4), vel(kCount * 4), wantPos(kCount * 4), wantVel(kCount * 4);
+    for (size_t i = 0; i < kCount * 4; ++i) {
+        pos[i] = 0.001f * float(i) - 1.5f;
+        vel[i] = 0.37f * float(i % 17) - 2.0f;
+    }
+    for (size_t i = 0; i < kCount; ++i) {
+        for (size_t c = 0; c < 3; ++c) {
+            wantVel[i * 4 + c] = (vel[i * 4 + c] + block.g[c] * block.dt) * block.damping;
+            wantPos[i * 4 + c] = pos[i * 4 + c] + wantVel[i * 4 + c] * block.dt;
+        }
+        wantVel[i * 4 + 3] = vel[i * 4 + 3];
+        wantPos[i * 4 + 3] = pos[i * 4 + 3];
+    }
+    const GLsizeiptr bytes = GLsizeiptr(kCount * 4 * sizeof(float));
+    const GLuint inPos = makeBuffer(GL_ARRAY_BUFFER, pos.data(), bytes);
+    const GLuint inVel = makeBuffer(GL_ARRAY_BUFFER, vel.data(), bytes);
+    const GLuint outPos = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes);
+    const GLuint outVel = makeBuffer(GL_ARRAY_BUFFER, nullptr, bytes);
+    const GLuint vao = makeFloatArrays({inPos, inVel}, {4, 4});
+    glcb::Device dev;
+    std::string error;
+    const glcb::PipelineId pipeline = kernelPipeline(dev, plan, &error);
+    ASSERT_EQ(error, "");
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{outPos, 0, 0}, {outVel, 0, 0}};
+    cb.beginTransformFeedback(pipeline, out, 2);
+    cb.setUniforms(glcb::kernel::kParamsSlot, block);
+    cb.setVertexArray(vao);
+    cb.draw(int32_t(kCount));
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    const std::vector<float> gotPos = readFloats(outPos, kCount * 4), gotVel = readFloats(outVel, kCount * 4);
+    size_t wrong = 0;
+    for (size_t i = 0; i < kCount * 4; ++i) {
+        if (std::abs(gotPos[i] - wantPos[i]) > 1e-6f * std::max(1.0f, std::abs(wantPos[i]))) ++wrong;
+        if (std::abs(gotVel[i] - wantVel[i]) > 1e-6f * std::max(1.0f, std::abs(wantVel[i]))) ++wrong;
+    }
+    EXPECT_EQ(wrong, 0u);
+    EXPECT_NE(wantVel[1], vel[1]);  // the step moved something
+}
+
+// Scenario: a parameter bounds a loop
+//   (a struct member of a std140 block as a loop bound: legal, and here is the compiler agreeing)
+//   Given a kernel that adds one to x as many times as its integer parameter says
+//   When it is captured with the parameter at 5
+//   Then the program built, the context reports no error, and every x grew by exactly 5
+TEST_F(WebGlCompatTest, PlannedKernelLoopsAsOftenAsAParameterSays) {
+    // Given
+    using glcb::kernel::Scalar;
+    glcb::kernel::Kernel count;
+    count.name = "count";
+    count.in = count.out = {{"x", {Scalar::F32, 1}}};
+    count.params = {{"steps", {Scalar::I32, 1}}};
+    count.body = "for (int j = 0; j < P.steps; ++j) s.x += 1.0;";
+    glcb::kernel::Layout buffers;
+    buffers.in = buffers.out = {glcb::kernel::Home::Buffer};
+    const glcb::kernel::Plan plan = glcb::kernel::plan({{&count}}, buffers);
+    struct Block {
+        int32_t launch[4];
+        int32_t steps, pad[3];
+    };
+    const Block block{{4, 0, 0, 0}, 5, {}};
+    const float x[4] = {0.0f, 1.5f, -3.0f, 100.0f};
+    const GLuint in = makeBuffer(GL_ARRAY_BUFFER, x, sizeof x);
+    const GLuint outX = makeBuffer(GL_ARRAY_BUFFER, nullptr, sizeof x);
+    const GLuint vao = makeFloatArrays({in}, {1});
+    glcb::Device dev;
+    std::string error;
+    const glcb::PipelineId pipeline = kernelPipeline(dev, plan, &error);
+    ASSERT_EQ(error, "");
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{outX, 0, 0}};
+    cb.beginTransformFeedback(pipeline, out, 1);
+    cb.setUniforms(glcb::kernel::kParamsSlot, block);
+    cb.setVertexArray(vao);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    EXPECT_THAT(readFloats(outX, 4), ElementsAreArray({5.0f, 6.5f, 2.0f, 105.0f}));
+}
+
+// Scenario: gid counts from the first vertex of the launch
+//   Given a kernel with no inputs that writes 3 * gid + 5 as an unsigned integer
+//   When 100 vertices are drawn from vertex 7 of an empty vertex array, with the launch saying 7
+//   Then the context reports no error and the capture holds 5, 8, 11, ... exactly
+TEST_F(WebGlCompatTest, PlannedKernelCountsGidFromTheFirstVertexOfTheLaunch) {
+    // Given
+    glcb::kernel::Kernel index;
+    index.name = "index";
+    index.out = {{"i", {glcb::kernel::Scalar::U32, 1}}};
+    index.body = "s.i = uint(gid) * 3u + 5u;";
+    glcb::kernel::Layout buffers;
+    buffers.out = {glcb::kernel::Home::Buffer};
+    const glcb::kernel::Plan plan = glcb::kernel::plan({{&index}}, buffers);
+    const int32_t launch[4] = {100, 7, 0, 0};
+    const GLuint outIndex = makeBuffer(GL_ARRAY_BUFFER, nullptr, 100 * sizeof(uint32_t));
+    const GLuint nothing = makeFloatArrays({}, {});
+    glcb::Device dev;
+    std::string error;
+    const glcb::PipelineId pipeline = kernelPipeline(dev, plan, &error);
+    ASSERT_EQ(error, "");
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{outIndex, 0, 0}};
+    cb.beginTransformFeedback(pipeline, out, 1);
+    cb.setUniforms(glcb::kernel::kParamsSlot, launch, sizeof launch);
+    cb.setVertexArray(nothing);
+    cb.draw(100, 7);
+    cb.endTransformFeedback();
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    const std::vector<float> bits = readFloats(outIndex, 100);
+    std::vector<uint32_t> got(100), want(100);
+    std::memcpy(got.data(), bits.data(), 100 * sizeof(uint32_t));
+    for (uint32_t i = 0; i < 100; ++i) want[i] = i * 3u + 5u;
+    EXPECT_EQ(got, want);
 }
 
 // Scenario: this context really enforces the WebGL double-binding rule

@@ -19,6 +19,7 @@ UNITS = {
     "cached_test": "//glcb:cached",
     "ext_names_test": "//glcb:ext_names",
     "hash_test": "//glcb:hash",
+    "kernel_test": "//glcb:kernel",
     "program_desc_test": "//glcb:program_desc",
     "readback_queue_test": "//glcb:readback",
     "ring_test": "//glcb:ring",
