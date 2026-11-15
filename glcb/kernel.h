@@ -36,6 +36,7 @@
 #include "program_desc.h"
 #include "shader.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -108,22 +109,20 @@ inline Std140 std140(const std::vector<Var>& members) {
     Std140 at;
     uint32_t end = 0;
     for (const Var& m : members) {
-        const uint32_t align = m.type.lanes == 1 ? 4u : m.type.lanes == 2 ? 8u : 16u;
+        const uint32_t align = m.type.lanes > 2 ? 16u : 4u * m.type.lanes;  // a vec3 is aligned like a vec4
         const uint32_t offset = (end + align - 1) / align * align;
         at.offsets.push_back(offset);
         end = offset + 4u * m.type.lanes;
     }
     at.size = (end + 15u) / 16u * 16u;
     return at;
-}
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
 namespace detail {
 
 inline bool allInBuffers(const std::vector<Home>& homes, size_t arrays) {
-    if (homes.size() != arrays) return false;  // an empty list: every array in a texture
-    for (const Home h : homes)
-        if (h != Home::Buffer) return false;
-    return true;
+    // A list of another size is the empty one: every array in a texture.
+    return homes.size() == arrays && std::all_of(homes.begin(), homes.end(), [](Home h) { return h == Home::Buffer; });
 }
 
 // Index of the variable called `name`, or the size of the list.
@@ -141,7 +140,7 @@ inline std::vector<Var> state(const Kernel& k) {
         for (const Var& v : *more)
             if (find(members, v.name) == members.size()) members.push_back(v);
     return members;
-}
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
 // One kernel as a transform feedback vertex shader.
 inline std::string feedbackSource(const Kernel& k) {

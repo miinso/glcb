@@ -13,6 +13,7 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `glcb/angle.h` | The extension table for a context made by ANGLE, the desktop target: `glcb::Device dev(glcb::angle::api(eglGetProcAddress))`. Requests each extension the context offers and finds the entry points through the application's loader |
 | `glcb/glcb_flecs.h` | Flecs v4 module: one stream per pass per stage, replay in a `Submit` phase |
 | `glcb/shader.h` | Fuses a chain of pointwise stages into one transform-feedback vertex shader, with a cache key |
+| `glcb/kernel.h` | Describes a kernel (arrays read and written, parameters, a GLSL body) and plans the program that runs it; so far one kernel over arrays in buffers, as a transform feedback program |
 | `test/unit/` | Small cases, one unit per suite |
 | `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0, and `angle_test` runs ANGLE's extension table against a fake loader |
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |

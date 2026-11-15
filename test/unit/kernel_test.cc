@@ -77,7 +77,7 @@ TEST(KernelType, IsSpelledTheWayGlslSpellsIt) {
     EXPECT_EQ(glcb::kernel::glslType({Scalar::U32, 4}), "uvec4");
 }
 
-#ifndef NDEBUG
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node
 // Scenario: a type has one to four lanes
 //   Given a type with no lanes and one with five
 //   When either is spelled
@@ -394,7 +394,7 @@ TEST(KernelPlan, ArraysInTexturesAreRefusedForNow) {
     }
 }
 
-#ifndef NDEBUG
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node
 // Scenario: a layout names every array of a side, or none
 //   Given the particle step and layouts that name one of its two inputs, or one of its two outputs
 //   When either is planned
