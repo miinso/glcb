@@ -249,6 +249,47 @@ TEST_F(DeviceProgramTest, EqualDescriptionsShareOneProgram) {
     EXPECT_EQ(calls("gl.compileShader"), 2) << trace();
 }
 
+// Scenario: a fused program is one program, built once
+//   Given two kernels, accelerate and move, planned as one program over buffers
+//   When the device is asked for the planned description twice
+//   Then one program is linked, with one parameter block bound to its slot
+//   And the second request makes no GL calls
+TEST_F(DeviceProgramTest, AFusedProgramIsLinkedOnceAndFoundAgainForFree) {
+    // Given
+    using glcb::kernel::Scalar;
+    glcb::kernel::Kernel accelerate;
+    accelerate.name = "accelerate";
+    accelerate.in = accelerate.out = {{"vel", {Scalar::F32, 4}}};
+    accelerate.params = {{"g", {Scalar::F32, 3}}, {"dt", {Scalar::F32, 1}}};
+    accelerate.body = "s.vel.xyz += P.g * P.dt;";
+    glcb::kernel::Kernel move;
+    move.name = "move";
+    move.in = {{"pos", {Scalar::F32, 4}}, {"vel", {Scalar::F32, 4}}};
+    move.out = {{"pos", {Scalar::F32, 4}}};
+    move.params = {{"dt", {Scalar::F32, 1}}};
+    move.body = "s.pos.xyz += s.vel.xyz * P.dt;";
+    glcb::kernel::Layout buffers;
+    buffers.in = buffers.out = {glcb::kernel::Home::Buffer, glcb::kernel::Home::Buffer};
+    glcb::Device dev;
+
+    // When
+    const GLuint first = dev.program(glcb::kernel::plan({{&accelerate, &move}}, buffers).desc);
+    const size_t callsAfterFirst = g_log.size();
+    const GLuint second = dev.program(glcb::kernel::plan({{&accelerate, &move}}, buffers).desc);
+
+    // Then
+    EXPECT_NE(first, 0u);
+    EXPECT_EQ(second, first);
+    EXPECT_EQ(g_log.size(), callsAfterFirst);
+    EXPECT_EQ(calls("gl.linkProgram"), 1);
+    EXPECT_EQ(calls("gl.uniformBlockBinding"), 1);
+    EXPECT_TRUE(inOrder({
+        js("gl.transformFeedbackVaryings", "P[100]", "[\"glcb_o0\",\"glcb_o1\"]", GL_SEPARATE_ATTRIBS),
+        "gl.linkProgram(P[100]);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"glcb_Params\"),6);",
+    }));
+}
+
 // Scenario: a cache hit is free
 //   Given a program that is already built
 //   When it is requested again
