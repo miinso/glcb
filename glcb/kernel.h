@@ -238,7 +238,7 @@ inline std::string feedbackSource(const Program& program, const Element& e) {
         src += "  glcb_o" + std::to_string(j) + " = s." + e.arrays.out[j].name + ";\n";
     src += "  gl_Position = vec4(0.0);\n}\n";
     return src;
-}
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
 }  // namespace detail
 
