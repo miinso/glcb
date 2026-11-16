@@ -1311,7 +1311,8 @@ Kernel fan(size_t n) {
 //   Then the backend is Grid and nothing is captured
 //   And the vertex shader is a triangle over the whole target, with no input
 //   And vel and pos are vec4 outputs at colour attachments 0 and 1
-//   And an element is the fragment's texel: gid is its row times the row length plus its column
+//   And an element is the fragment's texel: gid is its row, shifted by the row length the last
+//     entry of the shape block gives, plus its column
 //   And fragments past the launch count are discarded
 //   And bodies is gathered through the sampler on unit 0 and entry 0 of the shape block, as in a feedback program
 //   And pos and vel are fetched from the fragment's own texel of the samplers on the units after it
@@ -1335,7 +1336,8 @@ TEST(KernelGrid, ArraysWithNoStatedHomeMakeAFragmentGridProgram) {
     const std::string& f = p.desc.fragment;
     EXPECT_THAT(f, HasSubstr("uniform sampler2D glcb_i0;\nuniform sampler2D glcb_i1;\n"));
     EXPECT_THAT(f, HasSubstr("layout(location = 0) out vec4 glcb_o0;\nlayout(location = 1) out vec4 glcb_o1;\n"));
-    EXPECT_THAT(f, HasSubstr("void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = at.y * D.launch.z + at.x;\n"
+    EXPECT_THAT(f, HasSubstr("layout(std140) uniform glcb_Shape {\n  ivec4 arr[2];\n} S;\n"));
+    EXPECT_THAT(f, HasSubstr("void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = (at.y << S.arr[1].z) + at.x;\n"
                              "  if (gid >= D.launch.x) discard;\n  State s;\n"));
     EXPECT_THAT(f, HasSubstr("  s.pos = texelFetch(glcb_i0, at, 0);\n  s.acc = vec3(0);\n  s.vel = texelFetch(glcb_i1, at, 0);\n"));
     EXPECT_THAT(f, HasSubstr("  k0_gravity(s, gid);\n  k1_kick(s, gid);\n  k2_move(s, gid);\n  glcb_o0 = s.vel;\n  glcb_o1 = s.pos;\n}\n"));
@@ -1432,7 +1434,52 @@ TEST(KernelGrid, NarrowAndIntegerArraysKeepTheirType) {
     EXPECT_THAT(f, HasSubstr("layout(location = 0) out ivec2 glcb_o0;\nlayout(location = 1) out uvec3 glcb_o1;\n"
                              "layout(location = 2) out float glcb_o2;\n"));
     EXPECT_THAT(f, Not(HasSubstr("flat")));
-    EXPECT_THAT(f, Not(HasSubstr("glcb_Shape")));
+}
+
+// Scenario: a grid program finds its element through the shape block, not the launch
+//   Given a kernel that numbers an array and gathers nothing, planned with the array in a texture
+//   And the same kernel planned with the array in a buffer
+//   When the two plans are compared
+//   Then the grid program has a shape block of one entry, bound to its slot: how its own arrays are folded
+//   And its gid is the fragment's row shifted by that entry's row length, plus its column
+//   And the launch's row length, which is the caller's, is not read
+//   And the feedback program has no shape block
+TEST(KernelGrid, AGridProgramFindsItsElementThroughTheShapeBlock) {
+    // Given
+    const Kernel k = fan(1);
+
+    // When
+    const Plan grid = glcb::kernel::plan({{&k}}, {});
+    const Plan feedback = glcb::kernel::plan({{&k}}, buffers(k));
+
+    // Then
+    ASSERT_EQ(grid.backend, Backend::Grid) << grid.why;
+    const std::string& f = grid.desc.fragment;
+    EXPECT_THAT(f, HasSubstr("layout(std140) uniform glcb_Shape {\n  ivec4 arr[1];\n} S;\n"));
+    EXPECT_THAT(f, HasSubstr("  int gid = (at.y << S.arr[0].z) + at.x;\n"));
+    EXPECT_THAT(f, Not(HasSubstr("launch.z")));
+    ASSERT_EQ(grid.desc.blocks.size(), 2u);
+    EXPECT_EQ(grid.desc.blocks[1].name, "glcb_Shape");
+    EXPECT_EQ(grid.desc.blocks[1].index, glcb::kernel::kShapeSlot);
+    ASSERT_EQ(feedback.backend, Backend::Feedback) << feedback.why;
+    EXPECT_EQ(feedback.desc.blocks.size(), 1u);
+    EXPECT_THAT(feedback.desc.vertex, Not(HasSubstr("glcb_Shape")));
+}
+
+// Scenario: a dispatch draws only the rows its elements take
+//   Given a texture folded into 16 rows of 64
+//   When dispatches of 0, 1, 64, 65 and 1000 elements ask how many rows they cover
+//   Then they cover 0, 1, 1, 2 and 16
+TEST(KernelFold, ADispatchDrawsOnlyTheRowsItsElementsTake) {
+    // Given
+    const glcb::kernel::Fold fold{64, 16};
+
+    // When / Then
+    EXPECT_EQ(glcb::kernel::rowsOf(fold, 0), 0u);
+    EXPECT_EQ(glcb::kernel::rowsOf(fold, 1), 1u);
+    EXPECT_EQ(glcb::kernel::rowsOf(fold, 64), 1u);
+    EXPECT_EQ(glcb::kernel::rowsOf(fold, 65), 2u);
+    EXPECT_EQ(glcb::kernel::rowsOf(fold, 1000), 16u);
 }
 
 // Scenario: a float array in a texture needs a context that can draw into float textures

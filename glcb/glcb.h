@@ -58,6 +58,10 @@
 //   cb.setComputePipeline(step);
 //   cb.setBindGroup(there);
 //   cb.dispatch(n, 1, StepParams{dt});                 // one std140 struct per kernel with parameters
+// With the arrays in buffers a dispatch is a captured draw of points. With
+// createArray(..., kernel::Home::Texture) and a layout that says so it is a
+// triangle drawn into the bind group's framebuffer, a fragment per element:
+// submit it in a pass with raster = false, which then leaves the canvas bound.
 //
 // Readback never waits for the GPU: the request copies into a staging buffer
 // and leaves a fence; a later submit fetches the bytes once it has signaled.
@@ -237,7 +241,9 @@ struct Bind {
 // ---------------------------------------------------------------- commands
 
 struct PassDesc {
-    bool    raster = true;         // false: compute-only (transform feedback), no framebuffer touched
+    // false: compute only. No framebuffer is touched, unless a dispatch over
+    // textures draws into its own; the pass then ends with the canvas bound.
+    bool    raster = true;
     GLuint  fbo = 0;
     int32_t width = 0, height = 0;
     bool    clearColor = true, clearDepth = true;
@@ -469,9 +475,12 @@ public:
             if (arrays_[i].texture) glDeleteTextures(1, &arrays_[i].texture);
         }
         for (size_t i = 1; i < bindGroups_.size(); ++i) {
-            glDeleteVertexArrays(1, &bindGroups_[i].vao);
-            glDeleteBuffers(1, &bindGroups_[i].shape);  // 0, which is ignored, for a group that gathers nothing
+            const BindGroup& g = bindGroups_[i];
+            if (g.fbo) glDeleteFramebuffers(1, &g.fbo);
+            else       glDeleteVertexArrays(1, &g.vao);
+            glDeleteBuffers(1, &g.shape);  // 0, which is ignored, for a group that gathers nothing
         }
+        glDeleteVertexArrays(1, &emptyVao_);  // 0, which is ignored, for a device without a group over textures
         programs_.forEach([](GLuint p) { glDeleteProgram(p); });  // LCOV_EXCL_BR_LINE: unwinding only
     }  // LCOV_EXCL_BR_LINE: unwinding only
     // Sole owner of its GL objects: neither copied nor moved.
@@ -572,14 +581,13 @@ public:
 
     // Plans the program for this context and builds it. Returns 0, with the
     // reason in `why`, when the program cannot be planned (kernel::plan) or
-    // does not compile and link. A program whose arrays are in textures
-    // (kernel::Backend::Grid) is planned but not dispatched yet: 0 as well.
+    // does not compile and link. The layout decides how it runs: over arrays
+    // in buffers as a captured draw of points, over arrays in textures as a
+    // triangle drawn into a framebuffer (kernel::Backend).
     [[nodiscard]] ComputePipelineId createComputePipeline(const kernel::Program& program, const kernel::Layout& layout,
                                                           std::string* why = nullptr) {
         kernel::Plan plan = kernel::plan(program, layout, profile());
-        if (plan.backend == kernel::Backend::Grid)
-            plan.why = "the arrays of the program are in textures, and the device does not dispatch such a program yet";
-        if (plan.backend != kernel::Backend::Feedback) {
+        if (plan.backend == kernel::Backend::None) {
             if (why) *why = plan.why;
             return 0;
         }
@@ -587,6 +595,7 @@ public:
         if (!built) return 0;
         ComputePipeline made;
         made.program = built;
+        made.grid = plan.backend == kernel::Backend::Grid;
         made.arrays = std::move(plan.arrays);
         made.gathers = std::move(plan.gathers);
         made.blockBytes = plan.blockBytes;
@@ -596,64 +605,67 @@ public:
 
     // Binds arrays to the names the pipeline's program reads (`in`), writes
     // (`out`) and gathers (`gather`), in any order. Returns 0, with the reason
-    // in `why`, unless every name has an array of its type, no array is both
-    // read and written (WebGL2 refuses a capture into a buffer the same draw
-    // reads) and every gathered array fits a texture.
+    // in `why`, unless every name has an array of its type, the arrays read
+    // and written live where the program was planned to have them, no array is
+    // both read and written, and every gathered array fits a texture.
     //
-    // A gathered array is read from a texture the device keeps for it: a
-    // dispatch copies the array's buffer into it first if the array was
-    // written since the last copy. So an array may be gathered and written by
-    // the same dispatch, which then gathers the array as it was.
+    // A gathered array is read from a texture: its own if it lives in one,
+    // else one the device keeps for it, into which a dispatch first copies the
+    // array's buffer if the array was written since the last copy. So a
+    // program over buffers may gather and write the same array, and then
+    // gathers it as it was.
+    //
+    // For a program over textures the group owns a framebuffer with the
+    // arrays it writes as colour attachments. Those arrays and the ones it
+    // reads are folded alike (kernel::fold: of about the same size), and none
+    // is one the group gathers: a texture is not drawn into and sampled at once.
     [[nodiscard]] BindGroupId createBindGroup(ComputePipelineId pipeline, const std::vector<Bind>& in,
                                               const std::vector<Bind>& out, const std::vector<Bind>& gather,
                                               std::string* why = nullptr) {
         std::vector<ArrayId> ins, outs, gathers;
-        const std::string reason = pipeline ? resolve(computePipelines_[pipeline], in, out, gather, ins, outs, gathers)
-                                            : "the pipeline was refused";
+        BindGroup g;
+        g.pipeline = pipeline;
+        std::string reason = pipeline ? resolve(computePipelines_[pipeline], in, out, gather, ins, outs, gathers)
+                                      : "the pipeline was refused";
+        const bool grid = computePipelines_[pipeline].grid;
+        if (reason.empty() && grid) reason = createFramebuffer(g, outs);
         if (!reason.empty()) {
             if (why) *why = reason;
             return 0;
         }
 
-        BindGroup g;
-        g.pipeline = pipeline;
         g.outs = uint32_t(outs.size());
         for (size_t j = 0; j < outs.size(); ++j) {
             g.out[j] = outs[j];
             g.count = std::min(g.count, arrays_[outs[j]].count);
         }
+        for (const ArrayId id : ins) g.count = std::min(g.count, arrays_[id].count);
         g.gathers = uint32_t(gathers.size());
         std::vector<kernel::Shape> shapes;
         for (size_t u = 0; u < gathers.size(); ++u) {
             Array& a = arrays_[gathers[u]];
-            g.gather[u] = gathers[u];
+            g.unit[u] = gathers[u];
             shapes.push_back(kernel::shape(a.fold, a.count));
             if (a.texture == 0) createTexture(a);
+        }
+        if (grid) {  // its inputs are sampled like gathers, at the texel being drawn
+            g.ins = uint32_t(ins.size());
+            std::copy(ins.begin(), ins.end(), g.unit + gathers.size());
+            g.fold = arrays_[outs[0]].fold;
+            shapes.push_back(kernel::shape(g.fold, g.count));
         }
         if (!shapes.empty()) {
             glGenBuffers(1, &g.shape);
             glBindBuffer(GL_UNIFORM_BUFFER, g.shape);
             glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(shapes.size() * sizeof(kernel::Shape)), shapes.data(), GL_STATIC_DRAW);
         }
-        glGenVertexArrays(1, &g.vao);
-        glBindVertexArray(g.vao);
-        for (size_t i = 0; i < ins.size(); ++i) {
-            const Array& a = arrays_[ins[i]];
-            g.count = std::min(g.count, a.count);
-            glBindBuffer(GL_ARRAY_BUFFER, a.buffer);
-            s_.arrayBuffer.set(a.buffer);
-            glEnableVertexAttribArray(GLuint(i));
-            if (a.type.scalar == kernel::Scalar::F32) {
-                glVertexAttribPointer(GLuint(i), a.type.lanes, GL_FLOAT, GL_FALSE, 0, nullptr);
-            } else {  // an integer attribute set with the float call would be converted
-                const GLenum type = a.type.scalar == kernel::Scalar::I32 ? GL_INT : GL_UNSIGNED_INT;
-                glVertexAttribIPointer(GLuint(i), a.type.lanes, type, 0, nullptr);
-            }
+        g.shapes = uint32_t(shapes.size());
+        if (grid) {
+            if (!emptyVao_) glGenVertexArrays(1, &emptyVao_);  // every element comes from gl_VertexID and gl_FragCoord
+            g.vao = emptyVao_;
+        } else {
+            createVertexArray(g, ins);
         }
-        releaseArrayBuffer();
-        // Not left bound: an element buffer bound by other code would land in it.
-        glBindVertexArray(0);
-        s_.vao.set(0);
         bindGroups_.push_back(g);
         return BindGroupId(bindGroups_.size() - 1);
     }
@@ -751,19 +763,28 @@ private:
     };
     struct ComputePipeline {
         GLuint program = 0;
+        bool grid = false;  // a triangle drawn into a framebuffer, not a captured draw of points
         kernel::Arrays arrays;
         std::vector<kernel::Var> gathers;
         uint32_t blockBytes = 0;
     };
     struct BindGroup {
         ComputePipelineId pipeline = 0;
-        GLuint vao = 0;  // reads the inputs: input i is attribute i
+        // Over buffers: reads the inputs, input i as attribute i.
+        // Over textures: the device's one vertex array that reads nothing.
+        GLuint vao = 0;
         ArrayId out[kMaxTfTargets] = {0, 0, 0, 0};
         uint32_t outs = 0;
         uint32_t count = UINT32_MAX;  // elements of the smallest array read or written
-        ArrayId gather[kUnits] = {};  // gather u is sampled on unit u
-        uint32_t gathers = 0;
-        GLuint shape = 0;  // the uniform buffer behind glcb_Shape
+        // The array sampled on each unit: the gathers, then what a program over textures reads.
+        ArrayId unit[kUnits] = {};
+        uint32_t gathers = 0, ins = 0;
+        GLuint shape = 0;     // the uniform buffer behind glcb_Shape
+        uint32_t shapes = 0;  // entries in it: a gather each, then the group's own fold over textures
+        // Over textures only: the framebuffer with the outputs as its colour
+        // attachments, and how those and the inputs are folded.
+        GLuint fbo = 0;
+        kernel::Fold fold;
     };
     // How a texture holds an element type, 32 bits a lane.
     struct Texel {
@@ -817,19 +838,13 @@ private:
         std::string reason = resolve(p.arrays.in, in, "reads", ins);
         if (reason.empty()) reason = resolve(p.arrays.out, out, "writes", outs);
         if (reason.empty()) reason = resolve(p.gathers, gather, "gathers", gathers);
-        // A pipeline is a transform feedback program so far: attributes in, captures out.
-        for (size_t i = 0; reason.empty() && i < ins.size(); ++i)
-            if (arrays_[ins[i]].home == kernel::Home::Texture)
-                reason = p.arrays.in[i].name +
-                         " is bound to an array that lives in a texture, and this program reads its arrays from buffers";
-        for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
-            if (arrays_[outs[j]].home == kernel::Home::Texture)
-                reason = p.arrays.out[j].name +
-                         " is bound to an array that lives in a texture, and this program writes its arrays into buffers";
+        if (reason.empty()) reason = misplaced(p.arrays.in, ins, p.grid, "reads its arrays from");
+        if (reason.empty()) reason = misplaced(p.arrays.out, outs, p.grid, "writes its arrays into");
         for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
             if (std::find(ins.begin(), ins.end(), outs[j]) != ins.end())
                 reason = p.arrays.out[j].name +
                          " is written into an array the same dispatch reads; write to a second array and swap";
+        if (reason.empty() && p.grid) reason = unfit(p, ins, outs, gathers);
         for (size_t u = 0; reason.empty() && u < gathers.size(); ++u)
             if (arrays_[gathers[u]].fold.width == 0)
                 reason = p.gathers[u].name + " is bound to an array of " + std::to_string(arrays_[gathers[u]].count) +
@@ -837,6 +852,80 @@ private:
                          std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
         return reason;
     }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+    // Why an array bound to one of `names` does not live where the program
+    // was planned to have its arrays (in textures if `grid`, else in buffers), or "".
+    std::string misplaced(const std::vector<kernel::Var>& names, const std::vector<ArrayId>& ids, bool grid,
+                          const char* does) const {
+        for (size_t i = 0; i < ids.size(); ++i)
+            if ((arrays_[ids[i]].home == kernel::Home::Texture) != grid)
+                return names[i].name + " is bound to an array that lives in a " + (grid ? "buffer" : "texture") +
+                       ", and this program " + does + (grid ? " textures" : " buffers");
+        return "";
+    }
+    // Why a program over textures cannot run over these arrays, or "". The
+    // texel a fragment is drawn into is its element in every array the
+    // program reads and writes, so those are folded alike; and WebGL2 refuses
+    // a draw that samples a texture of the framebuffer it draws into.
+    std::string unfit(const ComputePipeline& p, const std::vector<ArrayId>& ins, const std::vector<ArrayId>& outs,
+                      const std::vector<ArrayId>& gathers) const {
+        const uint32_t width = arrays_[outs[0]].fold.width;
+        const auto unlike = [&](const std::string& name, const char* how, ArrayId id) {
+            return name + " is " + how + " an array folded into rows of " + std::to_string(arrays_[id].fold.width) +
+                   " texels and the program draws into rows of " + std::to_string(width) +
+                   "; a program in textures runs over arrays of one row length";
+        };
+        for (size_t j = 0; j < outs.size(); ++j) {
+            if (std::find(gathers.begin(), gathers.end(), outs[j]) != gathers.end())
+                return p.arrays.out[j].name + " is written into an array the same dispatch gathers, and a texture is not "
+                                              "drawn into and sampled at once; write to a second array and swap";
+            if (arrays_[outs[j]].fold.width != width) return unlike(p.arrays.out[j].name, "written into", outs[j]);
+        }
+        for (size_t i = 0; i < ins.size(); ++i)
+            if (arrays_[ins[i]].fold.width != width) return unlike(p.arrays.in[i].name, "read from", ins[i]);
+        return "";
+    }
+    // The framebuffer of a group over textures, with the arrays it writes as
+    // colour attachments in the program's order. Returns why the context does
+    // not take it, or "". Leaves the canvas bound either way.
+    std::string createFramebuffer(BindGroup& g, const std::vector<ArrayId>& outs) {
+        GLenum buffers[kMaxTfTargets] = {};
+        glGenFramebuffers(1, &g.fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
+        for (size_t j = 0; j < outs.size(); ++j) {
+            buffers[j] = GL_COLOR_ATTACHMENT0 + GLenum(j);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, buffers[j], GL_TEXTURE_2D, arrays_[outs[j]].texture, 0);
+        }
+        glDrawBuffers(GLsizei(outs.size()), buffers);
+        const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (status == GL_FRAMEBUFFER_COMPLETE) return "";
+        glDeleteFramebuffers(1, &g.fbo);
+        std::string hex;  // the four digits of a GL enum
+        for (int shift = 12; shift >= 0; shift -= 4) hex += "0123456789abcdef"[(status >> shift) & 15u];
+        return "this context does not draw into the arrays the program writes: their framebuffer is not complete "
+               "(status 0x" + hex + ")";
+    }
+    // The vertex array of a group over buffers: input i is attribute i.
+    void createVertexArray(BindGroup& g, const std::vector<ArrayId>& ins) {
+        glGenVertexArrays(1, &g.vao);
+        glBindVertexArray(g.vao);
+        for (size_t i = 0; i < ins.size(); ++i) {
+            const Array& a = arrays_[ins[i]];
+            glBindBuffer(GL_ARRAY_BUFFER, a.buffer);
+            s_.arrayBuffer.set(a.buffer);
+            glEnableVertexAttribArray(GLuint(i));
+            if (a.type.scalar == kernel::Scalar::F32) {
+                glVertexAttribPointer(GLuint(i), a.type.lanes, GL_FLOAT, GL_FALSE, 0, nullptr);
+            } else {  // an integer attribute set with the float call would be converted
+                const GLenum type = a.type.scalar == kernel::Scalar::I32 ? GL_INT : GL_UNSIGNED_INT;
+                glVertexAttribIPointer(GLuint(i), a.type.lanes, type, 0, nullptr);
+            }
+        }
+        releaseArrayBuffer();
+        // Not left bound: an element buffer bound by other code would land in it.
+        glBindVertexArray(0);
+        s_.vao.set(0);
+    }
     // The arrays bound to the names in `wanted`, in that order, or why not.
     std::string resolve(const std::vector<kernel::Var>& wanted, const std::vector<Bind>& given, const char* verb,
                         std::vector<ArrayId>& ids) const {
@@ -996,6 +1085,10 @@ private:
     }
 
     void endPass(const PassDesc& d) {
+        if (gridFbo_) {  // not left to whoever draws next: its attachments could not be sampled
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            gridFbo_ = 0;
+        }
         if (d.raster && d.discardDepth) {
             const GLenum att = d.fbo ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
             glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
@@ -1158,8 +1251,12 @@ private:
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         fence(r, i);
     }
-    // One captured draw of points with the rasterizer off: vertex i is element
-    // i, the group's vertex array feeds the inputs, the outputs are captured.
+    // Over buffers: one captured draw of points with the rasterizer off.
+    // Vertex i is element i, the group's vertex array feeds the inputs, the
+    // outputs are captured.
+    // Over textures: one triangle that covers the group's framebuffer, whose
+    // viewport is the rows the elements take. The fragment at texel i is
+    // element i; the inputs are sampled, the outputs are the colours.
     void on(Replay& ctx, const cmd::Dispatch& c) {
         assert(!ctx.capturing && "dispatch inside transform feedback");
         if (ctx.compute == 0 || ctx.group == 0) return;  // refused when it was created: nothing to run
@@ -1172,14 +1269,19 @@ private:
         on(ctx, cmd::BindUniforms{kernel::kParamsSlot, 0, c.offset, c.size});
         if (s_.vao.set(g.vao)) glBindVertexArray(g.vao);
         for (uint32_t u = 0; u < g.gathers; ++u) {
-            Array& a = arrays_[g.gather[u]];
+            Array& a = arrays_[g.unit[u]];
             on(ctx, cmd::BindTexture{u, GL_TEXTURE_2D, a.texture, 0});
             if (a.home == kernel::Home::Texture || a.copied == a.written) continue;  // no buffer to copy, or no news in it
             if (s_.activeUnit.set(u)) glActiveTexture(GL_TEXTURE0 + u);
             copyToTexture(a);
             a.copied = a.written;
         }
-        if (g.gathers) on(ctx, cmd::BindUniforms{kernel::kShapeSlot, g.shape, 0, g.gathers * uint32_t(sizeof(kernel::Shape))});
+        if (g.shapes) on(ctx, cmd::BindUniforms{kernel::kShapeSlot, g.shape, 0, g.shapes * uint32_t(sizeof(kernel::Shape))});
+        if (p.grid) drawGrid(ctx, p, g, c);
+        else        capture(g, c);
+    }
+    // The draw of a dispatch over buffers.
+    void capture(const BindGroup& g, const cmd::Dispatch& c) {
         // WebGL2 fails the draw if a target is bound anywhere else as well.
         releaseCopyWrite();
         releaseArrayBuffer();
@@ -1194,6 +1296,25 @@ private:
             glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, j, 0);
             arrays_[g.out[j]].written = ++clock_;
         }
+    }
+    // The draw of a dispatch over textures. Every fragment of the triangle is
+    // to reach its texel as the kernel wrote it, whatever a raster pipeline
+    // left. The scissor, the stencil test and the colour mask are not the
+    // device's to set anywhere: other code that changes them puts them back.
+    void drawGrid(Replay& ctx, const ComputePipeline& p, const BindGroup& g, const cmd::Dispatch& c) {
+        assert(!raster_ && "a dispatch over textures belongs in a compute pass: it draws into its own framebuffer");
+        Pipeline plain;  // no culling, no blending, filled
+        plain.program = p.program;
+        plain.depthTest = false;
+        apply(plain);
+        for (uint32_t i = 0; i < g.ins; ++i)
+            on(ctx, cmd::BindTexture{g.gathers + i, GL_TEXTURE_2D, arrays_[g.unit[g.gathers + i]].texture, 0});
+        if (gridFbo_ != g.fbo) {
+            glBindFramebuffer(GL_FRAMEBUFFER, g.fbo);
+            gridFbo_ = g.fbo;
+        }
+        viewport(0, 0, int32_t(g.fold.width), int32_t(kernel::rowsOf(g.fold, c.count)));
+        glDrawArrays(GL_TRIANGLES, 0, 3);
     }
     void assertIndexedDraw(const Replay& ctx) const {
         assert(ctx.pipe && "draw before setPipeline in this stream");
@@ -1223,6 +1344,8 @@ private:
     bool fenced_ = false;
     bool raster_ = true;
     bool copyWriteBound_ = false;
+    GLuint emptyVao_ = 0;  // what every group over textures draws with, made with the first
+    GLuint gridFbo_ = 0;   // the group's framebuffer a dispatch of this pass bound, if any
 };
 
 }  // namespace glcb

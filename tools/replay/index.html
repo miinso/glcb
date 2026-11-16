@@ -20,10 +20,12 @@ try {
   if (!gl) throw 'no WebGL2';
   const MD = gl.getExtension('WEBGL_multi_draw'), PM = gl.getExtension('WEBGL_polygon_mode'),
         CC = gl.getExtension('EXT_clip_control'), POC = gl.getExtension('EXT_polygon_offset_clamp'),
-        DC = gl.getExtension('EXT_depth_clamp');
-  // The trace was recorded with every extension present.
+        DC = gl.getExtension('EXT_depth_clamp'), CBF = gl.getExtension('EXT_color_buffer_float');
+  // The trace was recorded with every extension present. It draws into float
+  // textures, which a context allows once EXT_color_buffer_float is asked for.
   const lacks = Object.entries({WEBGL_multi_draw: MD, WEBGL_polygon_mode: PM, EXT_clip_control: CC,
-                                EXT_polygon_offset_clamp: POC, EXT_depth_clamp: DC}).filter(([, ext]) => !ext);
+                                EXT_polygon_offset_clamp: POC, EXT_depth_clamp: DC,
+                                EXT_color_buffer_float: CBF}).filter(([, ext]) => !ext);
   if (lacks.length) { skipped = true; throw 'this browser lacks ' + lacks.map(([name]) => name).join(' '); }
 
   // Objects the trace refers to by id. Programs, shaders, the device's own
@@ -63,12 +65,32 @@ try {
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, B[12]);
-    if (vao === 1) gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
+    // Clockwise: the trace's pipelines cull front faces.
+    if (vao === 1) gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array([0, 2, 1, 0, 3, 2]), gl.STATIC_DRAW);
   }
   gl.bindVertexArray(null);
   gl.bindBuffer(gl.ARRAY_BUFFER, null);
   if (gl.getError()) throw 'fixture error';
 
+  const MARK = 57005;
+  // A framebuffer of the page's own over one of the trace's textures, for the
+  // time of `use`. The trace counts on the binding it left, so that is put back.
+  const withTexture = (id, use) => {
+    const was = gl.getParameter(gl.FRAMEBUFFER_BINDING);
+    const f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, T[id], 0);
+    const result = use();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, was);
+    gl.deleteFramebuffer(f);
+    return result;
+  };
+  // The first `lanes` numbers of every texel of an array that lives in a texture.
+  const fetchTexels = (id, format, type, View, lanes) => withTexture(id, () => {
+    const out = new View(COMPUTE.side * COMPUTE.side * 4);
+    gl.readPixels(0, 0, COMPUTE.side, COMPUTE.side, format, type, out);
+    return Array.from({length: COMPUTE.elements}, (_, i) => Array.from(out.subarray(i * 4, i * 4 + lanes))).join(',');
+  });
   const pixel = (x, y) => { const p = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); return Array.from(p).join(','); };
   const want = {
     feedback: '-1,-1,0,1,-1,0,1,1,0,-1,1,0',   // quad moved up by 2 x 0.125
@@ -83,6 +105,15 @@ try {
     mirrored: Array.from({length: COMPUTE.elements}, (_, i) => (COMPUTE.elements - 1 - i) * 3 + 5).join(','),
     grown: Array.from({length: COMPUTE.elements}, (_, i) => 2.5 * i + 1).join(','),
     shaded: Array.from({length: COMPUTE.elements}, (_, i) => 6 * (COMPUTE.elements - 1 - i) + 1).join(','),
+    // The programs over textures: the same numbers for the elements that
+    // were dispatched and the mark in the texels past them, the same growth
+    // there and back from a seed of i + 1, and from one draw into a float and
+    // an integer texture, per element the grown x, the number gathered back
+    // to front from the buffer, and i, and that number again as a uint.
+    gridIds: Array.from({length: COMPUTE.elements}, (_, i) => i < COMPUTE.gridRun ? i * 3 + 5 : MARK).join(','),
+    gridGrown: Array.from({length: COMPUTE.elements}, (_, i) => 2.5 * i + 1).join(','),
+    mixed: Array.from({length: COMPUTE.elements}, (_, i) => [2.5 * i + 1, (COMPUTE.elements - 1 - i) * 3 + 5, i]).join(','),
+    tags: Array.from({length: COMPUTE.elements}, (_, i) => (COMPUTE.elements - 1 - i) * 3 + 5).join(','),
   };
   const fetch32 = (id, View) => {
     const out = new View(COMPUTE.elements);
@@ -104,6 +135,10 @@ try {
     gl.bindBuffer(gl.ARRAY_BUFFER, B[COMPUTE.x0]);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, Float32Array.from({length: COMPUTE.elements}, (_, i) => i + 1));
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    for (const id of [COMPUTE.gridIds, COMPUTE.tags])
+      withTexture(id, () => gl.clearBufferuiv(gl.COLOR, 0, [MARK, MARK, MARK, MARK]));
+    for (const id of [COMPUTE.t0, COMPUTE.t1, COMPUTE.mixed])
+      withTexture(id, () => gl.clearBufferfv(gl.COLOR, 0, [MARK, MARK, MARK, MARK]));
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
@@ -115,7 +150,11 @@ try {
     const got = {feedback: Array.from(fb).join(','), red: pixel(16, 16), green: pixel(48, 16), blue: pixel(16, 48),
                  wireInside: pixel(56, 40), wireDiagonal: pixel(48, 48),
                  ids: fetch32(COMPUTE.ids, Uint32Array), mirrored: fetch32(COMPUTE.mirrored, Uint32Array),
-                 grown: fetch32(COMPUTE.x0, Float32Array), shaded: fetch32(COMPUTE.shade, Float32Array)};
+                 grown: fetch32(COMPUTE.x0, Float32Array), shaded: fetch32(COMPUTE.shade, Float32Array),
+                 gridIds: fetchTexels(COMPUTE.gridIds, gl.RGBA_INTEGER, gl.UNSIGNED_INT, Uint32Array, 1),
+                 gridGrown: fetchTexels(COMPUTE.t0, gl.RGBA, gl.FLOAT, Float32Array, 1),
+                 mixed: fetchTexels(COMPUTE.mixed, gl.RGBA, gl.FLOAT, Float32Array, 3),
+                 tags: fetchTexels(COMPUTE.tags, gl.RGBA_INTEGER, gl.UNSIGNED_INT, Uint32Array, 1)};
     const bad = Object.keys(want).filter(k => got[k] !== want[k]).map(k => k + '=' + got[k]);
     if (errors || bad.length) ok = false;
     log.push('frame ' + f + ': ' + lines.length + ' calls, ' + errors + ' GL errors, ' +

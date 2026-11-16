@@ -45,10 +45,12 @@
 //
 // With every array in a texture it is one triangle drawn over a framebuffer
 // (Backend::Grid): an element is a texel, the fragment at column x of row y
-// runs element y * launch.z + x, input i is fetched from the fragment's own
+// runs element y * row length + x, input i is fetched from the fragment's own
 // texel of a sampler, output j is colour attachment j, and fragments past the
-// launch count are discarded. glcb_Params is the same block. Float arrays can
-// be written this way only where float textures can be drawn into
+// launch count are discarded. glcb_Params is the same block. The row length
+// is that of the arrays the program reads and writes, which are folded alike;
+// it is the last entry of glcb_Shape, after the gathers. Float arrays can be
+// written this way only where float textures can be drawn into
 // (Profile::floatTargets).
 //
 // A gathered array is read at any index, so it lives in a texture, whatever
@@ -144,6 +146,7 @@ struct Plan {
     Arrays arrays;                     // Feedback: input i is attribute i, output j is capture j
                                        // Grid: input i is the sampler on unit gathers + i, output j is attachment j
     std::vector<Var> gathers;          // gather g is the sampler on unit g and entry g of glcb_Shape
+                                       // Grid: one more entry follows them, the shape of the program's own arrays
     std::vector<uint32_t> paramSizes;  // per kernel: bytes of its std140 parameter struct
     uint32_t blockBytes = 0;           // bytes of glcb_Params: the launch, then the parameter structs
     std::string why;                   // for Backend::None
@@ -177,6 +180,8 @@ inline Fold fold(uint32_t count, uint32_t maxSide) {
     const uint32_t rows = std::max(1u, count / width + (count % width != 0));
     return rows <= maxSide ? Fold{width, rows} : Fold{};
 }
+// Rows of a folded texture that the first `count` elements take.
+inline uint32_t rowsOf(const Fold& fold, uint32_t count) { return (count + fold.width - 1) / fold.width; }
 inline Shape shape(const Fold& fold, uint32_t count) {
     Shape s;
     s.mask = int32_t(fold.width - 1);
@@ -365,10 +370,13 @@ inline const char* lanes(Type t) {
     return swizzle[t.lanes - 1];
 }
 
-// The shape block, one sampler per gathered array, and its load and size functions.
-inline std::string gatherSource(const std::vector<Var>& gathers) {
-    if (gathers.empty()) return "";
-    std::string src = "layout(std140) uniform glcb_Shape {\n  ivec4 arr[" + std::to_string(gathers.size()) + "];\n} S;\n";
+// The shape block, one sampler per gathered array, and its load and size
+// functions. `own` adds an entry after the gathers: the fold of the arrays a
+// grid program reads and writes.
+inline std::string gatherSource(const std::vector<Var>& gathers, bool own = false) {
+    if (gathers.empty() && !own) return "";
+    std::string src =
+        "layout(std140) uniform glcb_Shape {\n  ivec4 arr[" + std::to_string(gathers.size() + (own ? 1 : 0)) + "];\n} S;\n";
     for (size_t g = 0; g < gathers.size(); ++g) {
         src += "uniform ";
         src += samplerType(gathers[g].type.scalar);
@@ -400,8 +408,9 @@ inline std::string gatherSource(const std::vector<Var>& gathers) {
 inline std::string place(size_t k) { return "k" + std::to_string(k); }
 
 // What both backends' shaders start with: precisions, the parameter structs,
-// glcb_Params and the gathers. `fetched` are the arrays read through samplers besides.
-inline std::string head(const Program& program, const Element& e, const std::vector<Var>& fetched) {
+// glcb_Params and the gathers. `fetched` are the arrays read through samplers
+// besides; `own` asks for the shape entry of the program's own arrays.
+inline std::string head(const Program& program, const Element& e, const std::vector<Var>& fetched, bool own = false) {
     const auto params = [&](size_t k) { return "P" + std::to_string(k) + "_" + program.kernels[k]->name; };
 
     std::string src = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
@@ -416,7 +425,7 @@ inline std::string head(const Program& program, const Element& e, const std::vec
     for (size_t k = 0; k < program.kernels.size(); ++k)
         if (!program.kernels[k]->params.empty()) src += "  " + params(k) + " " + place(k) + ";\n";
     src += "} D;\n";
-    src += gatherSource(e.gathers);
+    src += gatherSource(e.gathers, own);
     return src;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
@@ -477,7 +486,7 @@ inline const char* gridVertexSource() {
 
 // A program's kernels, fused in order into one fragment shader that runs once per texel.
 inline std::string gridSource(const Program& program, const Element& e) {
-    std::string src = head(program, e, e.arrays.in);
+    std::string src = head(program, e, e.arrays.in, true);
     for (size_t i = 0; i < e.arrays.in.size(); ++i) {
         src += "uniform ";
         src += samplerType(e.arrays.in[i].type.scalar);
@@ -487,8 +496,8 @@ inline std::string gridSource(const Program& program, const Element& e) {
         src += "layout(location = " + std::to_string(j) + ") out " + glslType(e.arrays.out[j].type) + " glcb_o" +
                std::to_string(j) + ";\n";
     src += kernelsSource(program, e);
-    src += "void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = at.y * D.launch.z + at.x;\n"
-           "  if (gid >= D.launch.x) discard;\n";
+    src += "void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = (at.y << S.arr[" +
+           std::to_string(e.gathers.size()) + "].z) + at.x;\n  if (gid >= D.launch.x) discard;\n";
     src += runSource(program, e, [&](size_t i) {
         return "texelFetch(glcb_i" + std::to_string(i) + ", at, 0)" + lanes(e.arrays.in[i].type);
     });
@@ -574,7 +583,7 @@ inline Plan plan(const Program& program, const Layout& layout, const Profile& pr
     p.paramSizes = paramSizes;
     p.blockBytes = blockBytes;
     p.desc.blocks = {{"glcb_Params", kParamsSlot}};
-    if (!e.gathers.empty()) p.desc.blocks.push_back({"glcb_Shape", kShapeSlot});
+    if (grid || !e.gathers.empty()) p.desc.blocks.push_back({"glcb_Shape", kShapeSlot});
     for (size_t g = 0; g < e.gathers.size(); ++g) p.desc.samplers.push_back({"glcb_t" + std::to_string(g), uint32_t(g)});
     p.gathers = e.gathers;
     if (grid) {
