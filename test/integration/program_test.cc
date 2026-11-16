@@ -113,6 +113,38 @@ TEST_F(BuildProgramTest, APlannedKernelCapturesItsOutputsAndBindsItsParameters) 
     }));
 }
 
+// Scenario: a planned kernel that gathers fixes its sampler and its shape block
+//   Given a kernel that reads pos in a buffer and gathers bodies, planned
+//   When the planned description is built
+//   Then after the link the shape block is bound to its slot and the sampler is set to unit 0
+//   And pos is the only attribute the source declares
+TEST_F(BuildProgramTest, APlannedGatherFixesItsSamplerAndItsShapeBlock) {
+    // Given
+    glcb::kernel::Kernel gravity;
+    gravity.name = "gravity";
+    gravity.in = gravity.out = {{"pos", {glcb::kernel::Scalar::F32, 4}}};
+    gravity.gather = {{"bodies", {glcb::kernel::Scalar::F32, 4}}};
+    gravity.body = "for (int j = 0; j < size_bodies(); ++j) s.pos.xyz += load_bodies(j).xyz * 1e-3;";
+    glcb::kernel::Layout buffers;
+    buffers.in = buffers.out = {glcb::kernel::Home::Buffer};
+    const glcb::kernel::Plan plan = glcb::kernel::plan({{&gravity}}, buffers);
+
+    // When
+    const GLuint p = glcb::buildProgram(plan.desc);
+
+    // Then
+    EXPECT_NE(p, 0u);
+    EXPECT_TRUE(inOrder({
+        "gl.linkProgram(P[100]);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"glcb_Params\"),6);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"glcb_Shape\"),7);",
+        "gl.useProgram(P[100]);",
+        "gl.uniform1i(gl.getUniformLocation(P[100],\"glcb_t0\"),0);",
+    })) << trace();
+    EXPECT_THAT(g_gl.sources[1], ::testing::HasSubstr("layout(location = 0) in vec4 glcb_i0;"));
+    EXPECT_THAT(g_gl.sources[1], ::testing::Not(::testing::HasSubstr("glcb_i1")));
+}
+
 // Scenario: a successful build asks nothing about the shaders
 //   When a valid program is built
 //   Then no shader status or log is queried

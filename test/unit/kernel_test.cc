@@ -869,6 +869,220 @@ TEST(KernelBlock, NoParametersAddNothing) {
     EXPECT_EQ(block.size(), 16u);
 }
 
+namespace {
+// The force on a body from every body: reads its own pos, gathers all of them.
+Kernel gravity() {
+    Kernel k;
+    k.name = "gravity";
+    k.in = {{"pos", vec4}};
+    k.gather = {{"bodies", vec4}};
+    k.temps = {{"acc", vec3}};
+    k.body = "s.acc = vec3(0.0);\nfor (int j = 0; j < size_bodies(); ++j) s.acc += load_bodies(j).xyz - s.pos.xyz;";
+    return k;
+}
+}  // namespace
+
+// Scenario: a gathered array gets one load and one size function
+//   Given a kernel that gathers bodies as vec4, fused with a second kernel that gathers bodies too
+//   When the program is planned with its element arrays in buffers
+//   Then the plan lists bodies once as a gather, and not among the arrays read as attributes
+//   And the vertex source declares one sampler for it and defines load_bodies and size_bodies once
+//   And an index is split into column and row with the shape's mask and shift
+//   And the sampler is fixed to unit 0 and the shape block to its slot
+TEST(KernelGather, AGatheredArrayGetsOneLoadAndOneSizeFunction) {
+    // Given
+    const Kernel g = gravity();
+    Kernel drift;
+    drift.name = "drift";
+    drift.in = drift.out = {{"pos", vec4}};
+    drift.gather = {{"bodies", vec4}};
+    drift.body = "s.pos.xyz += s.acc * 0.01 + load_bodies(gid).xyz * 0.0;";
+    const glcb::kernel::Program program{{&g, &drift}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    ASSERT_EQ(p.backend, Backend::Feedback) << p.why;
+    EXPECT_THAT(names(p.gathers), ElementsAre("bodies"));
+    EXPECT_THAT(names(p.arrays.in), ElementsAre("pos"));
+    const std::string& src = p.desc.vertex;
+    const auto count = [&](const std::string& needle) {
+        size_t n = 0;
+        for (size_t at = src.find(needle); at != std::string::npos; at = src.find(needle, at + 1)) ++n;
+        return n;
+    };
+    EXPECT_EQ(count("uniform sampler2D glcb_t0;"), 1u) << src;
+    EXPECT_EQ(count("vec4 load_bodies(int i) {"), 1u) << src;
+    EXPECT_EQ(count("int size_bodies() {"), 1u) << src;
+    EXPECT_TRUE(inOrder(src, {
+        "precision highp sampler2D;\n",
+        "layout(std140) uniform glcb_Shape {\n  ivec4 arr[1];\n} S;\n",
+        "uniform sampler2D glcb_t0;\n",
+        "vec4 load_bodies(int i) { return texelFetch(glcb_t0, ivec2(i & S.arr[0].x, i >> S.arr[0].z), 0); }\n",
+        "int size_bodies() { return S.arr[0].y; }\n",
+        "struct State {",
+        "void k0_gravity(",
+    }));
+    ASSERT_EQ(p.desc.samplers.size(), 1u);
+    EXPECT_EQ(p.desc.samplers[0].name, "glcb_t0");
+    EXPECT_EQ(p.desc.samplers[0].index, 0u);
+    ASSERT_EQ(p.desc.blocks.size(), 2u);
+    EXPECT_EQ(p.desc.blocks[1].name, "glcb_Shape");
+    EXPECT_EQ(p.desc.blocks[1].index, glcb::kernel::kShapeSlot);
+}
+
+// Scenario: each gathered array has its own unit, sampler kind and lanes
+//   Given a kernel that gathers a vec3 array, a uint array and an ivec2 array
+//   When it is planned
+//   Then the arrays take units 0, 1 and 2, with a float, an unsigned and a signed sampler
+//   And each load returns as many lanes as its array has
+//   And the shape block holds three entries
+TEST(KernelGather, EachGatheredArrayHasItsOwnUnitSamplerKindAndLanes) {
+    // Given
+    Kernel k;
+    k.name = "mix";
+    k.out = {{"sum", f32}};
+    k.gather = {{"normals", vec3}, {"cells", u32}, {"links", {Scalar::I32, 2}}};
+    k.body = "s.sum = load_normals(gid).x + float(load_cells(gid)) + float(load_links(gid).y);";
+
+    // When
+    const Plan p = glcb::kernel::plan({{&k}}, buffers(k));
+
+    // Then
+    ASSERT_EQ(p.backend, Backend::Feedback) << p.why;
+    EXPECT_TRUE(inOrder(p.desc.vertex, {
+        "precision highp sampler2D;\n",
+        "precision highp isampler2D;\n",
+        "precision highp usampler2D;\n",
+        "  ivec4 arr[3];\n",
+        "uniform sampler2D glcb_t0;\n",
+        "uniform usampler2D glcb_t1;\n",
+        "uniform isampler2D glcb_t2;\n",
+        "vec3 load_normals(int i) { return texelFetch(glcb_t0, ivec2(i & S.arr[0].x, i >> S.arr[0].z), 0).xyz; }\n",
+        "int size_normals() { return S.arr[0].y; }\n",
+        "uint load_cells(int i) { return texelFetch(glcb_t1, ivec2(i & S.arr[1].x, i >> S.arr[1].z), 0).x; }\n",
+        "ivec2 load_links(int i) { return texelFetch(glcb_t2, ivec2(i & S.arr[2].x, i >> S.arr[2].z), 0).xy; }\n",
+        "int size_links() { return S.arr[2].y; }\n",
+    }));
+    ASSERT_EQ(p.desc.samplers.size(), 3u);
+    EXPECT_EQ(p.desc.samplers[2].name, "glcb_t2");
+    EXPECT_EQ(p.desc.samplers[2].index, 2u);
+}
+
+// Scenario: a program that gathers nothing has no sampler and no shape block
+//   Given the particle step, which gathers nothing
+//   When it is planned
+//   Then its source names no sampler and no shape block
+//   And only the parameter block is bound
+TEST(KernelGather, AProgramThatGathersNothingHasNoSamplerAndNoShapeBlock) {
+    // Given
+    const Kernel k = step();
+
+    // When
+    const Plan p = glcb::kernel::plan({{&k}}, buffers(k));
+
+    // Then
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("sampler")));
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("glcb_Shape")));
+    EXPECT_THAT(p.gathers, IsEmpty());
+    EXPECT_THAT(p.desc.samplers, IsEmpty());
+    EXPECT_EQ(p.desc.blocks.size(), 1u);
+}
+
+// Scenario: two kernels that gather one name with different types are refused
+//   Given a kernel that gathers bodies as vec4 and a kernel that gathers bodies as vec3
+//   And a kernel that gathers cells as float and a kernel that gathers cells as uint
+//   When each fused program is planned
+//   Then it plans to nothing and the reason names the array, both types and both kernels
+TEST(KernelGather, ANameGatheredWithTwoTypesIsRefused) {
+    // Given
+    const Kernel g = gravity();
+    Kernel other;
+    other.name = "other";
+    other.out = {{"sum", f32}};
+    other.gather = {{"bodies", vec3}};
+    other.body = "s.sum = load_bodies(gid).x;";
+    const glcb::kernel::Program program{{&g, &other}};
+    Kernel asFloat, asUint;  // the same lanes, another scalar
+    asFloat.name = "asFloat";
+    asFloat.out = {{"a", f32}};
+    asFloat.gather = {{"cells", f32}};
+    asUint.name = "asUint";
+    asUint.out = {{"b", u32}};
+    asUint.gather = {{"cells", u32}};
+    const glcb::kernel::Program scalars{{&asFloat, &asUint}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+    const Plan q = glcb::kernel::plan(scalars, buffers(scalars));
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::None);
+    EXPECT_EQ(p.why, "bodies is gathered as vec4 in kernel gravity and as vec3 in kernel other");
+    EXPECT_EQ(q.backend, Backend::None);
+    EXPECT_EQ(q.why, "cells is gathered as float in kernel asFloat and as uint in kernel asUint");
+}
+
+// Scenario: a gather cannot see what an earlier kernel of the same program wrote
+//   (the written values are in other elements of the same draw, not in the texture)
+//   Given a kernel that writes vel, then one that writes pos, fused before a kernel that gathers pos
+//   When the program is planned
+//   Then it plans to nothing and the reason names the array and both kernels
+//   But a kernel that gathers pos and writes pos itself is planned: it gathers the array as it was
+TEST(KernelGather, AGatherOfWhatAnEarlierKernelWroteIsRefused) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    Kernel centre;
+    centre.name = "centre";
+    centre.out = {{"mean", vec4}};
+    centre.gather = {{"pos", vec4}};
+    centre.body = "s.mean = load_pos(0);";
+    const glcb::kernel::Program fused{{&a, &m, &centre}};
+    Kernel relax;
+    relax.name = "relax";
+    relax.in = relax.out = {{"pos", vec4}};
+    relax.gather = {{"pos", vec4}};
+    relax.body = "s.pos = 0.5 * (s.pos + load_pos(gid + 1));";
+
+    // When
+    const Plan refused = glcb::kernel::plan(fused, buffers(fused));
+    const Plan planned = glcb::kernel::plan({{&relax}}, buffers(relax));
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "kernel centre gathers pos, which kernel move writes earlier in the same program; "
+                           "gather it in a later dispatch");
+    EXPECT_EQ(planned.backend, Backend::Feedback) << planned.why;
+}
+
+// Scenario: a program that gathers more arrays than the vertex stage has texture units is refused
+//   Given a kernel that gathers two arrays
+//   When it is planned for a context with one vertex texture unit, and for one with two
+//   Then the first plans to nothing and the reason gives both numbers
+//   And the second is a transform feedback program
+TEST(KernelGather, MoreGathersThanVertexTextureUnitsAreRefused) {
+    // Given
+    Kernel k;
+    k.name = "pair";
+    k.out = {{"sum", f32}};
+    k.gather = {{"a", f32}, {"b", f32}};
+    k.body = "s.sum = load_a(gid) + load_b(gid);";
+    glcb::kernel::Profile one, two;
+    one.vertexUnits = 1;
+    two.vertexUnits = 2;
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&k}}, buffers(k), one);
+    const Plan planned = glcb::kernel::plan({{&k}}, buffers(k), two);
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "the program gathers 2 arrays and a vertex shader has 1 texture units");
+    EXPECT_EQ(planned.backend, Backend::Feedback);
+    EXPECT_EQ(glcb::kernel::Profile{}.vertexUnits, 16u);
+}
+
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node
 // Scenario: every place in a program holds a kernel
 //   Given a program with a null kernel

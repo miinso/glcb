@@ -226,4 +226,169 @@ TEST_F(ComputeTest, AVertexBufferBindingLeftByOtherCodeNeedsInvalidate) {
     EXPECT_EQ(read<uint32_t>(dev, id)[63], 63u * 3u + 5u);
 }
 
+// A texture holding `count` elements in rows of 2^shift, and the entry of
+// glcb_Shape that describes it.
+struct Folded {
+    GLuint texture = 0;
+    glcb::kernel::Shape shape;
+};
+Folded fold(GLenum internalFormat, GLenum format, GLenum type, size_t lanes, const void* data, size_t count, int shift) {
+    Folded f;
+    const GLsizei width = GLsizei(1) << shift;
+    const GLsizei height = GLsizei((count + size_t(width) - 1) / size_t(width));
+    std::vector<uint8_t> padded(size_t(width) * size_t(height) * lanes * 4);
+    std::memcpy(padded.data(), data, count * lanes * 4);
+    glGenTextures(1, &f.texture);
+    glBindTexture(GL_TEXTURE_2D, f.texture);
+    glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, width, height);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format, type, padded.data());
+    // An integer texture is incomplete with a filter that blends.
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    f.shape.mask = width - 1;
+    f.shape.count = int32_t(count);
+    f.shape.shift = shift;
+    return f;
+}
+GLuint shapeBlock(const std::vector<glcb::kernel::Shape>& shapes) {
+    GLuint ubo = 0;
+    glGenBuffers(1, &ubo);
+    glBindBuffer(GL_UNIFORM_BUFFER, ubo);
+    glBufferData(GL_UNIFORM_BUFFER, GLsizeiptr(shapes.size() * sizeof(glcb::kernel::Shape)), shapes.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+    return ubo;
+}
+
+// Scenario: a feedback kernel gathers from an integer texture, exactly
+//   Given a table of 1000 uint in an R32UI texture folded into rows of 32
+//   And a kernel that writes table[(gid * 7) % size] for each of 1000 elements
+//   When it is dispatched with the texture on unit 0 and the table's shape in the shape block
+//   Then the context reports no error
+//   And every element holds the table entry the CPU picks, bit for bit
+TEST_F(ComputeTest, AFeedbackKernelGathersFromAnIntegerTextureExactly) {
+    // Given
+    constexpr uint32_t kCount = 1000;
+    std::vector<uint32_t> table(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) table[i] = i * i * 2654435761u + 1u;
+    const Folded folded = fold(GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, 1, table.data(), kCount, 5);
+    const GLuint shapes = shapeBlock({folded.shape});
+    Kernel pick;
+    pick.name = "pick";
+    pick.out = {{"got", u32}};
+    pick.gather = {{"table", u32}};
+    pick.body = "s.got = load_table((gid * 7) % size_table());";
+    const Program program{{&pick}};
+    glcb::Device dev;
+    std::string why;
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program), &why);
+    ASSERT_NE(pipeline, 0u) << why;
+    const glcb::ArrayId got = dev.createArray(u32, kCount);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"got", got}}, &why);
+    ASSERT_NE(group, 0u) << why;
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setTexture(0, GL_TEXTURE_2D, folded.texture);
+    cb.setUniformBuffer(glcb::kernel::kShapeSlot, shapes, 0, sizeof(glcb::kernel::Shape));
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(kCount, 1);
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    std::vector<uint32_t> want(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) want[i] = table[(i * 7) % kCount];
+    EXPECT_EQ(read<uint32_t>(dev, got), want);
+    glDeleteTextures(1, &folded.texture);
+    glDeleteBuffers(1, &shapes);
+}
+
+// Scenario: gravity gathers every body and is fused with the step that moves them
+//   Given 512 bodies whose positions are in a buffer and, as the array to gather, in a float
+//         texture folded into rows of 32
+//   And a kernel that sums the pull of every body, fused with a kernel that moves the body by it
+//   When the program is dispatched over the 512 bodies
+//   Then the context reports no error
+//   And every body is where the CPU puts it, to a relative 1e-4
+TEST_F(ComputeTest, GravityGathersEveryBodyAndIsFusedWithTheStep) {
+    // Given
+    constexpr size_t kCount = 512;
+    std::vector<float> pos(kCount * 4);
+    for (size_t i = 0; i < kCount; ++i) {
+        pos[i * 4 + 0] = std::sin(float(i) * 0.37f) * 3.0f;
+        pos[i * 4 + 1] = std::cos(float(i) * 0.91f) * 3.0f;
+        pos[i * 4 + 2] = std::sin(float(i) * 0.13f + 1.0f) * 3.0f;
+        pos[i * 4 + 3] = 1.0f + float(i % 5);  // mass
+    }
+    const Folded bodies = fold(GL_RGBA32F, GL_RGBA, GL_FLOAT, 4, pos.data(), kCount, 5);
+    const GLuint shapes = shapeBlock({bodies.shape});
+    Kernel gravity;
+    gravity.name = "gravity";
+    gravity.in = {{"pos", vec4}};
+    gravity.gather = {{"bodies", vec4}};
+    gravity.temps = {{"acc", vec3}};
+    gravity.params = {{"soft2", f32}};
+    gravity.body =
+        "s.acc = vec3(0.0);\n"
+        "for (int j = 0; j < size_bodies(); ++j) {\n"
+        "  vec4 b = load_bodies(j);\n"
+        "  vec3 d = b.xyz - s.pos.xyz;\n"
+        "  float r2 = dot(d, d) + P.soft2;\n"
+        "  s.acc += d * (b.w / (r2 * sqrt(r2)));\n"
+        "}";
+    Kernel drift;
+    drift.name = "drift";
+    drift.in = drift.out = {{"pos", vec4}};
+    drift.params = {{"dt", f32}};
+    drift.body = "s.pos.xyz += s.acc * P.dt;";
+    const Program program{{&gravity, &drift}};
+    struct Soft {
+        float soft2, pad[3];
+    };
+    struct Dt {
+        float dt, pad[3];
+    };
+    const float soft2 = 0.01f, dt = 1e-3f;
+    std::vector<float> want = pos;
+    for (size_t i = 0; i < kCount; ++i) {
+        float acc[3] = {0, 0, 0};
+        for (size_t j = 0; j < kCount; ++j) {
+            const float d[3] = {pos[j * 4] - pos[i * 4], pos[j * 4 + 1] - pos[i * 4 + 1], pos[j * 4 + 2] - pos[i * 4 + 2]};
+            const float r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + soft2;
+            const float pull = pos[j * 4 + 3] / (r2 * std::sqrt(r2));
+            for (size_t c = 0; c < 3; ++c) acc[c] += d[c] * pull;
+        }
+        for (size_t c = 0; c < 3; ++c) want[i * 4 + c] += acc[c] * dt;
+    }
+    glcb::Device dev;
+    std::string why;
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program), &why);
+    ASSERT_NE(pipeline, 0u) << why;
+    const glcb::ArrayId before = dev.createArray(vec4, kCount, pos.data()), after = dev.createArray(vec4, kCount);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"pos", before}}, {{"pos", after}}, &why);
+    ASSERT_NE(group, 0u) << why;
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setTexture(0, GL_TEXTURE_2D, bodies.texture);
+    cb.setUniformBuffer(glcb::kernel::kShapeSlot, shapes, 0, sizeof(glcb::kernel::Shape));
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(uint32_t(kCount), 1, Soft{soft2, {}}, Dt{dt, {}});
+    dev.submit(computePass(), cb);
+
+    // Then
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    const std::vector<float> got = read<float>(dev, after);
+    size_t wrong = 0;
+    for (size_t i = 0; i < kCount * 4; ++i)
+        if (std::abs(got[i] - want[i]) > 1e-4f * std::max(1.0f, std::abs(want[i]))) ++wrong;
+    EXPECT_EQ(wrong, 0u);
+    EXPECT_NE(want[0], pos[0]);
+    glDeleteTextures(1, &bodies.texture);
+    glDeleteBuffers(1, &shapes);
+}
+
 }  // namespace
