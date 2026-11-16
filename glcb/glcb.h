@@ -120,6 +120,7 @@ struct Caps {
     uint32_t tfSeparate       = 4;      // GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS
     uint32_t vertexAttribs    = 16;     // GL_MAX_VERTEX_ATTRIBS
     uint32_t uniformBlockSize = 16384;  // GL_MAX_UNIFORM_BLOCK_SIZE
+    uint32_t vertexTextureUnits = 16;   // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS
 };
 
 // Optional extensions reach the device through a table of entry points, so a
@@ -428,6 +429,8 @@ public:
         caps_.vertexAttribs      = uint32_t(a);
         glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &a);
         caps_.uniformBlockSize   = uint32_t(a);
+        glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &a);
+        caps_.vertexTextureUnits = uint32_t(a);
         // A capability that works through an entry point also needs that entry point.
         caps_.multiDraw          = enable(Extension::MultiDraw) && ext_.multiDrawElements;
         caps_.clipControl        = enable(Extension::ClipControl) && ext_.clipControl;
@@ -462,12 +465,14 @@ public:
     const Caps& caps() const { return caps_; }
 
     // What kernel::plan() may count on in this context. A capture command
-    // carries kMaxTfTargets targets, whatever the context could take.
+    // carries kMaxTfTargets targets and the device tracks kUnits texture
+    // units, whatever the context could take.
     kernel::Profile profile() const {
         kernel::Profile p;
         p.captures = std::min(caps_.tfSeparate, kMaxTfTargets);
         p.attributes = caps_.vertexAttribs;
         p.blockBytes = caps_.uniformBlockSize;
+        p.vertexUnits = std::min(caps_.vertexTextureUnits, kUnits);
         return p;
     }
 

@@ -105,6 +105,27 @@ TEST_F(ExtensionsTest, AProfileNeverPromisesMoreCapturesThanTheContextHas) {
     EXPECT_EQ(dev.profile().captures, 3u);
 }
 
+// Scenario: the device reports how many arrays a vertex shader can gather
+//   Given a context whose vertex shaders sample 20 texture units, and one whose sample 8
+//   When a device is created on each
+//   Then its capabilities carry that number
+//   And its profile hands it to the planner, held to the 16 units a device tracks
+TEST_F(ExtensionsTest, ReportsTheUnitsGathersArePlannedAgainst) {
+    // Given
+    g_gl.maxVertexTextureUnits = 20;
+
+    // When
+    const glcb::Device wide;
+    g_gl.maxVertexTextureUnits = 8;
+    const glcb::Device narrow;
+
+    // Then
+    EXPECT_EQ(wide.caps().vertexTextureUnits, 20u);
+    EXPECT_EQ(wide.profile().vertexUnits, 16u);
+    EXPECT_EQ(narrow.caps().vertexTextureUnits, 8u);
+    EXPECT_EQ(narrow.profile().vertexUnits, 8u);
+}
+
 // Scenario: WEBGL_multi_draw collapses sub-draws into one call
 //   Given a context with WEBGL_multi_draw
 //   When two index ranges are recorded with multiDrawIndexed and submitted

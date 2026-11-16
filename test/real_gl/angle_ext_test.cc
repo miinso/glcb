@@ -153,12 +153,13 @@ TEST_F(AngleExtensionsTest, CapabilitiesMatchWhatTheDriverOffers) {
 TEST_F(AngleExtensionsTest, LimitsAreTheDrivers) {
     // Given
     const glcb::Device dev;
-    GLint tfSeparate = 0, vertexAttribs = 0, uniformBlockSize = 0;
+    GLint tfSeparate = 0, vertexAttribs = 0, uniformBlockSize = 0, vertexUnits = 0;
 
     // When
     glGetIntegerv(GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, &tfSeparate);
     glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &vertexAttribs);
     glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &uniformBlockSize);
+    glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vertexUnits);
 
     // Then
     EXPECT_EQ(dev.caps().tfSeparate, uint32_t(tfSeparate));
@@ -167,6 +168,9 @@ TEST_F(AngleExtensionsTest, LimitsAreTheDrivers) {
     EXPECT_GE(tfSeparate, 4);
     EXPECT_GE(vertexAttribs, 16);
     EXPECT_GE(uniformBlockSize, 16384);
+    EXPECT_EQ(dev.caps().vertexTextureUnits, uint32_t(vertexUnits));
+    EXPECT_GE(vertexUnits, 16);
+    EXPECT_EQ(dev.profile().vertexUnits, 16u);
     EXPECT_EQ(dev.profile().captures, 4u);
     EXPECT_EQ(dev.profile().attributes, uint32_t(vertexAttribs));
     EXPECT_EQ(dev.profile().blockBytes, uint32_t(uniformBlockSize));
