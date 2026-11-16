@@ -53,6 +53,7 @@ enum : unsigned {
     GL_INTERLEAVED_ATTRIBS = 0x8C8C, GL_SEPARATE_ATTRIBS = 0x8C8D,
     GL_INVALID_INDEX = 0xFFFFFFFFu,
     GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
+    GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_FRAMEBUFFER_UNSUPPORTED = 0x8CDD,
     GL_MAX_DRAW_BUFFERS = 0x8824, GL_MAX_COLOR_ATTACHMENTS = 0x8CDF, GL_MAX_TEXTURE_IMAGE_UNITS = 0x8872,
     GL_MAX_TEXTURE_SIZE = 0xD33, GL_PIXEL_UNPACK_BUFFER = 0x88EC, GL_STATIC_DRAW = 0x88E4,
     GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801, GL_NEAREST = 0x2600,
@@ -79,6 +80,9 @@ struct MockGl {
     int maxTfSeparate = 4, maxVertexAttribs = 16, maxUniformBlockSize = 16384, maxVertexTextureUnits = 16;
     int maxTextureSize = 2048, maxDrawBuffers = 4, maxColorAttachments = 4, maxTextureUnits = 16;
     unsigned unpackBuffer = 0;     // what is bound to GL_PIXEL_UNPACK_BUFFER
+    unsigned framebufferStatus = GL_FRAMEBUFFER_COMPLETE;  // what glCheckFramebufferStatus answers
+    // Framebuffers: the first one a device creates is F[60].
+    unsigned nextFramebuffer = 60;
     unsigned nextQuery = 500;
 
     // Buffers: the first one a device creates (its frame UBO) is B[99].
@@ -295,6 +299,28 @@ inline void glBindFramebuffer(GLenum t, GLuint f) { mockgl::log("gl.bindFramebuf
 inline void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { mockgl::log("gl.clearColor(%.9g,%.9g,%.9g,%.9g);", double(r), double(g), double(b), double(a)); }
 inline void glClearDepthf(GLfloat d) { mockgl::log("gl.clearDepth(%.9g);", double(d)); }
 inline void glClear(GLbitfield m) { mockgl::log("gl.clear(%u);", m); }
+inline void glGenFramebuffers(GLsizei n, GLuint* f) {
+    for (GLsizei i = 0; i < n; ++i) {
+        f[i] = g_gl.nextFramebuffer++;
+        mockgl::log("F[%u]=gl.createFramebuffer();", f[i]);
+    }
+}
+inline void glDeleteFramebuffers(GLsizei n, const GLuint* f) {
+    for (GLsizei i = 0; i < n; ++i)
+        if (f[i]) mockgl::log("gl.deleteFramebuffer(F[%u]);", f[i]);
+}
+inline void glFramebufferTexture2D(GLenum t, GLenum attachment, GLenum textarget, GLuint texture, GLint level) {
+    mockgl::log("gl.framebufferTexture2D(%u,%u,%u,T[%u],%d);", t, attachment, textarget, texture, level);
+}
+inline void glDrawBuffers(GLsizei n, const GLenum* buffers) {
+    std::string list;
+    for (GLsizei i = 0; i < n; ++i) list += (i ? "," : "") + std::to_string(buffers[i]);
+    mockgl::log("gl.drawBuffers([%s]);", list.c_str());
+}
+inline GLenum glCheckFramebufferStatus(GLenum t) {
+    mockgl::log("gl.checkFramebufferStatus(%u);", t);
+    return g_gl.framebufferStatus;
+}
 inline void glInvalidateFramebuffer(GLenum t, GLsizei, const GLenum* a) { mockgl::log("gl.invalidateFramebuffer(%u,[%u]);", t, *a); }
 inline void glGenVertexArrays(GLsizei n, GLuint* v) {
     for (GLsizei i = 0; i < n; ++i) {

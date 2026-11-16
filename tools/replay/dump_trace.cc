@@ -18,8 +18,19 @@
 // ping-pongs an array there and back with a parameter of its own each way.
 // A fourth gathers a palette that lives in a texture from the start, uploaded
 // from the CPU when the array is made.
-// Their arrays, vertex arrays and textures are the device's, so the trace
-// creates them; COMPUTE tells the page which they are.
+//
+// Then come the programs over textures, each a triangle drawn into the
+// framebuffer of its bind group: one numbers 6 of 16 elements, one seeds an
+// array that the next grows there and back between two textures, and the last
+// reads the result, gathers the numbers the first capture wrote into a buffer
+// and writes a float and an integer array at once. The device is told its
+// textures are 4 texels a side, so every array of 16 folds into 4 rows. The
+// main pass that follows has to find its framebuffer, viewport and pipeline
+// state again. Its pipelines cull front faces (the page winds the quad
+// clockwise), which the triangle of a dispatch must not inherit.
+//
+// The arrays, vertex arrays, textures and framebuffers are the device's, so
+// the trace creates them; COMPUTE tells the page which they are.
 #include "glcb/glcb_flecs.h"
 #include "glcb/shader.h"
 
@@ -72,6 +83,7 @@ int main(int argc, char** argv) {
     chain.uniforms = "uniform Sim { vec4 delta; } sim;";
 
     g_gl.waitResult = GL_ALREADY_SIGNALED;
+    g_gl.maxTextureSize = 4;  // small enough that an array of 16 takes several rows of a texture
     glcb::Device dev;
     dev.setDepthZeroToOne(false);
 
@@ -95,8 +107,10 @@ int main(int argc, char** argv) {
     integrate.program = dev.program(integrateDesc);
     integrate.topology = GL_POINTS;
     integrate.depthTest = false;
+    integrate.cull = GL_FRONT;  // nothing to a capture of points; it is what the dispatches over textures find
     glcb::Pipeline fill;
     fill.program = dev.program(fillDesc);
+    fill.cull = GL_FRONT;  // the quad is wound clockwise; the triangle of a dispatch is not
     glcb::Pipeline wire = fill;
     wire.wireframe = true;
     wire.depthBias[0] = -1;
@@ -129,7 +143,23 @@ int main(int argc, char** argv) {
     const glcb::ComputePipelineId pGrow = dev.createComputePipeline({{&grow}}, oneEach);
     const glcb::ComputePipelineId pMirror = dev.createComputePipeline({{&mirror}}, oneOut);
     const glcb::ComputePipelineId pTint = dev.createComputePipeline({{&tint}}, oneOut);
-    constexpr uint32_t kElements = 16;
+    glcb::kernel::Kernel seed;
+    seed.name = "seed";
+    seed.out = {{"x", {Scalar::F32, 1}}};
+    seed.body = "s.x = float(gid) + 1.0;";
+    glcb::kernel::Kernel blend;
+    blend.name = "blend";
+    blend.in = {{"x", {Scalar::F32, 1}}};
+    blend.gather = {{"id", {Scalar::U32, 1}}};
+    blend.out = {{"mixed", {Scalar::F32, 3}}, {"tag", {Scalar::U32, 1}}};
+    blend.body = "s.tag = load_id(size_id() - 1 - gid);\ns.mixed = vec3(s.x, float(s.tag), float(gid));";
+    // No layout: every array of these lives in a texture.
+    const glcb::ComputePipelineId pGridNumber = dev.createComputePipeline({{&number}}, {});
+    const glcb::ComputePipelineId pSeed = dev.createComputePipeline({{&seed}}, {});
+    const glcb::ComputePipelineId pGridGrow = dev.createComputePipeline({{&grow}}, {});
+    const glcb::ComputePipelineId pBlend = dev.createComputePipeline({{&blend}}, {});
+    constexpr uint32_t kElements = 16, kGridRun = 6;
+    const uint32_t kSide = dev.caps().textureSize;
     // Colour i is (i, i / 2, i + 1 / 4), so its shade is 6 * i + 1.
     float colours[kElements * 3];
     for (uint32_t i = 0; i < kElements; ++i) {
@@ -148,6 +178,22 @@ int main(int argc, char** argv) {
     const glcb::BindGroupId gMirror = dev.createBindGroup(pMirror, {}, {{"back", mirrored}}, {{"id", ids}});
     const glcb::BindGroupId gThere = dev.createBindGroup(pGrow, {{"x", x0}}, {{"x", x1}});
     const glcb::BindGroupId gBack = dev.createBindGroup(pGrow, {{"x", x1}}, {{"x", x0}});
+    const glcb::kernel::Home inTexture = glcb::kernel::Home::Texture;
+    const glcb::ArrayId gridIds = dev.createArray({Scalar::U32, 1}, kElements, nullptr, inTexture);
+    const glcb::ArrayId t0 = dev.createArray({Scalar::F32, 1}, kElements, nullptr, inTexture);
+    const glcb::ArrayId t1 = dev.createArray({Scalar::F32, 1}, kElements, nullptr, inTexture);
+    const glcb::ArrayId mixed = dev.createArray({Scalar::F32, 3}, kElements, nullptr, inTexture);
+    const glcb::BindGroupId gGridNumber = dev.createBindGroup(pGridNumber, {}, {{"id", gridIds}});
+    const glcb::BindGroupId gSeed = dev.createBindGroup(pSeed, {}, {{"x", t0}});
+    const glcb::BindGroupId gGridThere = dev.createBindGroup(pGridGrow, {{"x", t0}}, {{"x", t1}});
+    const glcb::BindGroupId gGridBack = dev.createBindGroup(pGridGrow, {{"x", t1}}, {{"x", t0}});
+    const glcb::ArrayId tags = dev.createArray({Scalar::U32, 1}, kElements, nullptr, inTexture);
+    const glcb::BindGroupId gBlend =
+        dev.createBindGroup(pBlend, {{"x", t0}}, {{"mixed", mixed}, {"tag", tags}}, {{"id", ids}});
+    if (!gGridNumber || !gSeed || !gGridThere || !gGridBack || !gBlend) {
+        std::fprintf(stderr, "a compute pipeline or bind group over textures was refused\n");
+        return 1;
+    }
     if (!gNumber || !gMirror || !gThere || !gBack || !gTint) {
         std::fprintf(stderr, "a compute pipeline or bind group was refused\n");
         return 1;
@@ -210,6 +256,20 @@ int main(int argc, char** argv) {
         cb.setComputePipeline(pTint);
         cb.setBindGroup(gTint);
         cb.dispatch(kElements, 1);
+        cb.setComputePipeline(pGridNumber);
+        cb.setBindGroup(gGridNumber);
+        cb.dispatch(kGridRun, 1);
+        cb.setComputePipeline(pSeed);
+        cb.setBindGroup(gSeed);
+        cb.dispatch(kElements, 1);
+        cb.setComputePipeline(pGridGrow);
+        cb.setBindGroup(gGridThere);
+        cb.dispatch(kElements, 1, Grow{2.0f, {}});
+        cb.setBindGroup(gGridBack);
+        cb.dispatch(kElements, 1, Grow{0.5f, {}});
+        cb.setComputePipeline(pBlend);
+        cb.setBindGroup(gBlend);
+        cb.dispatch(kElements, 1);
     });
 
     world.system("Capture").kind(flecs::OnStore).run([=](flecs::iter& it) {
@@ -234,6 +294,8 @@ int main(int argc, char** argv) {
     std::ofstream js(argv[1]);
     js << "const COMPUTE = {elements: " << kElements << ", ids: " << dev.buffer(ids) << ", x0: " << dev.buffer(x0)
        << ", x1: " << dev.buffer(x1) << ", mirrored: " << dev.buffer(mirrored) << ", shade: " << dev.buffer(shade)
+       << ", side: " << kSide << ", gridRun: " << kGridRun << ", gridIds: " << dev.texture(gridIds)
+       << ", t0: " << dev.texture(t0) << ", t1: " << dev.texture(t1) << ", mixed: " << dev.texture(mixed) << ", tags: " << dev.texture(tags)
        << "};\n";
     js << "const SETUP = [\n";
     for (size_t i = 0; i < setupEnd; ++i) js << "  " << jsString(g_log[i]) << ",\n";

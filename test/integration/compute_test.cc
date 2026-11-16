@@ -92,6 +92,26 @@ Kernel mix() {
     return k;
 }
 
+// Splits x into its low and high halves: reads one array, writes two.
+Kernel split() {
+    Kernel k;
+    k.name = "split";
+    k.in = {{"x", u32}};
+    k.out = {{"lo", u32}, {"hi", u32}};
+    k.body = "s.lo = s.x & 65535u;\ns.hi = s.x >> 16;";
+    return k;
+}
+
+// Doubles x: reads and writes it.
+Kernel twice() {
+    Kernel k;
+    k.name = "twice";
+    k.in = {{"x", u32}};
+    k.out = {{"x", u32}};
+    k.body = "s.x = s.x * 2u;";
+    return k;
+}
+
 // Every array of the program in a buffer.
 Layout buffers(const Program& program) {
     const glcb::kernel::Arrays a = glcb::kernel::arrays(program);
@@ -467,12 +487,11 @@ TEST_F(ComputeTest, AProgramThatCannotBePlannedMakesNoPipeline) {
     EXPECT_EQ(calls("gl.compileShader"), 0);
 }
 
-// Scenario: a program whose arrays are in textures has a plan but no pipeline yet
+// Scenario: a program whose arrays are in textures is built as a draw over a framebuffer
 //   Given a kernel that numbers an array, with no layout: the array is in a texture
 //   When a compute pipeline is asked for
-//   Then there is none, the reason says the device does not dispatch such a program yet,
-//     and nothing is compiled
-TEST_F(ComputeTest, AProgramInTexturesMakesNoPipelineYet) {
+//   Then there is one, built from a vertex and a fragment shader, and it captures nothing
+TEST_F(ComputeTest, AProgramInTexturesIsBuiltAsADrawOverAFramebuffer) {
     // Given
     glcb::Device dev;
     const Kernel k = number();
@@ -482,13 +501,11 @@ TEST_F(ComputeTest, AProgramInTexturesMakesNoPipelineYet) {
 
     // When
     const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{}, &why);
-    const glcb::ComputePipelineId silent = dev.createComputePipeline(program, Layout{});
 
     // Then
-    EXPECT_EQ(pipeline, 0u);
-    EXPECT_EQ(silent, 0u);
-    EXPECT_EQ(why, "the arrays of the program are in textures, and the device does not dispatch such a program yet");
-    EXPECT_EQ(calls("gl.compileShader"), 0);
+    EXPECT_NE(pipeline, 0u) << why;
+    EXPECT_EQ(calls("gl.compileShader"), 2);
+    EXPECT_EQ(calls("gl.transformFeedbackVaryings"), 0) << trace();
 }
 
 // Scenario: a program that does not link makes no pipeline
@@ -1090,7 +1107,7 @@ TEST_F(ComputeTest, AnArrayInATextureIsATextureAndNoBuffer) {
 
     // Then
     ASSERT_NE(tag, 0u);
-    EXPECT_EQ(calls("gl.createBuffer", from), 0) << trace(from);
+    EXPECT_EQ(calls("B[", from), 0) << trace(from);
     const std::string texels =
         "new Uint32Array(new Uint8Array([1,0,0,0,2,0,0,0,3,0,0,0,0,0,0,0,4,0,0,0,5,0,0,0,6,0,0,0,0,0,0,0,"
         "7,0,0,0,8,0,0,0,9,0,0,0,0,0,0,0,10,0,0,0,11,0,0,0,12,0,0,0,0,0,0,0,13,0,0,0,14,0,0,0,15,0,0,0,0,0,0,0,"
@@ -1228,7 +1245,7 @@ TEST_F(ComputeTest, AnArrayTooLargeForATextureIsNotMadeInOne) {
     // When
     const glcb::ArrayId tooLarge = dev.createArray(u32, 17, nullptr, Home::Texture, &why);
     const glcb::ArrayId silent = dev.createArray(u32, 17, nullptr, Home::Texture);
-    const int textures = calls("gl.createTexture");
+    const int textures = calls("T[");
     const glcb::ArrayId fits = dev.createArray(u32, 16, nullptr, Home::Texture);
     const glcb::ArrayId inBuffer = dev.createArray(u32, 17);
 
@@ -1276,7 +1293,7 @@ TEST_F(ComputeTest, AnArrayInATextureIsGatheredAsItIs) {
     dev.submit(compute(), cb);
 
     // Then
-    EXPECT_EQ(calls("gl.createTexture", made), 0) << trace(made);
+    EXPECT_EQ(calls("T[", made), 0) << trace(made);
     EXPECT_EQ(calls(js("gl.bufferData", GL_UNIFORM_BUFFER, "new Uint8Array([7,0,0,0,6,0,0,0,3,0,0,0,0,0,0,0])", GL_STATIC_DRAW), made), 1)
         << trace(made);
     EXPECT_EQ(calls(js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"), from), 1) << trace(from);
@@ -1316,7 +1333,7 @@ TEST_F(ComputeTest, AProgramOverBuffersTakesNoArrayThatLivesInATexture) {
     EXPECT_EQ(read, "vel is bound to an array that lives in a texture, and this program reads its arrays from buffers");
     EXPECT_EQ(writes, 0u);
     EXPECT_EQ(written, "pos is bound to an array that lives in a texture, and this program writes its arrays into buffers");
-    EXPECT_EQ(calls("gl.createVertexArray", from), 0) << trace(from);
+    EXPECT_EQ(calls("V[", from), 0) << trace(from);
 }
 
 // Scenario: a name bound to no array is refused
@@ -1356,6 +1373,556 @@ TEST_F(ComputeTest, TheDeviceDeletesTheTextureOfAnArrayThatLivesInOne) {
 
     // Then
     EXPECT_EQ(calls("gl.deleteTexture(T[80]);"), 1) << trace();
+}
+
+// Scenario: a bind group of a program in textures owns a framebuffer over its output
+//   Given the pipeline that numbers an array in a texture, and an array of 1000 uints in one
+//   When a bind group writes that array
+//   Then a framebuffer is made with the array's texture as colour attachment 0, which is its one draw buffer
+//   And its completeness is asked, and the canvas is bound again afterwards
+//   And the group's shape block holds the fold of its own arrays: mask 1023, 1000 elements, shift 10
+TEST_F(ComputeTest, AGroupOverTexturesOwnsAFramebufferOverItsOutput) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 1000, nullptr, Home::Texture);
+    const size_t from = g_log.size();
+    std::string why;
+
+    // When
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}}, &why);
+
+    // Then
+    ASSERT_NE(group, 0u) << why;
+    EXPECT_TRUE(inOrder({
+        "F[60]=gl.createFramebuffer();",
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        js("gl.framebufferTexture2D", GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, "T[80]", 0),
+        "gl.drawBuffers([" + std::to_string(GL_COLOR_ATTACHMENT0) + "]);",
+        js("gl.checkFramebufferStatus", GL_FRAMEBUFFER),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(js("gl.bufferData", GL_UNIFORM_BUFFER, "new Uint8Array([255,3,0,0,232,3,0,0,10,0,0,0,0,0,0,0])", GL_STATIC_DRAW), from), 1)
+        << trace(from);
+}
+
+// Scenario: every array a program in textures writes is an attachment of the group's framebuffer
+//   Given a kernel that reads one array and writes two, all in textures
+//   When a bind group binds the three
+//   Then the two written textures are colour attachments 0 and 1, in the program's order, and both are draw buffers
+//   And the array that is read is attached nowhere
+TEST_F(ComputeTest, EveryArrayWrittenIsAnAttachmentOfTheGroupsFramebuffer) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = split();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId x = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId lo = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId hi = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const size_t from = g_log.size();
+    std::string why;
+
+    // When
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"x", x}}, {{"hi", hi}, {"lo", lo}}, &why);
+
+    // Then
+    ASSERT_NE(group, 0u) << why;
+    EXPECT_TRUE(inOrder({
+        js("gl.framebufferTexture2D", GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, "T[81]", 0),
+        js("gl.framebufferTexture2D", GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + 1, GL_TEXTURE_2D, "T[82]", 0),
+        "gl.drawBuffers([" + std::to_string(GL_COLOR_ATTACHMENT0) + "," + std::to_string(GL_COLOR_ATTACHMENT0 + 1) + "]);",
+    }, from)) << trace(from);
+    EXPECT_EQ(calls("gl.framebufferTexture2D", from), 2) << trace(from);
+}
+
+// Scenario: a dispatch of a program in textures is one triangle drawn into the group's framebuffer
+//   Given the pipeline that numbers an array of 1000 uints in a texture, and its bind group
+//   When a dispatch of 1000 elements is submitted in a compute pass
+//   Then the launch and the group's shape block are bound, with a vertex array that reads nothing
+//   And the group's framebuffer is bound and the viewport is the one row the elements take
+//   And three vertices are drawn as a triangle, with nothing captured and the rasterizer left on
+//   And the canvas is bound again when the pass ends
+TEST_F(ComputeTest, ADispatchOverTexturesIsOneTriangleIntoTheGroupsFramebuffer) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 1000, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    ASSERT_NE(group, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(1000, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        "gl.useProgram(P[100]);",
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 0, 16),
+        "gl.bindVertexArray(V[50]);",
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kShapeSlot, "B[100]", 0, 16),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        "gl.viewport(0,0,1024,1);",
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls("gl.drawArrays", from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.beginTransformFeedback", from), 0) << trace(from);
+    EXPECT_EQ(calls(js("gl.enable", GL_RASTERIZER_DISCARD), from), 0) << trace(from);
+    EXPECT_EQ(calls("gl.enableVertexAttribArray"), 0) << trace();
+}
+
+// Scenario: a dispatch draws only the rows its elements take
+//   Given a context whose textures are 4 texels a side, and an array of 14 uints in a texture: 4 rows of 4
+//   When a dispatch of 6 elements is submitted, and then one of 14
+//   Then the first draws into a viewport of 2 rows and the second into one of 4
+TEST_F(ComputeTest, ADispatchOverTexturesDrawsOnlyTheRowsItsElementsTake) {
+    // Given
+    g_gl.maxTextureSize = 4;
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 14, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    ASSERT_NE(group, 0u);
+    glcb::CommandBuffer few(dev.caps().uboAlign), all(dev.caps().uboAlign);
+    few.setComputePipeline(pipeline);
+    few.setBindGroup(group);
+    few.dispatch(6, 1);
+    all.setComputePipeline(pipeline);
+    all.setBindGroup(group);
+    all.dispatch(14, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), few);
+    dev.submit(compute(), all);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        "gl.viewport(0,0,4,2);",
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        "gl.viewport(0,0,4,4);",
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+    }, from)) << trace(from);
+}
+
+// Scenario: the arrays a program in textures reads are sampled on the units after its gathers
+//   Given a kernel that reads pos, gathers bodies and writes pos, with every array in a texture
+//   And a bind group over three such arrays, and other code that is said to have changed the bindings
+//   When a dispatch is submitted
+//   Then the gathered texture is bound on unit 0 and the one that is read on unit 1
+//   And the shape block that is bound holds two entries: the gather's and the group's own
+TEST_F(ComputeTest, InputsOfAProgramInTexturesAreSampledAfterItsGathers) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = attract();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId pos0 = dev.createArray(vec4, 8, nullptr, Home::Texture);
+    const glcb::ArrayId pos1 = dev.createArray(vec4, 8, nullptr, Home::Texture);
+    const glcb::ArrayId bodies = dev.createArray(vec4, 3, nullptr, Home::Texture);
+    const size_t made = g_log.size();
+    std::string why;
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"pos", pos0}}, {{"pos", pos1}}, {{"bodies", bodies}}, &why);
+    ASSERT_NE(group, 0u) << why;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(8, 1);
+    dev.invalidate();
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls(js("gl.bufferData", GL_UNIFORM_BUFFER,
+                       "new Uint8Array([3,0,0,0,3,0,0,0,2,0,0,0,0,0,0,0,7,0,0,0,8,0,0,0,3,0,0,0,0,0,0,0])", GL_STATIC_DRAW), made), 1)
+        << trace(made);
+    EXPECT_TRUE(inOrder({
+        js("gl.activeTexture", GL_TEXTURE0),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[82]"),
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kShapeSlot, "B[100]", 0, 32),
+        js("gl.activeTexture", GL_TEXTURE0 + 1),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindTexture", GL_TEXTURE_2D, "T[81]"), from), 0) << trace(from);
+}
+
+// Scenario: a program planned over textures reads and writes no array that lives in a buffer
+//   Given the pipeline that doubles an array, planned with its arrays in textures
+//   And arrays in textures, and one of the same type in a buffer
+//   When a bind group reads the buffer array, and another writes into it
+//   Then both are refused, each naming the array and what the program would do with it
+//   And no framebuffer is made
+TEST_F(ComputeTest, AProgramOverTexturesTakesNoArrayThatLivesInABuffer) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId buffer = dev.createArray(u32, 8);
+    std::string reads, writes;
+
+    // When
+    const glcb::BindGroupId read = dev.createBindGroup(pipeline, {{"x", buffer}}, {{"x", b}}, &reads);
+    const glcb::BindGroupId written = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", buffer}}, &writes);
+
+    // Then
+    EXPECT_EQ(read, 0u);
+    EXPECT_EQ(written, 0u);
+    EXPECT_EQ(reads, "x is bound to an array that lives in a buffer, and this program reads its arrays from textures");
+    EXPECT_EQ(writes, "x is bound to an array that lives in a buffer, and this program writes its arrays into textures");
+    EXPECT_EQ(calls("F["), 0) << trace();
+}
+
+// Scenario: a texture is not gathered by the dispatch that draws into it
+//   Given a kernel that gathers x and writes x, planned over textures, and two arrays in textures
+//   When a bind group gathers and writes the same array, and another gathers one and writes the other
+//   Then the first is refused, with the advice to write to a second array and swap, and the second is made
+TEST_F(ComputeTest, ATextureIsNotGatheredByTheDispatchThatDrawsIntoIt) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 8, nullptr, Home::Texture);
+    std::string same, other;
+
+    // When
+    const glcb::BindGroupId loop = dev.createBindGroup(pipeline, {}, {{"x", a}}, {{"x", a}}, &same);
+    const glcb::BindGroupId apart = dev.createBindGroup(pipeline, {}, {{"x", b}}, {{"x", a}}, &other);
+
+    // Then
+    EXPECT_EQ(loop, 0u);
+    EXPECT_EQ(same, "x is written into an array the same dispatch gathers, and a texture is not drawn into and sampled at once; "
+                    "write to a second array and swap");
+    EXPECT_NE(apart, 0u) << other;
+}
+
+// Scenario: a program in textures runs over arrays that are folded alike
+//   Given the pipeline that doubles an array, planned over textures
+//   And an array of 8 uints, in one row of 8 texels, and one of 100, in a row of 128
+//   When a bind group reads the first and writes the second
+//   Then it is refused: element i of one is not where element i of the other is
+//   And arrays of 1000 and of 1024 elements, both in a row of 1024, are taken
+TEST_F(ComputeTest, AProgramInTexturesRunsOverArraysFoldedAlike) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId small = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId large = dev.createArray(u32, 100, nullptr, Home::Texture);
+    const glcb::ArrayId most = dev.createArray(u32, 1000, nullptr, Home::Texture);
+    const glcb::ArrayId full = dev.createArray(u32, 1024, nullptr, Home::Texture);
+    std::string unlike, alike;
+
+    // When
+    const glcb::BindGroupId refused = dev.createBindGroup(pipeline, {{"x", small}}, {{"x", large}}, &unlike);
+    const glcb::BindGroupId made = dev.createBindGroup(pipeline, {{"x", most}}, {{"x", full}}, &alike);
+
+    // Then
+    EXPECT_EQ(refused, 0u);
+    EXPECT_EQ(unlike, "x is read from an array folded into rows of 8 texels and the program draws into rows of 128; "
+                      "a program in textures runs over arrays of one row length");
+    EXPECT_NE(made, 0u) << alike;
+}
+
+// Scenario: a second array written must be folded like the first
+//   Given a kernel that reads one array and writes two, planned over textures
+//   When a bind group writes an array of 8 elements and one of 100
+//   Then it is refused, naming the array that is folded unlike the first one written
+TEST_F(ComputeTest, EveryArrayWrittenIsFoldedLikeTheFirst) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = split();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId x = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId lo = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId hi = dev.createArray(u32, 100, nullptr, Home::Texture);
+    std::string why;
+
+    // When
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"x", x}}, {{"lo", lo}, {"hi", hi}}, &why);
+
+    // Then
+    EXPECT_EQ(group, 0u);
+    EXPECT_EQ(why, "hi is written into an array folded into rows of 128 texels and the program draws into rows of 8; "
+                   "a program in textures runs over arrays of one row length");
+}
+
+// Scenario: a framebuffer the context does not complete makes no bind group
+//   Given a context that reports a framebuffer over the output as unsupported
+//   When a bind group of a program in textures is asked for
+//   Then there is none, and the reason carries the status
+//   And the framebuffer is deleted, the canvas is bound again and nothing else was made for the group
+TEST_F(ComputeTest, AFramebufferTheContextDoesNotCompleteMakesNoBindGroup) {
+    // Given
+    g_gl.framebufferStatus = GL_FRAMEBUFFER_UNSUPPORTED;
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const size_t from = g_log.size();
+    std::string why;
+
+    // When
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}}, &why);
+    const glcb::BindGroupId silent = dev.createBindGroup(pipeline, {}, {{"id", id}});
+
+    // Then
+    EXPECT_EQ(group, 0u);
+    EXPECT_EQ(silent, 0u);
+    EXPECT_EQ(why, "this context does not draw into the arrays the program writes: their framebuffer is not complete (status 0x8cdd)");
+    EXPECT_TRUE(inOrder({
+        js("gl.checkFramebufferStatus", GL_FRAMEBUFFER),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+        "gl.deleteFramebuffer(F[60]);",
+    }, from)) << trace(from);
+    EXPECT_EQ(calls("B[", from), 0) << trace(from);
+    EXPECT_EQ(calls("V[", from), 0) << trace(from);
+}
+
+// Scenario: a dispatch over textures clears the state a raster pipeline left, and the next raster pass gets its own back
+//   Given a raster pipeline that culls, tests depth, blends and draws lines, drawn in a pass of 8 by 8
+//   And a compute pass that dispatches a program in textures over 1000 elements
+//   When the raster pass, the compute pass and the raster pass again are submitted
+//   Then before the triangle of the dispatch, culling, the depth test and blending are off and polygons are filled
+//   And the second raster pass sets its viewport again and turns each of them back on before it draws
+TEST_F(ComputeTest, ADispatchOverTexturesClearsTheStateARasterPipelineLeft) {
+    // Given
+    glcb::Device dev;
+    glcb::Pipeline lines;
+    lines.program = 1;
+    lines.cull = GL_BACK;
+    lines.blend = true;
+    lines.wireframe = true;
+    const glcb::PipelineId draw = dev.createPipeline(lines);
+    glcb::CommandBuffer scene(dev.caps().uboAlign);
+    scene.setPipeline(draw);
+    scene.setVertexArray(1);
+    scene.draw(3);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 8;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 1000, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(1000, 1);
+    dev.submit(pass, scene);
+    const size_t dispatched = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+    const size_t drawn = g_log.size();
+    dev.submit(pass, scene);
+
+    // Then
+    const std::string triangle = js("gl.drawArrays", GL_TRIANGLES, 0, 3);
+    for (const std::string& off : {js("gl.disable", GL_CULL_FACE), js("gl.disable", GL_DEPTH_TEST), js("gl.disable", GL_BLEND),
+                                   js("PM.polygonModeWEBGL", GL_FRONT_AND_BACK, GL_FILL_WEBGL)})
+        EXPECT_TRUE(inOrder({off, triangle, js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]")}, dispatched)) << off << trace(dispatched);
+    for (const std::string& on : {js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"), std::string("gl.viewport(0,0,8,8);"),
+                                  js("gl.enable", GL_CULL_FACE), js("gl.enable", GL_DEPTH_TEST), js("gl.enable", GL_BLEND),
+                                  js("PM.polygonModeWEBGL", GL_FRONT_AND_BACK, GL_LINE_WEBGL), std::string("gl.useProgram(P[1]);"),
+                                  std::string("gl.bindVertexArray(V[1]);")})
+        EXPECT_TRUE(inOrder({on, triangle}, drawn)) << on << trace(drawn);
+}
+
+// Scenario: a second dispatch through the same group changes no state
+//   Given a compute pass with two dispatches of one program in textures through one bind group
+//   When it is submitted
+//   Then two triangles are drawn
+//   And the framebuffer, the viewport and the vertex array are bound once, and nothing is switched off twice
+TEST_F(ComputeTest, ASecondDispatchThroughAGroupOverTexturesChangesNoState) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 1000, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(1000, 1);
+    cb.dispatch(1000, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls(js("gl.drawArrays", GL_TRIANGLES, 0, 3), from), 2) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"), from), 1) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"), from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.viewport", from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.bindVertexArray", from), 1) << trace(from);
+    const size_t first = firstIndex(js("gl.drawArrays", GL_TRIANGLES, 0, 3), from);
+    EXPECT_EQ(calls("gl.disable", first), 0) << trace(first);
+    EXPECT_EQ(calls("PM.polygonModeWEBGL", first), 0) << trace(first);
+}
+
+// Scenario: two groups ping-pong between two arrays in textures
+//   Given the pipeline that doubles an array, and two arrays a and b in textures
+//   And a group that reads a and writes b, and one that reads b and writes a
+//   When a pass that dispatches through the first and then the second is submitted
+//   Then the first triangle is drawn into b's framebuffer with a on unit 0
+//   And the second into a's framebuffer with b on unit 0
+//   And both groups draw with the one vertex array, bound once
+TEST_F(ComputeTest, TwoGroupsPingPongBetweenTwoTextures) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const uint32_t ones[4] = {1, 1, 1, 1};
+    const glcb::ArrayId a = dev.createArray(u32, 4, ones, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}});
+    ASSERT_NE(there, 0u);
+    ASSERT_NE(back, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(4, 1);
+    cb.setBindGroup(back);
+    cb.dispatch(4, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[81]"),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[61]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls("V["), 1) << trace();
+    EXPECT_EQ(calls("gl.bindVertexArray", from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.viewport", from), 1) << trace(from);
+}
+
+// Scenario: an array in a buffer that a program in textures gathers is still copied first
+//   Given a kernel that gathers x and writes x, planned over textures
+//   And a bind group that gathers an array of 6 uints in a buffer and writes one in a texture
+//   When a dispatch is submitted
+//   Then the gathered array's buffer is copied into its texture before the triangle is drawn
+TEST_F(ComputeTest, ABufferGatheredByAProgramInTexturesIsCopiedFirst) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const uint32_t data[6] = {1, 2, 3, 4, 5, 6};
+    const glcb::ArrayId table = dev.createArray(u32, 6, data);
+    const glcb::ArrayId out = dev.createArray(u32, 6, nullptr, Home::Texture);
+    std::string why;
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", out}}, {{"x", table}}, &why);
+    ASSERT_NE(group, 0u) << why;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(6, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[100]"),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 6, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, 0),
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[0]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+    }, from)) << trace(from);
+}
+
+// Scenario: a compute pass over buffers still touches no framebuffer
+//   Given a pass over textures that was submitted, and other code that is said to have changed the bindings
+//   When a compute pass that dispatches a program over buffers is submitted
+//   Then no framebuffer is bound and no viewport is set
+TEST_F(ComputeTest, AComputePassOverBuffersStillTouchesNoFramebuffer) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId grid = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId inTexture = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId gridGroup = dev.createBindGroup(grid, {}, {{"id", inTexture}});
+    const glcb::ComputePipelineId feedback = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId inBuffer = dev.createArray(u32, 8);
+    const glcb::BindGroupId feedbackGroup = dev.createBindGroup(feedback, {}, {{"id", inBuffer}});
+    glcb::CommandBuffer textures(dev.caps().uboAlign), captured(dev.caps().uboAlign);
+    textures.setComputePipeline(grid);
+    textures.setBindGroup(gridGroup);
+    textures.dispatch(8, 1);
+    captured.setComputePipeline(feedback);
+    captured.setBindGroup(feedbackGroup);
+    captured.dispatch(8, 1);
+    dev.submit(compute(), textures);
+    dev.invalidate();
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), captured);
+
+    // Then
+    EXPECT_EQ(calls(js("gl.drawArrays", GL_POINTS, 0, 8), from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.bindFramebuffer", from), 0) << trace(from);
+    EXPECT_EQ(calls("gl.viewport", from), 0) << trace(from);
+}
+
+// Scenario: the device deletes the framebuffers of its bind groups and its empty vertex array
+//   Given a device with two bind groups of a program in textures
+//   When the device is destroyed
+//   Then both framebuffers are deleted, and the vertex array the groups drew with, once
+TEST_F(ComputeTest, TheDeviceDeletesItsFramebuffersAndItsEmptyVertexArray) {
+    // Given
+    {
+        glcb::Device dev;
+        const Kernel k = twice();
+        const Program program{{&k}};
+        const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+        const glcb::ArrayId a = dev.createArray(u32, 4, nullptr, Home::Texture);
+        const glcb::ArrayId b = dev.createArray(u32, 4, nullptr, Home::Texture);
+        ASSERT_NE(dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}}), 0u);
+        ASSERT_NE(dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}}), 0u);
+        // When
+    }
+
+    // Then
+    EXPECT_EQ(calls("gl.deleteFramebuffer(F[60]);"), 1) << trace();
+    EXPECT_EQ(calls("gl.deleteFramebuffer(F[61]);"), 1) << trace();
+    EXPECT_EQ(calls("gl.deleteVertexArray(V[50]);"), 1) << trace();
 }
 
 #ifndef NDEBUG
@@ -1471,6 +2038,49 @@ TEST_F(ComputeDeathTest, ADispatchInsideACaptureIsRefused) {
 
     // When / Then
     EXPECT_DEATH(w.dev.submit(compute(), cb), "dispatch inside transform feedback");
+}
+
+// Scenario: a dispatch of a program in textures belongs in a compute pass
+//   Given a bind group of a program in textures
+//   When its dispatch is submitted in a raster pass, whose framebuffer it would replace
+//   Then the contract is violated
+TEST_F(ComputeDeathTest, ADispatchOverTexturesBelongsInAComputePass) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(8, 1);
+
+    // When / Then
+    EXPECT_DEATH(dev.submit(glcb::PassDesc{}, cb), "belongs in a compute pass");
+}
+
+// Scenario: the smallest array in a texture bounds a dispatch
+//   Given a bind group that reads an array of 1000 elements and writes one of 1024, both in textures
+//   When a dispatch of 1001 is submitted
+//   Then the contract is violated
+TEST_F(ComputeDeathTest, TheSmallestArrayInATextureBoundsADispatch) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId most = dev.createArray(u32, 1000, nullptr, Home::Texture);
+    const glcb::ArrayId full = dev.createArray(u32, 1024, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"x", most}}, {{"x", full}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(1001, 1);
+
+    // When / Then
+    EXPECT_DEATH(dev.submit(compute(), cb), "no larger than its smallest array");
 }
 #endif
 
