@@ -392,32 +392,38 @@ void checkFeedback(App& app) {
     else app.feedback.text += "is " + list(got, 12) + ", expected " + list(kQuadMovedUp, 12);
 }
 
-// Scenario: two dispatches ping-pong an array through a compute pipeline
+// Scenario: two dispatches ping-pong an array and a third gathers it back to front
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a kernel that turns x into x * k + gid, an array holding i + 1 in
 //     element i, a second array, and a bind group each way
-//   And a system that dispatches 65536 elements there with k = 2 and back with
-//     k = 0.5, and asks for the first array's bytes
+//   And a kernel that gathers x and writes element size - 1 - gid of it, with
+//     a bind group that gathers the first array into a third
+//   And a system that dispatches 65536 elements through the gather, there
+//     with k = 2, back with k = 0.5 and through the gather again, and asks for
+//     the third array's bytes
 //   When the world progresses until the readback is delivered
-//   Then element i of the first array holds 2.5 * i + 1, exactly
+//   Then element i of the third array holds 2.5 * (65535 - i) + 1, exactly:
+//     the first array was copied into its texture again after the dispatch
+//     that captured into it, and every row of the texture was found
 void checkCompute(App& app) {
     const glcb::Readback r = app.dev.readback(kComputeSlot);
     if (r.sequence == 0) return;
 
     // Then
     std::vector<float> got(kElements);
-    uint32_t wrong = r.size == kElements * sizeof(float) ? 0 : kElements, firstWrong = 0;
-    if (wrong == 0) std::memcpy(got.data(), r.data, r.size);
-    for (uint32_t i = kElements; wrong != kElements && i-- > 0;) {
-        if (got[i] == 2.5f * float(i) + 1.0f) continue;
+    const bool whole = r.size == kElements * sizeof(float);
+    uint32_t wrong = whole ? 0 : kElements, firstWrong = 0;
+    if (whole) std::memcpy(got.data(), r.data, r.size);
+    for (uint32_t i = kElements; whole && i-- > 0;) {
+        if (got[i] == 2.5f * float(kElements - 1 - i) + 1.0f) continue;
         ++wrong;
         firstWrong = i;
     }
     app.compute.known = true;
     app.compute.pass = wrong == 0;
-    app.compute.text = "frame " + std::to_string(app.frames) + ": two dispatches over " + std::to_string(kElements);
-    if (wrong == 0) app.compute.text += " elements grew every one there and back";
-    else if (wrong == kElements) app.compute.text += " elements came back as " + std::to_string(r.size) + " bytes";
+    app.compute.text = "frame " + std::to_string(app.frames) + ": four dispatches over " + std::to_string(kElements);
+    if (wrong == 0) app.compute.text += " elements grew every one there and back and gathered them back to front";
+    else if (!whole) app.compute.text += " elements came back as " + std::to_string(r.size) + " bytes";
     else
         app.compute.text += " elements left " + std::to_string(wrong) + " wrong, the first at " + std::to_string(firstWrong) +
                             ": " + std::to_string(got[firstWrong]);
@@ -811,11 +817,20 @@ int main() {
     const glcb::ArrayId x1 = app.dev.createArray({glcb::kernel::Scalar::F32, 1}, kElements);
     const glcb::BindGroupId there = app.dev.createBindGroup(pGrow, {{"x", x0}}, {{"x", x1}}, &refused);
     const glcb::BindGroupId back = app.dev.createBindGroup(pGrow, {{"x", x1}}, {{"x", x0}}, &refused);
-    if (!there || !back) {
+    glcb::kernel::Kernel mirror;
+    mirror.name = "mirror";
+    mirror.gather = {{"x", {glcb::kernel::Scalar::F32, 1}}};
+    mirror.out = {{"back", {glcb::kernel::Scalar::F32, 1}}};
+    mirror.body = "s.back = load_x(size_x() - 1 - gid);";
+    const glcb::ComputePipelineId pMirror =
+        app.dev.createComputePipeline({{&mirror}}, {{}, {glcb::kernel::Home::Buffer}}, &refused);
+    const glcb::ArrayId mirrored = app.dev.createArray({glcb::kernel::Scalar::F32, 1}, kElements);
+    const glcb::BindGroupId gathers = app.dev.createBindGroup(pMirror, {}, {{"back", mirrored}}, {{"x", x0}}, &refused);
+    if (!there || !back || !gathers) {
         emscripten_set_window_title(("FAIL | compute: " + refused).c_str());
         return 1;
     }
-    const GLuint grown = app.dev.buffer(x0);
+    const GLuint result = app.dev.buffer(mirrored);
     // Once: the kernel changes its own input, and the scenario checks one round trip.
     const std::shared_ptr<bool> dispatched = std::make_shared<bool>(false);
     app.world.system("Grow").kind(flecs::OnStore).run([=](flecs::iter& it) {
@@ -825,12 +840,20 @@ int main() {
         if (*dispatched) return;
         *dispatched = true;
         glcb::CommandBuffer& cb = glcb::stream(it, simPass);
+        // The gather runs before the array changes as well, so that its
+        // texture is a stale copy by the time the last dispatch needs it.
+        cb.setComputePipeline(pMirror);
+        cb.setBindGroup(gathers);
+        cb.dispatch(kElements, 1);
         cb.setComputePipeline(pGrow);
         cb.setBindGroup(there);
         cb.dispatch(kElements, 1, Grow{2.0f, {}});
         cb.setBindGroup(back);
         cb.dispatch(kElements, 1, Grow{0.5f, {}});
-        cb.readBuffer(kComputeSlot, grown, 0, kElements * uint32_t(sizeof(float)));
+        cb.setComputePipeline(pMirror);
+        cb.setBindGroup(gathers);
+        cb.dispatch(kElements, 1);
+        cb.readBuffer(kComputeSlot, result, 0, kElements * uint32_t(sizeof(float)));
     });
 
     // Given: the system of the timer scenario

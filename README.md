@@ -97,6 +97,6 @@ By hand: `bazel run //tools/replay:dump_trace -- "$PWD/tools/replay/trace.js"`, 
 
 ## Not built here yet
 
-On the wasm build twelve scenarios run in a browser: the optional extensions are turned on and compared with the browser's list, a draw with a pixel readback, an indexed draw, a multi-draw, a draw that samples two textures, what polygon mode, clip control, depth clamp and the clamped depth bias each do to a draw, a transform feedback capture with a buffer readback, two compute dispatches that ping-pong 65536 elements, and the GPU time of a pass. Headless Chrome has all nine extensions, so what each scenario expects without its extension has not run in a browser.
+On the wasm build twelve scenarios run in a browser: the optional extensions are turned on and compared with the browser's list, a draw with a pixel readback, an indexed draw, a multi-draw, a draw that samples two textures, what polygon mode, clip control, depth clamp and the clamped depth bias each do to a draw, a transform feedback capture with a buffer readback, compute dispatches that ping-pong 65536 elements and gather them back to front, before and after, and the GPU time of a pass. Headless Chrome has all nine extensions, so what each scenario expects without its extension has not run in a browser.
 
 Readback limits: RGBA8 pixels only, no multisampled source, and under WebGL2 no index buffer as a `readBuffer` source (a WebGL buffer cannot change between index and non-index use).
