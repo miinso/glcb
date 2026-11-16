@@ -706,3 +706,76 @@ TEST_F(ComputeTest, TheFusedNBodyStepRunsInAFramebufferStepAfterStep) {
     const GLuint blocks[] = {bParams, bShape};
     glDeleteBuffers(2, blocks);
 }
+
+// Scenario: arrays that live in textures are uploaded and gathered exactly
+//   Given 5000 elements of three floats and 5000 of three uints, each made in a texture with data,
+//     and 7 ivec2 and 9 floats made the same way: every kind of upload a context has to take
+//   And a kernel that gathers all four and writes, per element, what it found back to front
+//   When one dispatch runs over arrays in buffers
+//   Then the context reports no error, at creation or at the dispatch
+//   And every output element holds exactly what was uploaded: the fourth lane of a
+//     three-lane texel is never seen, and the second row of each texture is found
+TEST_F(ComputeTest, ArraysThatLiveInTexturesAreUploadedAndGatheredExactly) {
+    // Given
+    constexpr uint32_t kCount = 5000;
+    const Type uvec3{Scalar::U32, 3}, ivec2{Scalar::I32, 2};
+    std::vector<float> normals(kCount * 3);
+    std::vector<uint32_t> tags(kCount * 3);
+    for (uint32_t i = 0; i < kCount * 3; ++i) {
+        normals[i] = std::sin(float(i) * 0.61f) * 100.0f;
+        tags[i] = i * 2654435761u;
+    }
+    const int32_t cells[14] = {-1, 2, -3, 4, -5, 6, -7, 8, -9, 10, -11, 12, -13, 14};
+    const float weights[9] = {0.5f, 1.5f, 2.5f, 3.5f, 4.5f, 5.5f, 6.5f, 7.5f, 8.5f};
+    Kernel k;
+    k.name = "lookup";
+    k.gather = {{"normals", vec3}, {"tags", uvec3}, {"cells", ivec2}, {"weights", f32}};
+    k.out = {{"n", vec3}, {"t", uvec3}, {"c", ivec2}, {"w", f32}};
+    k.body = "int j = size_normals() - 1 - gid;\n"
+             "s.n = load_normals(j);\n"
+             "s.t = load_tags(j);\n"
+             "s.c = load_cells(gid % size_cells());\n"
+             "s.w = load_weights(gid % size_weights());";
+    const Program program{{&k}};
+    glcb::Device dev;
+    std::string why;
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program), &why);
+    ASSERT_NE(pipeline, 0u) << why;
+
+    // When
+    const glcb::ArrayId aNormals = dev.createArray(vec3, kCount, normals.data(), Home::Texture);
+    const glcb::ArrayId aTags = dev.createArray(uvec3, kCount, tags.data(), Home::Texture);
+    const glcb::ArrayId aCells = dev.createArray(ivec2, 7, cells, Home::Texture);
+    const glcb::ArrayId aWeights = dev.createArray(f32, 9, weights, Home::Texture);
+    const GLenum created = glGetError();
+    const glcb::ArrayId n = dev.createArray(vec3, kCount), t = dev.createArray(uvec3, kCount);
+    const glcb::ArrayId c = dev.createArray(ivec2, kCount), w = dev.createArray(f32, kCount);
+    const glcb::BindGroupId group = dev.createBindGroup(
+        pipeline, {}, {{"n", n}, {"t", t}, {"c", c}, {"w", w}},
+        {{"normals", aNormals}, {"tags", aTags}, {"cells", aCells}, {"weights", aWeights}}, &why);
+    ASSERT_NE(group, 0u) << why;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(kCount, 1);
+    dev.submit(computePass(), cb);
+    const GLenum dispatched = glGetError();
+
+    // Then
+    EXPECT_EQ(created, GLenum(GL_NO_ERROR));
+    EXPECT_EQ(dispatched, GLenum(GL_NO_ERROR));
+    const std::vector<float> gotN = read<float>(dev, n), gotW = read<float>(dev, w);
+    const std::vector<uint32_t> gotT = read<uint32_t>(dev, t);
+    const std::vector<int32_t> gotC = read<int32_t>(dev, c);
+    size_t wrong = 0;
+    for (uint32_t i = 0; i < kCount; ++i) {
+        const uint32_t j = kCount - 1 - i;
+        for (uint32_t lane = 0; lane < 3; ++lane) {
+            if (gotN[i * 3 + lane] != normals[j * 3 + lane]) ++wrong;
+            if (gotT[i * 3 + lane] != tags[j * 3 + lane]) ++wrong;
+        }
+        if (gotC[i * 2] != cells[(i % 7) * 2] || gotC[i * 2 + 1] != cells[(i % 7) * 2 + 1]) ++wrong;
+        if (gotW[i] != weights[i % 9]) ++wrong;
+    }
+    EXPECT_EQ(wrong, 0u);
+}

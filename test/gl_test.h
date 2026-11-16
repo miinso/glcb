@@ -28,9 +28,9 @@ std::string js(const char* fn, const A&... args) {
     return o.str();
 }
 
-// Number of logged calls that start with `prefix`.
-inline int calls(const std::string& prefix) {
-    return int(std::count_if(g_log.begin(), g_log.end(),
+// Number of logged calls that start with `prefix`, among those from index `from` on.
+inline int calls(const std::string& prefix, size_t from = 0) {
+    return int(std::count_if(g_log.begin() + std::ptrdiff_t(std::min(from, g_log.size())), g_log.end(),
                              [&](const std::string& s) { return s.rfind(prefix, 0) == 0; }));
 }
 inline std::ptrdiff_t firstIndex(const std::string& prefix, size_t from = 0) {
@@ -45,11 +45,12 @@ inline std::string trace(size_t from = 0) {
 }
 
 // Succeeds when the given calls all occur, in this order (not necessarily adjacent).
-inline ::testing::AssertionResult inOrder(std::initializer_list<std::string> prefixes) {
-    size_t from = 0;
+// With `from`, only the calls from that index on are looked at.
+inline ::testing::AssertionResult inOrder(std::initializer_list<std::string> prefixes, size_t from = 0) {
+    const size_t start = from;
     for (const std::string& p : prefixes) {
         const std::ptrdiff_t at = firstIndex(p, from);
-        if (at < 0) return ::testing::AssertionFailure() << "missing or out of order: " << p << trace();
+        if (at < 0) return ::testing::AssertionFailure() << "missing or out of order: " << p << trace(start);
         from = size_t(at) + 1;
     }
     return ::testing::AssertionSuccess();
