@@ -422,7 +422,7 @@ private:
 
 class Device {
 public:
-    static constexpr uint32_t kUnits = 16, kSlots = 8, kTimers = 8, kReadbacks = 8;
+    static constexpr uint32_t kUnits = 16, kSlots = 8, kTimers = 8, kReadbacks = 16;
 
     // `api` supplies the optional extensions; the default is WebGL's under
     // Emscripten and none elsewhere.
