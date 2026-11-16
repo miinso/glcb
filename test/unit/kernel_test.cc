@@ -9,6 +9,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -794,6 +796,77 @@ TEST(KernelPlan, ParametersThatDoNotFitAUniformBlockAreRefused) {
     EXPECT_EQ(refused.why, "the launch and the parameters take 48 bytes and a uniform block holds 47");
     EXPECT_THAT(refused.paramSizes, IsEmpty());
     EXPECT_EQ(planned.backend, Backend::Feedback);
+}
+
+// Scenario: a plan says what a bind group has to supply
+//   Given the fused program of accelerate and move
+//   When it is planned
+//   Then the plan lists the arrays it reads and the arrays it writes, with their types
+//   And it gives the bytes of its uniform block: the launch and each kernel's parameters
+TEST(KernelPlan, APlanListsItsArraysAndTheBytesOfItsBlock) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    const glcb::kernel::Program program{{&a, &m}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    ASSERT_EQ(p.arrays.in.size(), 2u);
+    EXPECT_EQ(p.arrays.in[0].name, "vel");
+    EXPECT_EQ(p.arrays.in[1].name, "pos");
+    EXPECT_EQ(p.arrays.in[1].type.lanes, 4);
+    ASSERT_EQ(p.arrays.out.size(), 2u);
+    EXPECT_EQ(p.arrays.out[0].name, "vel");
+    EXPECT_EQ(p.arrays.out[1].name, "pos");
+    EXPECT_EQ(p.blockBytes, 16u + p.paramSizes[0] + p.paramSizes[1]);
+}
+
+// Scenario: each fused kernel's parameters follow the launch record
+//   Given a block that starts with the launch of 1000 elements in rows of 1000
+//   When parameter structs of 12 and of 8 bytes are appended
+//   Then the block is 48 bytes
+//   And it starts with the launch (1000, 0, 1000, 0)
+//   And the first struct starts at 16 and the second at 32, with zeros in between
+TEST(KernelBlock, EachKernelsParametersFollowTheLaunchOnAMultipleOf16) {
+    // Given
+    std::vector<uint8_t> block{0xAA, 0xBB};  // left over from the dispatch before
+    glcb::kernel::Launch launch;
+    launch.count = 1000;
+    launch.width = 1000;
+    glcb::kernel::beginBlock(block, launch);
+    const float g[3] = {0.0f, -9.8f, 0.5f};
+    const float dt[2] = {0.25f, 4.0f};
+
+    // When
+    glcb::kernel::appendParams(block, g, sizeof g);
+    glcb::kernel::appendParams(block, dt, sizeof dt);
+
+    // Then
+    ASSERT_EQ(block.size(), 48u);
+    int32_t head[4];
+    std::memcpy(head, block.data(), sizeof head);
+    EXPECT_THAT(head, ElementsAre(1000, 0, 1000, 0));
+    EXPECT_EQ(std::memcmp(block.data() + 16, g, sizeof g), 0);
+    EXPECT_EQ(std::memcmp(block.data() + 32, dt, sizeof dt), 0);
+    EXPECT_THAT(std::vector<uint8_t>(block.begin() + 28, block.begin() + 32), ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(std::vector<uint8_t>(block.begin() + 40, block.end()), ElementsAre(0, 0, 0, 0, 0, 0, 0, 0));
+}
+
+// Scenario: a kernel without parameters adds nothing to the block
+//   Given a block that holds only a launch
+//   When no bytes are appended for a kernel
+//   Then the block is still the 16 bytes of the launch
+TEST(KernelBlock, NoParametersAddNothing) {
+    // Given
+    std::vector<uint8_t> block;
+    glcb::kernel::beginBlock(block, glcb::kernel::Launch{});
+
+    // When
+    glcb::kernel::appendParams(block, nullptr, 0);
+
+    // Then
+    EXPECT_EQ(block.size(), 16u);
 }
 
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST  // googletest has no death tests under node

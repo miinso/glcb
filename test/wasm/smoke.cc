@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,8 @@ namespace {
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
 constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3, kCornerSlot = 4, kWireSlot = 5,
-                   kDepthSlot = 6;
+                   kDepthSlot = 6, kComputeSlot = 7;
+constexpr uint32_t kElements = 65536;  // of the compute scenario
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
 constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
@@ -99,9 +101,10 @@ struct App {
     double startMs = 0;          // the page's clock when the main loop was set up
     Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
         textured{"textures"}, wire{"wireframe"}, clip{"clip control"}, clamp{"depth clamp"}, bias{"depth bias clamp"},
-        feedback{"feedback buffer"}, timer{"GPU timer"};
-    std::array<Verdict*, 11> verdicts() {
-        return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback, &timer}};
+        feedback{"feedback buffer"}, compute{"compute dispatch"}, timer{"GPU timer"};
+    std::array<Verdict*, 12> verdicts() {
+        return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback, &compute,
+                 &timer}};
     }
 };
 
@@ -389,6 +392,37 @@ void checkFeedback(App& app) {
     else app.feedback.text += "is " + list(got, 12) + ", expected " + list(kQuadMovedUp, 12);
 }
 
+// Scenario: two dispatches ping-pong an array through a compute pipeline
+//   Given a device on the WebGL2 context of the page's canvas
+//   And a kernel that turns x into x * k + gid, an array holding i + 1 in
+//     element i, a second array, and a bind group each way
+//   And a system that dispatches 65536 elements there with k = 2 and back with
+//     k = 0.5, and asks for the first array's bytes
+//   When the world progresses until the readback is delivered
+//   Then element i of the first array holds 2.5 * i + 1, exactly
+void checkCompute(App& app) {
+    const glcb::Readback r = app.dev.readback(kComputeSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    std::vector<float> got(kElements);
+    uint32_t wrong = r.size == kElements * sizeof(float) ? 0 : kElements, firstWrong = 0;
+    if (wrong == 0) std::memcpy(got.data(), r.data, r.size);
+    for (uint32_t i = kElements; wrong != kElements && i-- > 0;) {
+        if (got[i] == 2.5f * float(i) + 1.0f) continue;
+        ++wrong;
+        firstWrong = i;
+    }
+    app.compute.known = true;
+    app.compute.pass = wrong == 0;
+    app.compute.text = "frame " + std::to_string(app.frames) + ": two dispatches over " + std::to_string(kElements);
+    if (wrong == 0) app.compute.text += " elements grew every one there and back";
+    else if (wrong == kElements) app.compute.text += " elements came back as " + std::to_string(r.size) + " bytes";
+    else
+        app.compute.text += " elements left " + std::to_string(wrong) + " wrong, the first at " + std::to_string(firstWrong) +
+                            ": " + std::to_string(got[firstWrong]);
+}
+
 // Scenario: a timed pass reports how long the GPU took
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a pass on timer slot 0 in which a system draws over the whole canvas
@@ -436,6 +470,7 @@ void frame(void* arg) {
     if (!app.wire.known) checkWire(app);
     if (!app.clip.known) checkDepth(app);
     if (!app.feedback.known) checkFeedback(app);
+    if (!app.compute.known) checkCompute(app);
     if (!app.timer.known) checkTimer(app);
     bool allKnown = true;
     for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
@@ -759,6 +794,43 @@ int main() {
         cb.draw(4);
         cb.endTransformFeedback();
         cb.readBuffer(kFeedbackSlot, b, 0, sizeof kQuad);
+    });
+
+    // Given: the pipeline, the arrays and the system of the compute scenario
+    glcb::kernel::Kernel grow;
+    grow.name = "grow";
+    grow.in = grow.out = {{"x", {glcb::kernel::Scalar::F32, 1}}};
+    grow.params = {{"k", {glcb::kernel::Scalar::F32, 1}}};
+    grow.body = "s.x = s.x * P.k + float(gid);";
+    std::string refused;
+    const glcb::ComputePipelineId pGrow = app.dev.createComputePipeline(
+        {{&grow}}, {{glcb::kernel::Home::Buffer}, {glcb::kernel::Home::Buffer}}, &refused);
+    std::vector<float> start(kElements);
+    for (uint32_t i = 0; i < kElements; ++i) start[i] = float(i + 1);
+    const glcb::ArrayId x0 = app.dev.createArray({glcb::kernel::Scalar::F32, 1}, kElements, start.data());
+    const glcb::ArrayId x1 = app.dev.createArray({glcb::kernel::Scalar::F32, 1}, kElements);
+    const glcb::BindGroupId there = app.dev.createBindGroup(pGrow, {{"x", x0}}, {{"x", x1}}, &refused);
+    const glcb::BindGroupId back = app.dev.createBindGroup(pGrow, {{"x", x1}}, {{"x", x0}}, &refused);
+    if (!there || !back) {
+        emscripten_set_window_title(("FAIL | compute: " + refused).c_str());
+        return 1;
+    }
+    const GLuint grown = app.dev.buffer(x0);
+    // Once: the kernel changes its own input, and the scenario checks one round trip.
+    const std::shared_ptr<bool> dispatched = std::make_shared<bool>(false);
+    app.world.system("Grow").kind(flecs::OnStore).run([=](flecs::iter& it) {
+        struct Grow {
+            float k, pad[3];
+        };
+        if (*dispatched) return;
+        *dispatched = true;
+        glcb::CommandBuffer& cb = glcb::stream(it, simPass);
+        cb.setComputePipeline(pGrow);
+        cb.setBindGroup(there);
+        cb.dispatch(kElements, 1, Grow{2.0f, {}});
+        cb.setBindGroup(back);
+        cb.dispatch(kElements, 1, Grow{0.5f, {}});
+        cb.readBuffer(kComputeSlot, grown, 0, kElements * uint32_t(sizeof(float)));
     });
 
     // Given: the system of the timer scenario
