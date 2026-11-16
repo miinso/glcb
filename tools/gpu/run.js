@@ -19,6 +19,9 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '../..');
+// Nothing here waits without a limit: a look for a browser, and a page, which
+// tools/wasm/page.js gives 60 s before it gives up and 5 s more to leave.
+const PROBE_MS = 10000, PAGE_MS = 90000;
 
 // name, the executable on Windows with its directory under an install root,
 // the application on macOS, and the names it goes by on a PATH.
@@ -43,18 +46,20 @@ function candidates(browser) {
         for (const base of bases) found.push(path.join(base, ...browser.dir, browser.exe));
         for (const hive of ['HKLM', 'HKCU']) {
             const key = hive + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + browser.exe;
-            const query = spawnSync('reg', ['query', key, '/ve'], { encoding: 'utf8' });
+            const query = spawnSync('reg', ['query', key, '/ve'], { encoding: 'utf8', timeout: PROBE_MS });
             const value = /REG_SZ\s+(.+)/.exec(query.stdout || '');
             if (value) found.push(value[1].trim().replace(/^"|"$/g, ''));
         }
-        const where = spawnSync('where', [browser.exe], { encoding: 'utf8' });
+        const where = spawnSync('where', [browser.exe], { encoding: 'utf8', timeout: PROBE_MS });
         if (where.status === 0) found.push(...where.stdout.split(/\r?\n/).filter(Boolean));
     } else {
         if (process.platform === 'darwin') {
             for (const base of ['/Applications', path.join(env.HOME || '', 'Applications')]) found.push(path.join(base, browser.app));
         }
+        // Asked of the shell, not of the browser: a browser started to say its version may not come back.
         for (const name of browser.commands) {
-            if (spawnSync(name, ['--version'], { stdio: 'ignore' }).status === 0) found.push(name);
+            const which = spawnSync('/bin/sh', ['-c', 'command -v "$0"', name], { encoding: 'utf8', timeout: PROBE_MS });
+            if (which.status === 0 && which.stdout.trim()) found.push(which.stdout.trim());
         }
     }
     return found;
@@ -92,13 +97,14 @@ if (found.length === 0) {
 let status = 0;
 const passed = new Set();
 for (const { name, file } of found) {
-    console.log(name + ': ' + file);
+    console.log(name + ': ' + file);  // before the first page, so a log that ends here names the browser
     for (const { page, needs } of PAGES) {
         const missing = needs.filter((need) => !fs.existsSync(path.join(root, need)));
         let title = 'no result: not built: ' + missing.join(', ');
         if (missing.length === 0) {
-            const run = spawnSync(process.execPath, [path.join(root, 'tools/wasm/page.js'), file, page, '--gpu'], { encoding: 'utf8' });
-            title = (run.stdout || '').trim() || 'no result: ' + (run.stderr || '').trim();
+            const run = spawnSync(process.execPath, [path.join(root, 'tools/wasm/page.js'), file, page, '--gpu'],
+                                  { encoding: 'utf8', timeout: PAGE_MS, killSignal: 'SIGKILL' });
+            title = (run.stdout || '').trim() || 'no result: ' + ((run.stderr || '').trim() || 'the page runner did not come back');
         }
         console.log('  ' + page + ': ' + title);
         if (title.startsWith('PASS')) passed.add(page);

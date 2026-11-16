@@ -152,7 +152,7 @@ jobs:
       matrix:
         os: [Windows, macOS]
     runs-on: [self-hosted, "${{ matrix.os }}"]
-    timeout-minutes: 10
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8

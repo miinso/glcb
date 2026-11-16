@@ -60,8 +60,11 @@ function finish(title) {
     if (!browser || browser.exitCode !== null) return leave();
     browser.on('exit', leave);
     // On Windows the process started may be a launcher: take its children too.
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore' });
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore', timeout: 10000 });
     else browser.kill();
+    // A browser that does not leave when asked is not waited for.
+    setTimeout(() => browser.kill('SIGKILL'), 3000);
+    setTimeout(leave, 5000);
 }
 
 const server = http.createServer((request, response) => {
@@ -85,7 +88,9 @@ const server = http.createServer((request, response) => {
 
 server.listen(0, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${server.address().port}/${page}`;
-    let args = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', ...WEBGL, '--no-first-run', `--user-data-dir=${profile}`, url];
+    // The keychain flags keep macOS from asking, with nobody there to answer, for the login keychain.
+    let args = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', ...WEBGL, '--no-first-run', '--no-default-browser-check',
+                '--use-mock-keychain', '--password-store=basic', `--user-data-dir=${profile}`, url];
     if (firefox) {
         const prefs = Object.entries(FIREFOX_PREFS).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`);
         fs.writeFileSync(path.join(profile, 'user.js'), prefs.join(''));
