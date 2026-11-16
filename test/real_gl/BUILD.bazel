@@ -72,6 +72,7 @@ cc_test(
     deps = [
         ":headless",
         "//glcb",
+        "//glcb:angle",
         "//glcb:kernel",
         "@googletest//:gtest_main",
     ],

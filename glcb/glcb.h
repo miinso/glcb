@@ -123,6 +123,8 @@ struct Caps {
     uint32_t uniformBlockSize = 16384;  // GL_MAX_UNIFORM_BLOCK_SIZE
     uint32_t vertexTextureUnits = 16;   // GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS
     uint32_t textureSize      = 2048;   // GL_MAX_TEXTURE_SIZE
+    uint32_t drawBuffers      = 4;      // the smaller of GL_MAX_DRAW_BUFFERS and GL_MAX_COLOR_ATTACHMENTS
+    uint32_t textureUnits     = 16;     // GL_MAX_TEXTURE_IMAGE_UNITS: what a fragment shader samples
 };
 
 // Optional extensions reach the device through a table of entry points, so a
@@ -435,6 +437,12 @@ public:
         caps_.vertexTextureUnits = uint32_t(a);
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &a);
         caps_.textureSize        = uint32_t(a);
+        GLint attachments = 4;
+        glGetIntegerv(GL_MAX_DRAW_BUFFERS, &a);
+        glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachments);
+        caps_.drawBuffers        = uint32_t(std::min(a, attachments));
+        glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &a);
+        caps_.textureUnits       = uint32_t(a);
         // A capability that works through an entry point also needs that entry point.
         caps_.multiDraw          = enable(Extension::MultiDraw) && ext_.multiDrawElements;
         caps_.clipControl        = enable(Extension::ClipControl) && ext_.clipControl;
@@ -475,14 +483,18 @@ public:
     const Caps& caps() const { return caps_; }
 
     // What kernel::plan() may count on in this context. A capture command
-    // carries kMaxTfTargets targets and the device tracks kUnits texture
-    // units, whatever the context could take.
+    // carries kMaxTfTargets targets, a bind group names as many arrays to
+    // write, and the device tracks kUnits texture units, whatever the context
+    // could take.
     kernel::Profile profile() const {
         kernel::Profile p;
         p.captures = std::min(caps_.tfSeparate, kMaxTfTargets);
         p.attributes = caps_.vertexAttribs;
         p.blockBytes = caps_.uniformBlockSize;
         p.vertexUnits = std::min(caps_.vertexTextureUnits, kUnits);
+        p.drawBuffers = std::min(caps_.drawBuffers, kMaxTfTargets);
+        p.fragmentUnits = std::min(caps_.textureUnits, kUnits);
+        p.floatTargets = caps_.colorBufferFloat;
         return p;
     }
 
@@ -529,11 +541,14 @@ public:
 
     // Plans the program for this context and builds it. Returns 0, with the
     // reason in `why`, when the program cannot be planned (kernel::plan) or
-    // does not compile and link.
+    // does not compile and link. A program whose arrays are in textures
+    // (kernel::Backend::Grid) is planned but not dispatched yet: 0 as well.
     [[nodiscard]] ComputePipelineId createComputePipeline(const kernel::Program& program, const kernel::Layout& layout,
                                                           std::string* why = nullptr) {
         kernel::Plan plan = kernel::plan(program, layout, profile());
-        if (plan.backend == kernel::Backend::None) {
+        if (plan.backend == kernel::Backend::Grid)
+            plan.why = "the arrays of the program are in textures, and the device does not dispatch such a program yet";
+        if (plan.backend != kernel::Backend::Feedback) {
             if (why) *why = plan.why;
             return 0;
         }

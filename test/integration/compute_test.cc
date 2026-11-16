@@ -445,15 +445,40 @@ TEST_F(ComputeTest, ARasterPipelineIsMadeCurrentAgainAfterADispatch) {
 }
 
 // Scenario: a program that cannot be planned makes no pipeline
-//   Given a program whose arrays are not all in buffers
+//   Given a program with one array in a buffer and one in a texture
 //   When a compute pipeline is asked for
 //   Then there is none, the plan's reason comes back, and nothing is compiled
 TEST_F(ComputeTest, AProgramThatCannotBePlannedMakesNoPipeline) {
     // Given
     glcb::Device dev;
+    const Kernel k = move();
+    const Program program{{&k}};
+    const Layout mixed{{Home::Buffer, Home::Buffer}, {Home::Texture}};
+    std::string why;
+
+    // When
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, mixed, &why);
+    const glcb::ComputePipelineId silent = dev.createComputePipeline(program, mixed);
+
+    // Then
+    EXPECT_EQ(pipeline, 0u);
+    EXPECT_EQ(silent, 0u);
+    EXPECT_EQ(why, "the arrays of a program are all in buffers or all in textures so far, and this one has both");
+    EXPECT_EQ(calls("gl.compileShader"), 0);
+}
+
+// Scenario: a program whose arrays are in textures has a plan but no pipeline yet
+//   Given a kernel that numbers an array, with no layout: the array is in a texture
+//   When a compute pipeline is asked for
+//   Then there is none, the reason says the device does not dispatch such a program yet,
+//     and nothing is compiled
+TEST_F(ComputeTest, AProgramInTexturesMakesNoPipelineYet) {
+    // Given
+    glcb::Device dev;
     const Kernel k = number();
     const Program program{{&k}};
     std::string why;
+    ASSERT_EQ(glcb::kernel::plan(program, Layout{}, dev.profile()).backend, glcb::kernel::Backend::Grid);
 
     // When
     const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{}, &why);
@@ -462,7 +487,7 @@ TEST_F(ComputeTest, AProgramThatCannotBePlannedMakesNoPipeline) {
     // Then
     EXPECT_EQ(pipeline, 0u);
     EXPECT_EQ(silent, 0u);
-    EXPECT_EQ(why, "only arrays in buffers are planned so far");
+    EXPECT_EQ(why, "the arrays of the program are in textures, and the device does not dispatch such a program yet");
     EXPECT_EQ(calls("gl.compileShader"), 0);
 }
 

@@ -9,6 +9,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -149,7 +150,8 @@ TEST_F(AngleExtensionsTest, CapabilitiesMatchWhatTheDriverOffers) {
 //   Given a device on ANGLE
 //   When each limit it reports is compared with what the driver answers
 //   Then they are the same numbers, and none is below the minimum of GLES 3.0
-//   And its profile carries them, with captures held to the targets a capture command takes
+//   And its profile carries them, with captures and draw buffers held to what a bind group writes
+//     and texture units to those the device tracks
 TEST_F(AngleExtensionsTest, LimitsAreTheDrivers) {
     // Given
     const glcb::Device dev;
@@ -174,6 +176,17 @@ TEST_F(AngleExtensionsTest, LimitsAreTheDrivers) {
     EXPECT_EQ(dev.profile().captures, 4u);
     EXPECT_EQ(dev.profile().attributes, uint32_t(vertexAttribs));
     EXPECT_EQ(dev.profile().blockBytes, uint32_t(uniformBlockSize));
+    GLint drawBuffers = 0, attachments = 0, textureUnits = 0;
+    glGetIntegerv(GL_MAX_DRAW_BUFFERS, &drawBuffers);
+    glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachments);
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &textureUnits);
+    EXPECT_EQ(dev.caps().drawBuffers, uint32_t(std::min(drawBuffers, attachments)));
+    EXPECT_EQ(dev.caps().textureUnits, uint32_t(textureUnits));
+    EXPECT_GE(std::min(drawBuffers, attachments), 4);
+    EXPECT_GE(textureUnits, 16);
+    EXPECT_EQ(dev.profile().drawBuffers, 4u);
+    EXPECT_EQ(dev.profile().fragmentUnits, 16u);
+    EXPECT_EQ(dev.profile().floatTargets, dev.caps().colorBufferFloat);
     GTEST_LOG_(INFO) << "captures " << tfSeparate << ", attributes " << vertexAttribs << ", block bytes " << uniformBlockSize;
 }
 
