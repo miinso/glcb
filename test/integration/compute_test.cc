@@ -1866,6 +1866,96 @@ TEST_F(ComputeTest, ABufferGatheredByAProgramInTexturesIsCopiedFirst) {
     }, from)) << trace(from);
 }
 
+// Scenario: a captured dispatch after one over textures does not run under that group's framebuffer
+//   Given a pass that numbers an array in a texture, then gathers that array back to front into a buffer
+//   When it is submitted
+//   Then the canvas is bound again between the triangle and the capture: WebGL2 refuses a draw that
+//     samples a texture of the bound framebuffer, with the rasterizer on or off
+//   And it is bound once: the end of the pass finds it done
+TEST_F(ComputeTest, ACapturedDispatchAfterOneOverTexturesFindsTheCanvasBound) {
+    // Given
+    glcb::Device dev;
+    const Kernel n = number(), r = reverse();
+    const Program numbers{{&n}}, reverses{{&r}};
+    const glcb::ComputePipelineId grid = dev.createComputePipeline(numbers, Layout{});
+    const glcb::ComputePipelineId feedback = dev.createComputePipeline(reverses, buffers(reverses));
+    const glcb::ArrayId inTexture = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId inBuffer = dev.createArray(u32, 8);
+    const glcb::BindGroupId gridGroup = dev.createBindGroup(grid, {}, {{"id", inTexture}});
+    std::string why;
+    const glcb::BindGroupId feedbackGroup = dev.createBindGroup(feedback, {}, {{"x", inBuffer}}, {{"x", inTexture}}, &why);
+    ASSERT_NE(feedbackGroup, 0u) << why;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(grid);
+    cb.setBindGroup(gridGroup);
+    cb.dispatch(8, 1);
+    cb.setComputePipeline(feedback);
+    cb.setBindGroup(feedbackGroup);
+    cb.dispatch(8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+        js("gl.beginTransformFeedback", GL_POINTS),
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"), from), 1) << trace(from);
+}
+
+// Scenario: a capture the application records after a dispatch over textures starts with the canvas bound
+//   Given a stream with a dispatch over textures and then a transform feedback capture of its own,
+//     whose program may sample the array the dispatch drew into
+//   When it is submitted in a compute pass
+//   Then the canvas is bound before the capture begins
+//   And a dispatch over textures after the capture binds its group's framebuffer again
+TEST_F(ComputeTest, ACaptureAfterADispatchOverTexturesStartsWithTheCanvasBound) {
+    // Given
+    glcb::Device dev;
+    glcb::Pipeline points;
+    points.program = 1;
+    points.topology = GL_POINTS;
+    points.depthTest = false;
+    const glcb::PipelineId capture = dev.createPipeline(points);
+    const Kernel n = number();
+    const Program numbers{{&n}};
+    const glcb::ComputePipelineId grid = dev.createComputePipeline(numbers, Layout{});
+    const glcb::ArrayId inTexture = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId gridGroup = dev.createBindGroup(grid, {}, {{"id", inTexture}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(grid);
+    cb.setBindGroup(gridGroup);
+    cb.dispatch(8, 1);
+    const glcb::TfTarget out[] = {{11, 0, 0}};
+    cb.beginTransformFeedback(capture, out, 1);
+    cb.setVertexArray(1);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    cb.dispatch(8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+        js("gl.beginTransformFeedback", GL_POINTS),
+        js("gl.drawArrays", GL_POINTS, 0, 4),
+        "gl.endTransformFeedback();",
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+    }, from)) << trace(from);
+}
+
 // Scenario: a compute pass over buffers still touches no framebuffer
 //   Given a pass over textures that was submitted, and other code that is said to have changed the bindings
 //   When a compute pass that dispatches a program over buffers is submitted

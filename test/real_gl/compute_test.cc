@@ -702,6 +702,53 @@ TEST_F(ComputeTest, ADispatchOverTexturesIsNotDisturbedByARasterPassAndGivesTheS
     glDisable(GL_DEPTH_TEST);
 }
 
+// Scenario: an array drawn in a texture is gathered into a buffer in the same pass
+//   Given the pipeline that numbers an array of 5000 uints in a texture
+//   And a pipeline over buffers that gathers that array back to front into a buffer
+//   When both are dispatched in one compute pass, the capture after the triangle
+//   Then the context reports no error: the capture does not sample a texture of the bound framebuffer
+//   And element i of the buffer holds (4999 - i) * 3 + 5
+TEST_F(ComputeTest, AnArrayDrawnInATextureIsGatheredIntoABufferInTheSamePass) {
+    // Given
+    constexpr uint32_t kCount = 5000;
+    glcb::Device dev;
+    const Kernel n = number();
+    Kernel back;
+    back.name = "back";
+    back.gather = {{"id", u32}};
+    back.out = {{"mirrored", u32}};
+    back.body = "s.mirrored = load_id(size_id() - 1 - gid);";
+    const Program numbers{{&n}}, mirrors{{&back}};
+    std::string why;
+    const glcb::ComputePipelineId grid = dev.createComputePipeline(numbers, Layout{}, &why);
+    ASSERT_NE(grid, 0u) << why;
+    const glcb::ComputePipelineId feedback = dev.createComputePipeline(mirrors, buffers(mirrors), &why);
+    ASSERT_NE(feedback, 0u) << why;
+    const glcb::ArrayId id = dev.createArray(u32, kCount, nullptr, Home::Texture);
+    const glcb::ArrayId mirrored = dev.createArray(u32, kCount);
+    const glcb::BindGroupId gridGroup = dev.createBindGroup(grid, {}, {{"id", id}}, &why);
+    ASSERT_NE(gridGroup, 0u) << why;
+    const glcb::BindGroupId feedbackGroup = dev.createBindGroup(feedback, {}, {{"mirrored", mirrored}}, {{"id", id}}, &why);
+    ASSERT_NE(feedbackGroup, 0u) << why;
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(grid);
+    cb.setBindGroup(gridGroup);
+    cb.dispatch(kCount, 1);
+    cb.setComputePipeline(feedback);
+    cb.setBindGroup(feedbackGroup);
+    cb.dispatch(kCount, 1);
+    dev.submit(computePass(), cb);
+    const GLenum dispatched = glGetError();
+
+    // Then
+    EXPECT_EQ(dispatched, GLenum(GL_NO_ERROR));
+    std::vector<uint32_t> want(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) want[i] = (kCount - 1 - i) * 3u + 5u;
+    EXPECT_EQ(read<uint32_t>(dev, mirrored), want);
+}
+
 // Scenario: arrays that live in textures are uploaded and gathered exactly
 //   Given 5000 elements of three floats and 5000 of three uints, each made in a texture with data,
 //     and 7 ivec2 and 9 floats made the same way: every kind of upload a context has to take
