@@ -25,6 +25,7 @@ WARNINGS = [
         ],
     )
     for name in [
+        "compute_test",
         "device_test",
         "extensions_test",
         "program_test",

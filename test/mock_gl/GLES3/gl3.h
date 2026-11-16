@@ -34,13 +34,13 @@ enum : unsigned {
     GL_FRONT = 0x404, GL_BACK = 0x405, GL_FRONT_AND_BACK = 0x408,
     GL_CULL_FACE = 0xB44, GL_DEPTH_TEST = 0xB71, GL_BLEND = 0xBE2,
     GL_POLYGON_OFFSET_FILL = 0x8037, GL_RASTERIZER_DISCARD = 0x8C89,
-    GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405,
+    GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405, GL_INT = 0x1404, GL_FLOAT = 0x1406,
     GL_TEXTURE_2D = 0xDE1, GL_TEXTURE_CUBE_MAP = 0x8513, GL_TEXTURE0 = 0x84C0,
     GL_UNIFORM_BUFFER = 0x8A11, GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34,
     GL_MAX_VERTEX_ATTRIBS = 0x8869, GL_MAX_UNIFORM_BLOCK_SIZE = 0x8A30,
     GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS = 0x8C8B,
     GL_COPY_WRITE_BUFFER = 0x8F37, GL_TRANSFORM_FEEDBACK_BUFFER = 0x8C8E,
-    GL_STREAM_DRAW = 0x88E0, GL_FRAMEBUFFER = 0x8D40,
+    GL_ARRAY_BUFFER = 0x8892, GL_STREAM_DRAW = 0x88E0, GL_DYNAMIC_COPY = 0x88EA, GL_FRAMEBUFFER = 0x8D40,
     GL_COLOR_BUFFER_BIT = 0x4000, GL_DEPTH_BUFFER_BIT = 0x100,
     GL_DEPTH_ATTACHMENT = 0x8D00, GL_DEPTH = 0x1801,
     GL_QUERY_RESULT = 0x8866, GL_QUERY_RESULT_AVAILABLE = 0x8867,
@@ -73,6 +73,8 @@ struct MockGl {
 
     // Buffers: the first one a device creates (its frame UBO) is B[99].
     unsigned nextBuffer = 99;
+    // Vertex arrays a device creates count up from V[50]; lower ids are the application's.
+    unsigned nextVertexArray = 50;
 
     // Fences and readback.
     unsigned nextSync = 1;
@@ -277,7 +279,23 @@ inline void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) { mockgl::l
 inline void glClearDepthf(GLfloat d) { mockgl::log("gl.clearDepth(%.9g);", double(d)); }
 inline void glClear(GLbitfield m) { mockgl::log("gl.clear(%u);", m); }
 inline void glInvalidateFramebuffer(GLenum t, GLsizei, const GLenum* a) { mockgl::log("gl.invalidateFramebuffer(%u,[%u]);", t, *a); }
+inline void glGenVertexArrays(GLsizei n, GLuint* v) {
+    for (GLsizei i = 0; i < n; ++i) {
+        v[i] = g_gl.nextVertexArray++;
+        mockgl::log("V[%u]=gl.createVertexArray();", v[i]);
+    }
+}
+inline void glDeleteVertexArrays(GLsizei n, const GLuint* v) {
+    for (GLsizei i = 0; i < n; ++i) mockgl::log("gl.deleteVertexArray(V[%u]);", v[i]);
+}
 inline void glBindVertexArray(GLuint v) { mockgl::log("gl.bindVertexArray(V[%u]);", v); }
+inline void glEnableVertexAttribArray(GLuint i) { mockgl::log("gl.enableVertexAttribArray(%u);", i); }
+inline void glVertexAttribPointer(GLuint i, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void* offset) {
+    mockgl::log("gl.vertexAttribPointer(%u,%d,%u,%s,%d,%d);", i, size, type, normalized ? "true" : "false", stride, int(uintptr_t(offset)));
+}
+inline void glVertexAttribIPointer(GLuint i, GLint size, GLenum type, GLsizei stride, const void* offset) {
+    mockgl::log("gl.vertexAttribIPointer(%u,%d,%u,%d,%d);", i, size, type, stride, int(uintptr_t(offset)));
+}
 inline void glBindBuffer(GLenum t, GLuint b) { mockgl::log("gl.bindBuffer(%u,B[%u]);", t, b); }
 inline void glBufferData(GLenum t, GLsizeiptr n, const void* d, GLenum u) {
     if (d) mockgl::log("gl.bufferData(%u,%s,%u);", t, mockgl::bytes(d, size_t(n)).c_str(), u);

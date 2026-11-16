@@ -35,9 +35,12 @@
 // vertex attribute at location i, output j is captured into target j, and
 // one uniform block, glcb_Params on slot kParamsSlot, holds
 //
-//   ivec4 launch;        // y: the first vertex of the draw (gid = gl_VertexID - y)
+//   ivec4 launch;        // a Launch: x elements, y the first vertex of the draw
+//                        // (gid = gl_VertexID - y), z the row length, w the step
 //   P<k>_<kernel> k<k>;  // per kernel k that has parameters: a std140 struct of
 //                        // Plan::paramSizes[k] bytes, each starting on a multiple of 16
+//
+// beginBlock() and appendParams() lay those bytes out for one dispatch.
 //
 // A fused program is not bit-identical to its kernels run one by one: the
 // compiler rearranges arithmetic across their bodies.
@@ -54,6 +57,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -102,10 +106,18 @@ struct Profile {
 
 enum class Backend : uint8_t { None, Feedback };
 
+// The arrays a program reads and writes, each once, in the order its kernels
+// first name them. A Layout follows these lists.
+struct Arrays {
+    std::vector<Var> in, out;
+};
+
 struct Plan {
     Backend backend = Backend::None;
     ProgramDesc desc;
+    Arrays arrays;                     // input i is attribute i, output j is capture j
     std::vector<uint32_t> paramSizes;  // per kernel: bytes of its std140 parameter struct
+    uint32_t blockBytes = 0;           // bytes of glcb_Params: the launch, then the parameter structs
     std::string why;                   // for Backend::None
 };
 
@@ -139,11 +151,29 @@ inline Std140 std140(const std::vector<Var>& members) {
     return at;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
-// The arrays a program reads and writes, each once, in the order its kernels
-// first name them. A Layout follows these lists.
-struct Arrays {
-    std::vector<Var> in, out;
+// The first member of glcb_Params: what one dispatch runs over.
+struct Launch {
+    int32_t count = 0;  // elements
+    int32_t first = 0;  // the first vertex of the draw
+    int32_t width = 0;  // elements in a row, for a kernel that works on a grid
+    int32_t iter = 0;   // which step this is, when a dispatch is repeated
 };
+
+// Starts the bytes of glcb_Params for one dispatch. `block` is reused: what
+// it held is dropped, its capacity is kept.
+inline void beginBlock(std::vector<uint8_t>& block, const Launch& launch) {
+    block.resize(sizeof launch);
+    std::memcpy(block.data(), &launch, sizeof launch);
+}
+
+// Appends one kernel's parameter struct on the next multiple of 16 and pads
+// it with zeros to a multiple of 16, as std140 lays out a struct member.
+inline void appendParams(std::vector<uint8_t>& block, const void* params, uint32_t size) {
+    if (size == 0) return;
+    const size_t at = block.size();
+    block.resize(at + (size_t(size) + 15u) / 16u * 16u, 0);
+    std::memcpy(block.data() + at, params, size);
+}
 
 namespace detail {
 
@@ -297,7 +327,9 @@ inline Plan plan(const Program& program, const Layout& layout, const Profile& pr
     }
 
     p.backend = Backend::Feedback;
+    p.arrays = e.arrays;
     p.paramSizes = paramSizes;
+    p.blockBytes = blockBytes;
     p.desc.vertex = detail::feedbackSource(program, e);
     p.desc.fragment = shader::fragmentSource();
     for (size_t j = 0; j < e.arrays.out.size(); ++j) p.desc.varyings.push_back("glcb_o" + std::to_string(j));

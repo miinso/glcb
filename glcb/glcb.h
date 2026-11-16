@@ -49,6 +49,15 @@
 //   glcb::PassDesc compute; compute.raster = false;    // no framebuffer touched
 //   dev.submit(compute, cb);
 //
+// Kernels (kernel.h) run through a compute pipeline. The device owns the
+// arrays; a bind group says which array is which of the program's names:
+//   glcb::ArrayId pos[2] = {dev.createArray(vec4, n, initial), dev.createArray(vec4, n)};
+//   glcb::ComputePipelineId step = dev.createComputePipeline(program, layout);   // 0 + reason if refused
+//   glcb::BindGroupId there = dev.createBindGroup(step, {{"pos", pos[0]}}, {{"pos", pos[1]}});
+//   cb.setComputePipeline(step);
+//   cb.setBindGroup(there);
+//   cb.dispatch(n, 1, StepParams{dt});                 // one std140 struct per kernel with parameters
+//
 // Readback never waits for the GPU: the request copies into a staging buffer
 // and leaves a fence; a later submit fetches the bytes once it has signaled.
 //   cb.readBuffer(0, bufB, 0, bytes);                  // or cb.readPixels(slot, x, y, w, h)
@@ -89,6 +98,7 @@
 #include <cstring>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace glcb {
@@ -207,6 +217,18 @@ struct Pipeline {
 // ECS component while the component storage moves around.
 using PipelineId = uint32_t;
 
+// Indices into the Device's compute tables. 0 is "none": what a refused
+// creation returns, and a dispatch through it does nothing.
+using ArrayId = uint32_t;
+using ComputePipelineId = uint32_t;
+using BindGroupId = uint32_t;
+
+// Which array stands for one of a program's names (kernel::Plan::arrays).
+struct Bind {
+    const char* name;
+    ArrayId array;
+};
+
 // ---------------------------------------------------------------- commands
 
 struct PassDesc {
@@ -230,6 +252,7 @@ enum class Op : uint32_t {
     SetPipeline, SetViewport, SetVertexArray, BindUniforms, BindTexture,
     Draw, DrawIndexed, MultiDrawIndexed, UpdateBuffer, BeginTF, EndTF,
     ReadBuffer, ReadPixels,
+    SetComputePipeline, SetBindGroup, Dispatch,
 };
 
 namespace cmd {
@@ -246,6 +269,9 @@ struct BeginTF          { PipelineId pipeline = 0; uint32_t count = 0, discard =
 struct EndTF            { uint32_t unused; };
 struct ReadBuffer       { uint32_t slot; GLuint buffer; uint32_t offset, size; };
 struct ReadPixels       { uint32_t slot; int32_t x, y, w, h; };
+struct SetComputePipeline { ComputePipelineId id; };
+struct SetBindGroup     { BindGroupId id; };
+struct Dispatch         { uint32_t count, offset, size; };  // glcb_Params at offset in the frame UBO
 }  // namespace cmd
 
 // Bytes per index for a GL index type.
@@ -351,6 +377,25 @@ public:
         push(Op::ReadPixels, cmd::ReadPixels{slot, x, y, w, h});
     }
 
+    // The pipeline and the bind group the dispatches that follow run with.
+    // Either may come first; nothing is bound until a dispatch.
+    void setComputePipeline(ComputePipelineId id) { push(Op::SetComputePipeline, cmd::SetComputePipeline{id}); }
+    void setBindGroup(BindGroupId id) { push(Op::SetBindGroup, cmd::SetBindGroup{id}); }
+    // Runs the pipeline's kernels over x * y elements, gid counting along the
+    // rows of x. `params` are the parameter structs of the kernels that have
+    // parameters, in the program's order, each laid out as std140 does.
+    template <class... P>
+    void dispatch(uint32_t x, uint32_t y, const P&... params) {
+        static_assert((std::is_trivially_copyable<P>::value && ...), "kernel parameters must be POD");
+        kernel::Launch launch;
+        launch.count = int32_t(x * y);
+        launch.width = int32_t(x);
+        kernel::beginBlock(block_, launch);
+        (kernel::appendParams(block_, &params, uint32_t(sizeof(P))), ...);
+        const uint32_t size = uint32_t(block_.size());
+        push(Op::Dispatch, cmd::Dispatch{x * y, uniforms_.put(block_.data(), size), size});
+    }
+
 private:
     friend class Device;
 
@@ -359,6 +404,7 @@ private:
 
     Stream cmds_;
     UniformArena uniforms_;  // offsets are relative to this arena until submit
+    std::vector<uint8_t> block_;  // the dispatch being recorded
 };
 
 // ---------------------------------------------------------------- executor
@@ -403,6 +449,8 @@ public:
             for (GLsync sync : r.sync)
                 if (sync) glDeleteSync(sync);
         }
+        for (size_t i = 1; i < arrays_.size(); ++i) glDeleteBuffers(1, &arrays_[i].buffer);
+        for (size_t i = 1; i < bindGroups_.size(); ++i) glDeleteVertexArrays(1, &bindGroups_[i].vao);
         programs_.forEach([](GLuint p) { glDeleteProgram(p); });  // LCOV_EXCL_BR_LINE: unwinding only
     }  // LCOV_EXCL_BR_LINE: unwinding only
     // Sole owner of its GL objects: neither copied nor moved.
@@ -435,6 +483,100 @@ public:
     [[nodiscard]] PipelineId createPipeline(const Pipeline& p) {
         pipelines_.push_back(p);
         return PipelineId(pipelines_.size() - 1);
+    }
+
+    // `count` elements of `type`, tightly packed in a buffer the device owns:
+    // 4 bytes per lane. `data` fills it; without data the contents are zeros
+    // under WebGL2 and undefined on native GLES until a dispatch writes them.
+    [[nodiscard]] ArrayId createArray(kernel::Type type, uint32_t count, const void* data = nullptr) {
+        Array a;
+        a.type = type;
+        a.count = count;
+        glGenBuffers(1, &a.buffer);
+        // What a WebGL2 buffer is bound as first decides what it may hold:
+        // vertex data here, so it can never become an index buffer.
+        glBindBuffer(GL_ARRAY_BUFFER, a.buffer);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(count) * 4 * type.lanes, data, GL_DYNAMIC_COPY);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);  // a capture target may be bound nowhere else
+        s_.arrayBuffer.set(0);
+        arrays_.push_back(a);
+        return ArrayId(arrays_.size() - 1);
+    }
+    // The array's GL buffer, to draw from as a vertex buffer or to read back
+    // with CommandBuffer::readBuffer, and its size in bytes.
+    GLuint buffer(ArrayId id) const { return arrays_[id].buffer; }
+    uint32_t bytes(ArrayId id) const { return arrays_[id].count * 4u * arrays_[id].type.lanes; }
+
+    // Plans the program for this context and builds it. Returns 0, with the
+    // reason in `why`, when the program cannot be planned (kernel::plan) or
+    // does not compile and link.
+    [[nodiscard]] ComputePipelineId createComputePipeline(const kernel::Program& program, const kernel::Layout& layout,
+                                                          std::string* why = nullptr) {
+        kernel::Plan plan = kernel::plan(program, layout, profile());
+        if (plan.backend == kernel::Backend::None) {
+            if (why) *why = plan.why;
+            return 0;
+        }
+        const GLuint built = this->program(plan.desc, why);
+        if (!built) return 0;
+        ComputePipeline made;
+        made.program = built;
+        made.arrays = std::move(plan.arrays);
+        made.blockBytes = plan.blockBytes;
+        computePipelines_.push_back(std::move(made));
+        return ComputePipelineId(computePipelines_.size() - 1);
+    }
+
+    // Binds arrays to the names the pipeline's program reads (`in`) and writes
+    // (`out`), in any order. Returns 0, with the reason in `why`, unless every
+    // name has an array of its type and no array is both read and written:
+    // WebGL2 refuses a capture into a buffer the same draw reads.
+    [[nodiscard]] BindGroupId createBindGroup(ComputePipelineId pipeline, const std::vector<Bind>& in,
+                                              const std::vector<Bind>& out, std::string* why = nullptr) {
+        std::string reason = pipeline ? "" : "the pipeline was refused";
+        std::vector<ArrayId> ins, outs;
+        if (reason.empty()) {
+            const kernel::Arrays& wanted = computePipelines_[pipeline].arrays;
+            reason = resolve(wanted.in, in, "reads", ins);
+            if (reason.empty()) reason = resolve(wanted.out, out, "writes", outs);
+            for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
+                if (std::find(ins.begin(), ins.end(), outs[j]) != ins.end())
+                    reason = wanted.out[j].name +
+                             " is written into an array the same dispatch reads; write to a second array and swap";
+        }
+        if (!reason.empty()) {
+            if (why) *why = reason;
+            return 0;
+        }
+
+        BindGroup g;
+        g.pipeline = pipeline;
+        g.outs = uint32_t(outs.size());
+        for (size_t j = 0; j < outs.size(); ++j) {
+            g.out[j] = arrays_[outs[j]].buffer;
+            g.count = std::min(g.count, arrays_[outs[j]].count);
+        }
+        glGenVertexArrays(1, &g.vao);
+        glBindVertexArray(g.vao);
+        for (size_t i = 0; i < ins.size(); ++i) {
+            const Array& a = arrays_[ins[i]];
+            g.count = std::min(g.count, a.count);
+            glBindBuffer(GL_ARRAY_BUFFER, a.buffer);
+            s_.arrayBuffer.set(a.buffer);
+            glEnableVertexAttribArray(GLuint(i));
+            if (a.type.scalar == kernel::Scalar::F32) {
+                glVertexAttribPointer(GLuint(i), a.type.lanes, GL_FLOAT, GL_FALSE, 0, nullptr);
+            } else {  // an integer attribute set with the float call would be converted
+                const GLenum type = a.type.scalar == kernel::Scalar::I32 ? GL_INT : GL_UNSIGNED_INT;
+                glVertexAttribIPointer(GLuint(i), a.type.lanes, type, 0, nullptr);
+            }
+        }
+        releaseArrayBuffer();
+        // Not left bound: an element buffer bound by other code would land in it.
+        glBindVertexArray(0);
+        s_.vao.set(0);
+        bindGroups_.push_back(g);
+        return BindGroupId(bindGroups_.size() - 1);
     }
 
     // Clip-space depth in [0,1] instead of [-1,1]: what reverse-Z needs.
@@ -510,7 +652,51 @@ private:
         Cached<TextureBinding> texture[kUnits];
         Cached<GLuint> sampler[kUnits];
         Cached<BufferRange> uniform[kSlots];
+        Cached<GLuint> arrayBuffer;  // the generic GL_ARRAY_BUFFER binding, not a vertex array's
     };
+    struct Array {
+        GLuint buffer = 0;
+        kernel::Type type{kernel::Scalar::F32, 1};
+        uint32_t count = 0;
+    };
+    struct ComputePipeline {
+        GLuint program = 0;
+        kernel::Arrays arrays;
+        uint32_t blockBytes = 0;
+    };
+    struct BindGroup {
+        ComputePipelineId pipeline = 0;
+        GLuint vao = 0;  // reads the inputs: input i is attribute i
+        GLuint out[kMaxTfTargets] = {0, 0, 0, 0};
+        uint32_t outs = 0;
+        uint32_t count = UINT32_MAX;  // elements of the smallest array
+    };
+
+    // The arrays bound to the names in `wanted`, in that order, or why not.
+    std::string resolve(const std::vector<kernel::Var>& wanted, const std::vector<Bind>& given, const char* verb,
+                        std::vector<ArrayId>& ids) const {
+        for (const Bind& b : given)
+            if (kernel::detail::find(wanted, b.name) == wanted.size())
+                return std::string(b.name) + " is not an array the program " + verb;
+        for (const kernel::Var& v : wanted) {
+            const auto bound = std::find_if(given.begin(), given.end(), [&](const Bind& b) { return v.name == b.name; });
+            if (bound == given.end()) return "no array is bound to " + v.name + ", which the program " + verb;
+            const kernel::Type held = arrays_[bound->array].type;
+            if (held.scalar != v.type.scalar || held.lanes != v.type.lanes)
+                return v.name + " is " + kernel::glslType(v.type) + " in the program and the array bound to it holds " +
+                       kernel::glslType(held);
+            ids.push_back(bound->array);
+        }
+        return "";
+    }
+    void releaseArrayBuffer() {
+        if (s_.arrayBuffer.set(0)) glBindBuffer(GL_ARRAY_BUFFER, 0);
+    }
+    void releaseCopyWrite() {
+        if (!copyWriteBound_) return;
+        glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+        copyWriteBound_ = false;
+    }
     struct Timer {
         GLuint q[kRing] = {0, 0, 0, 0};
         Ring<kRing> pending;  // queries awaiting a result
@@ -662,6 +848,8 @@ private:
         GLenum indexType = GL_UNSIGNED_INT;
         bool capturing = false, discarding = false;  // inside begin/endTransformFeedback
         uint32_t targets = 0;
+        ComputePipelineId compute = 0;
+        BindGroupId group = 0;
     };
 
     void exec(const CommandBuffer& cb, uint32_t uboBase) {
@@ -683,6 +871,9 @@ private:
             case Op::EndTF:            on(ctx, r.as<cmd::EndTF>()); break;
             case Op::ReadBuffer:       on(ctx, r.as<cmd::ReadBuffer>()); break;
             case Op::ReadPixels:       on(ctx, r.as<cmd::ReadPixels>()); break;
+            case Op::SetComputePipeline: ctx.compute = r.as<cmd::SetComputePipeline>().id; break;
+            case Op::SetBindGroup:     ctx.group = r.as<cmd::SetBindGroup>().id; break;
+            case Op::Dispatch:         on(ctx, r.as<cmd::Dispatch>()); break;
             }
         }
         assert(!ctx.capturing && "stream ended inside transform feedback");
@@ -759,10 +950,7 @@ private:
         assert((ctx.pipe->topology == GL_POINTS || ctx.pipe->topology == GL_LINES || ctx.pipe->topology == GL_TRIANGLES) &&
                "transform feedback needs POINTS, LINES or TRIANGLES");
         apply(*ctx.pipe);
-        if (copyWriteBound_) {  // a stale binding of a target would fail the draw
-            glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
-            copyWriteBound_ = false;
-        }
+        releaseCopyWrite();  // a stale binding of a target would fail the draw
         for (uint32_t i = 0; i < c.count; ++i) {
             const TfTarget& t = c.targets[i];
             if (t.size) glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, i, t.buffer, t.offset, t.size);
@@ -804,6 +992,31 @@ private:
         glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
         fence(r, i);
     }
+    // One captured draw of points with the rasterizer off: vertex i is element
+    // i, the group's vertex array feeds the inputs, the outputs are captured.
+    void on(Replay& ctx, const cmd::Dispatch& c) {
+        assert(!ctx.capturing && "dispatch inside transform feedback");
+        if (ctx.compute == 0 || ctx.group == 0) return;  // refused when it was created: nothing to run
+        const ComputePipeline& p = computePipelines_[ctx.compute];
+        const BindGroup& g = bindGroups_[ctx.group];
+        assert(g.pipeline == ctx.compute && "the bind group was made for another pipeline");
+        assert(c.size == p.blockBytes && "a dispatch takes one parameter struct per kernel that has parameters");
+        assert(c.count <= g.count && "a dispatch is no larger than its smallest array");
+        if (s_.program.set(p.program)) glUseProgram(p.program);
+        on(ctx, cmd::BindUniforms{kernel::kParamsSlot, 0, c.offset, c.size});
+        if (s_.vao.set(g.vao)) glBindVertexArray(g.vao);
+        // WebGL2 fails the draw if a target is bound anywhere else as well.
+        releaseCopyWrite();
+        releaseArrayBuffer();
+        for (uint32_t j = 0; j < g.outs; ++j) glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, j, g.out[j]);
+        glEnable(GL_RASTERIZER_DISCARD);
+        glBeginTransformFeedback(GL_POINTS);
+        glDrawArrays(GL_POINTS, 0, GLsizei(c.count));
+        glEndTransformFeedback();
+        glDisable(GL_RASTERIZER_DISCARD);
+        // Unbind so the outputs can be the next dispatch's inputs.
+        for (uint32_t j = 0; j < g.outs; ++j) glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, j, 0);
+    }
     void assertIndexedDraw(const Replay& ctx) const {
         assert(ctx.pipe && "draw before setPipeline in this stream");
         assert(raster_ && "indexed draw outside a raster pass");
@@ -815,6 +1028,10 @@ private:
     Caps caps_;
     State s_;
     std::vector<Pipeline> pipelines_;
+    // Entry 0 of each compute table is the "none" its id type promises.
+    std::vector<Array> arrays_ = std::vector<Array>(1);
+    std::vector<ComputePipeline> computePipelines_ = std::vector<ComputePipeline>(1);
+    std::vector<BindGroup> bindGroups_ = std::vector<BindGroup>(1);
     KeyedCache<GLuint> programs_;
     GLuint frameUbo_ = 0;
     std::vector<uint8_t> scratch_;
