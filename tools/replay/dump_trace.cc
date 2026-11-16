@@ -12,10 +12,12 @@
 // 2x1 block of pixels are read back; the mock's fences signal at once, so the
 // trace fetches each staging buffer on the submit after its request.
 //
-// The same compute pass also dispatches two kernel programs through compute
-// pipelines: one numbers an array, one ping-pongs an array there and back with
-// a parameter of its own each way. Their arrays and vertex arrays are the
-// device's, so the trace creates them; COMPUTE tells the page which they are.
+// The same compute pass also dispatches three kernel programs through compute
+// pipelines: one numbers an array, one gathers that array back to front (so
+// the device copies the buffer the first just captured into a texture), one
+// ping-pongs an array there and back with a parameter of its own each way.
+// Their arrays, vertex arrays and textures are the device's, so the trace
+// creates them; COMPUTE tells the page which they are.
 #include "glcb/glcb_flecs.h"
 #include "glcb/shader.h"
 
@@ -109,18 +111,26 @@ int main(int argc, char** argv) {
     grow.in = grow.out = {{"x", {Scalar::F32, 1}}};
     grow.params = {{"k", {Scalar::F32, 1}}};
     grow.body = "s.x = s.x * P.k + float(gid);";
+    glcb::kernel::Kernel mirror;
+    mirror.name = "mirror";
+    mirror.gather = {{"id", {Scalar::U32, 1}}};
+    mirror.out = {{"back", {Scalar::U32, 1}}};
+    mirror.body = "s.back = load_id(size_id() - 1 - gid);";
     const glcb::kernel::Layout oneOut{{}, {glcb::kernel::Home::Buffer}};
     const glcb::kernel::Layout oneEach{{glcb::kernel::Home::Buffer}, {glcb::kernel::Home::Buffer}};
     const glcb::ComputePipelineId pNumber = dev.createComputePipeline({{&number}}, oneOut);
     const glcb::ComputePipelineId pGrow = dev.createComputePipeline({{&grow}}, oneEach);
+    const glcb::ComputePipelineId pMirror = dev.createComputePipeline({{&mirror}}, oneOut);
     constexpr uint32_t kElements = 16;
     const glcb::ArrayId ids = dev.createArray({Scalar::U32, 1}, kElements);
     const glcb::ArrayId x0 = dev.createArray({Scalar::F32, 1}, kElements);
     const glcb::ArrayId x1 = dev.createArray({Scalar::F32, 1}, kElements);
+    const glcb::ArrayId mirrored = dev.createArray({Scalar::U32, 1}, kElements);
     const glcb::BindGroupId gNumber = dev.createBindGroup(pNumber, {}, {{"id", ids}});
+    const glcb::BindGroupId gMirror = dev.createBindGroup(pMirror, {}, {{"back", mirrored}}, {{"id", ids}});
     const glcb::BindGroupId gThere = dev.createBindGroup(pGrow, {{"x", x0}}, {{"x", x1}});
     const glcb::BindGroupId gBack = dev.createBindGroup(pGrow, {{"x", x1}}, {{"x", x0}});
-    if (!gNumber || !gThere || !gBack) {
+    if (!gNumber || !gMirror || !gThere || !gBack) {
         std::fprintf(stderr, "a compute pipeline or bind group was refused\n");
         return 1;
     }
@@ -171,6 +181,9 @@ int main(int argc, char** argv) {
         cb.setComputePipeline(pNumber);
         cb.setBindGroup(gNumber);
         cb.dispatch(kElements, 1);
+        cb.setComputePipeline(pMirror);
+        cb.setBindGroup(gMirror);
+        cb.dispatch(kElements, 1);
         cb.setComputePipeline(pGrow);
         cb.setBindGroup(gThere);
         cb.dispatch(kElements, 1, Grow{2.0f, {}});
@@ -199,7 +212,7 @@ int main(int argc, char** argv) {
 
     std::ofstream js(argv[1]);
     js << "const COMPUTE = {elements: " << kElements << ", ids: " << dev.buffer(ids) << ", x0: " << dev.buffer(x0)
-       << ", x1: " << dev.buffer(x1) << "};\n";
+       << ", x1: " << dev.buffer(x1) << ", mirrored: " << dev.buffer(mirrored) << "};\n";
     js << "const SETUP = [\n";
     for (size_t i = 0; i < setupEnd; ++i) js << "  " << jsString(g_log[i]) << ",\n";
     js << "];\nconst FRAMES = [\n";

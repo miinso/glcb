@@ -53,6 +53,13 @@ enum : unsigned {
     GL_INTERLEAVED_ATTRIBS = 0x8C8C, GL_SEPARATE_ATTRIBS = 0x8C8D,
     GL_INVALID_INDEX = 0xFFFFFFFFu,
     GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
+    GL_MAX_TEXTURE_SIZE = 0xD33, GL_PIXEL_UNPACK_BUFFER = 0x88EC, GL_STATIC_DRAW = 0x88E4,
+    GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801, GL_NEAREST = 0x2600,
+    GL_RED = 0x1903, GL_RG = 0x8227, GL_RGB = 0x1907,
+    GL_RED_INTEGER = 0x8D94, GL_RG_INTEGER = 0x8228, GL_RGB_INTEGER = 0x8D98, GL_RGBA_INTEGER = 0x8D99,
+    GL_R32F = 0x822E, GL_RG32F = 0x8230, GL_RGB32F = 0x8815, GL_RGBA32F = 0x8814,
+    GL_R32I = 0x8235, GL_RG32I = 0x823B, GL_RGB32I = 0x8D83, GL_RGBA32I = 0x8D82,
+    GL_R32UI = 0x8236, GL_RG32UI = 0x823C, GL_RGB32UI = 0x8D71, GL_RGBA32UI = 0x8D70,
 };
 
 // What the fake context supports and how its queries answer.
@@ -69,12 +76,15 @@ struct MockGl {
     int uboAlign = 256;
     // Limits, at the minimum GLES 3.0 allows.
     int maxTfSeparate = 4, maxVertexAttribs = 16, maxUniformBlockSize = 16384, maxVertexTextureUnits = 16;
+    int maxTextureSize = 2048;
     unsigned nextQuery = 500;
 
     // Buffers: the first one a device creates (its frame UBO) is B[99].
     unsigned nextBuffer = 99;
     // Vertex arrays a device creates count up from V[50]; lower ids are the application's.
     unsigned nextVertexArray = 50;
+    // So do its textures, from T[80].
+    unsigned nextTexture = 80;
 
     // Fences and readback.
     unsigned nextSync = 1;
@@ -137,6 +147,7 @@ inline void glGetIntegerv(GLenum pname, GLint* v) {
     else if (pname == GL_MAX_VERTEX_ATTRIBS) *v = g_gl.maxVertexAttribs;
     else if (pname == GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS) *v = g_gl.maxVertexTextureUnits;
     else if (pname == GL_MAX_UNIFORM_BLOCK_SIZE) *v = g_gl.maxUniformBlockSize;
+    else if (pname == GL_MAX_TEXTURE_SIZE) *v = g_gl.maxTextureSize;
     else if (pname == 0x8FBB /* GL_GPU_DISJOINT_EXT */) *v = g_gl.gpuDisjoint;
     else if (pname == GL_NUM_EXTENSIONS) *v = GLint(g_gl.extensions.size());
     else if (pname == 0x93A9 /* GL_NUM_REQUESTABLE_EXTENSIONS_ANGLE */) *v = GLint(g_gl.requestable.size());
@@ -308,6 +319,21 @@ inline void glBindBufferBase(GLenum t, GLuint s, GLuint b) { mockgl::log("gl.bin
 inline void glActiveTexture(GLenum u) { mockgl::log("gl.activeTexture(%u);", u); }
 inline void glBindTexture(GLenum t, GLuint x) { mockgl::log("gl.bindTexture(%u,T[%u]);", t, x); }
 inline void glBindSampler(GLuint u, GLuint s) { mockgl::log("gl.bindSampler(%u,S[%u]);", u, s); }
+inline void glGenTextures(GLsizei n, GLuint* t) {
+    for (GLsizei i = 0; i < n; ++i) {
+        t[i] = g_gl.nextTexture++;
+        mockgl::log("T[%u]=gl.createTexture();", t[i]);
+    }
+}
+inline void glDeleteTextures(GLsizei n, const GLuint* t) {
+    for (GLsizei i = 0; i < n; ++i) mockgl::log("gl.deleteTexture(T[%u]);", t[i]);
+}
+inline void glTexStorage2D(GLenum t, GLsizei levels, GLenum format, GLsizei w, GLsizei h) { mockgl::log("gl.texStorage2D(%u,%d,%u,%d,%d);", t, levels, format, w, h); }
+inline void glTexParameteri(GLenum t, GLenum name, GLint value) { mockgl::log("gl.texParameteri(%u,%u,%d);", t, name, value); }
+// Only from a pixel unpack buffer: `pixels` is the offset into it.
+inline void glTexSubImage2D(GLenum t, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* pixels) {
+    mockgl::log("gl.texSubImage2D(%u,%d,%d,%d,%d,%d,%u,%u,%d);", t, level, x, y, w, h, format, type, int(uintptr_t(pixels)));
+}
 inline void glDrawArrays(GLenum m, GLint f, GLsizei c) { mockgl::log("gl.drawArrays(%u,%d,%d);", m, f, c); }
 inline void glDrawArraysInstanced(GLenum m, GLint f, GLsizei c, GLsizei n) { mockgl::log("gl.drawArraysInstanced(%u,%d,%d,%d);", m, f, c, n); }
 inline void glDrawElements(GLenum m, GLsizei c, GLenum t, const void* o) { mockgl::log("gl.drawElements(%u,%d,%u,%d);", m, c, t, int(uintptr_t(o))); }

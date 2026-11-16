@@ -71,9 +71,11 @@ try {
     red: '255,0,0,255', green: '0,255,0,255', blue: '0,0,255,255',
     wireInside: '128,64,191,255',               // clear colour shows through the wireframe
     wireDiagonal: '255,255,255,255',
-    // The compute pipelines: element i numbered i * 3 + 5, and x = i + 1
-    // grown there (x * 2 + i) and back (x * 0.5 + i).
+    // The compute pipelines: element i numbered i * 3 + 5, those numbers
+    // gathered back to front, and x = i + 1 grown there (x * 2 + i) and back
+    // (x * 0.5 + i).
     ids: Array.from({length: COMPUTE.elements}, (_, i) => i * 3 + 5).join(','),
+    mirrored: Array.from({length: COMPUTE.elements}, (_, i) => (COMPUTE.elements - 1 - i) * 3 + 5).join(','),
     grown: Array.from({length: COMPUTE.elements}, (_, i) => 2.5 * i + 1).join(','),
   };
   const fetch32 = (id, View) => {
@@ -87,8 +89,10 @@ try {
     // Wipe the results so every frame has to reproduce them.
     gl.bindBuffer(gl.ARRAY_BUFFER, B[11]);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(12));
-    gl.bindBuffer(gl.ARRAY_BUFFER, B[COMPUTE.ids]);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint32Array(COMPUTE.elements));
+    for (const id of [COMPUTE.ids, COMPUTE.mirrored]) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, B[id]);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint32Array(COMPUTE.elements));
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, B[COMPUTE.x0]);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, Float32Array.from({length: COMPUTE.elements}, (_, i) => i + 1));
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
@@ -102,7 +106,8 @@ try {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     const got = {feedback: Array.from(fb).join(','), red: pixel(16, 16), green: pixel(48, 16), blue: pixel(16, 48),
                  wireInside: pixel(56, 40), wireDiagonal: pixel(48, 48),
-                 ids: fetch32(COMPUTE.ids, Uint32Array), grown: fetch32(COMPUTE.x0, Float32Array)};
+                 ids: fetch32(COMPUTE.ids, Uint32Array), mirrored: fetch32(COMPUTE.mirrored, Uint32Array),
+                 grown: fetch32(COMPUTE.x0, Float32Array)};
     const bad = Object.keys(want).filter(k => got[k] !== want[k]).map(k => k + '=' + got[k]);
     if (errors || bad.length) ok = false;
     log.push('frame ' + f + ': ' + lines.length + ' calls, ' + errors + ' GL errors, ' +

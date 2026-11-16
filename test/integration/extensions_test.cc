@@ -126,6 +126,21 @@ TEST_F(ExtensionsTest, ReportsTheUnitsGathersArePlannedAgainst) {
     EXPECT_EQ(narrow.profile().vertexUnits, 8u);
 }
 
+// Scenario: the device reports how large a texture may be
+//   Given a context whose textures may be 8192 texels a side
+//   When a device is created
+//   Then its capabilities carry that number
+TEST_F(ExtensionsTest, ReportsTheLargestTextureSide) {
+    // Given
+    g_gl.maxTextureSize = 8192;
+
+    // When
+    const glcb::Device dev;
+
+    // Then
+    EXPECT_EQ(dev.caps().textureSize, 8192u);
+}
+
 // Scenario: WEBGL_multi_draw collapses sub-draws into one call
 //   Given a context with WEBGL_multi_draw
 //   When two index ranges are recorded with multiDrawIndexed and submitted

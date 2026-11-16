@@ -1097,3 +1097,163 @@ TEST(KernelPlanDeathTest, AProgramHoldsNoNullKernel) {
     EXPECT_DEATH((void)glcb::kernel::arrays(program), "null kernel");
 }
 #endif
+
+// Scenario: a small array folds into one row
+//   Given 5 elements and a context whose textures may be 2048 texels a side
+//   When the array is folded
+//   Then it is one row of 8 texels
+//   And its shape is mask 7, 5 elements, shift 3
+TEST(KernelFold, ASmallArrayIsOneRowOfAPowerOfTwo) {
+    // Given
+    const uint32_t count = 5;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 2048);
+    const glcb::kernel::Shape shape = glcb::kernel::shape(fold, count);
+
+    // Then
+    EXPECT_EQ(fold.width, 8u);
+    EXPECT_EQ(fold.rows, 1u);
+    EXPECT_EQ(shape.mask, 7);
+    EXPECT_EQ(shape.count, 5);
+    EXPECT_EQ(shape.shift, 3);
+}
+
+// Scenario: an array whose size is a power of two fills its row
+//   Given 64 elements
+//   When the array is folded
+//   Then it is one row of exactly 64 texels
+TEST(KernelFold, APowerOfTwoFillsItsRow) {
+    // Given
+    const uint32_t count = 64;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 2048);
+
+    // Then
+    EXPECT_EQ(fold.width, 64u);
+    EXPECT_EQ(fold.rows, 1u);
+}
+
+// Scenario: a single element is a single texel
+//   Given 1 element
+//   When the array is folded
+//   Then it is 1 x 1 and every index maps to texel (i & 0, i >> 0)
+TEST(KernelFold, OneElementIsOneTexel) {
+    // Given
+    const uint32_t count = 1;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 2048);
+    const glcb::kernel::Shape shape = glcb::kernel::shape(fold, count);
+
+    // Then
+    EXPECT_EQ(fold.width, 1u);
+    EXPECT_EQ(fold.rows, 1u);
+    EXPECT_EQ(shape.mask, 0);
+    EXPECT_EQ(shape.shift, 0);
+}
+
+// Scenario: a large array folds into rows of 4096
+//   Given 100000 elements and a context whose textures may be 16384 a side
+//   When the array is folded
+//   Then its rows are 4096 texels long and there are 25 of them
+//   And its shape is mask 4095, shift 12
+TEST(KernelFold, ALargeArrayHasRowsOf4096) {
+    // Given
+    const uint32_t count = 100000;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 16384);
+    const glcb::kernel::Shape shape = glcb::kernel::shape(fold, count);
+
+    // Then
+    EXPECT_EQ(fold.width, 4096u);
+    EXPECT_EQ(fold.rows, 25u);
+    EXPECT_EQ(shape.mask, 4095);
+    EXPECT_EQ(shape.count, 100000);
+    EXPECT_EQ(shape.shift, 12);
+}
+
+// Scenario: the last row may be exactly full
+//   Given 8192 elements
+//   When the array is folded
+//   Then there are 2 rows of 4096, not 3
+TEST(KernelFold, AFullLastRowAddsNoRow) {
+    // Given
+    const uint32_t count = 8192;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 16384);
+
+    // Then
+    EXPECT_EQ(fold.width, 4096u);
+    EXPECT_EQ(fold.rows, 2u);
+}
+
+// Scenario: a context with small textures gets shorter rows
+//   Given 100000 elements and a context whose textures may be 2048 a side
+//   When the array is folded
+//   Then its rows are 2048 texels long and there are 49 of them
+TEST(KernelFold, RowsAreNoLongerThanTheContextsTextures) {
+    // Given
+    const uint32_t count = 100000;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 2048);
+
+    // Then
+    EXPECT_EQ(fold.width, 2048u);
+    EXPECT_EQ(fold.rows, 49u);
+}
+
+// Scenario: a texture limit that is not a power of two is rounded down for the rows
+//   Given 5000 elements and a context whose textures may be 3000 a side
+//   When the array is folded
+//   Then its rows are 2048 texels long and there are 3 of them
+TEST(KernelFold, AnOddTextureLimitRoundsTheRowDown) {
+    // Given
+    const uint32_t count = 5000;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 3000);
+
+    // Then
+    EXPECT_EQ(fold.width, 2048u);
+    EXPECT_EQ(fold.rows, 3u);
+}
+
+// Scenario: an array that needs more rows than a texture has does not fold
+//   Given a context whose textures may be 2048 a side, which is 4194304 texels
+//   When 4194304 elements are folded, and then one more
+//   Then the first is 2048 rows and the second has no fold
+TEST(KernelFold, AnArrayLargerThanATextureDoesNotFold) {
+    // Given
+    const uint32_t side = 2048;
+
+    // When
+    const glcb::kernel::Fold fits = glcb::kernel::fold(side * side, side);
+    const glcb::kernel::Fold over = glcb::kernel::fold(side * side + 1, side);
+
+    // Then
+    EXPECT_EQ(fits.width, 2048u);
+    EXPECT_EQ(fits.rows, 2048u);
+    EXPECT_EQ(over.width, 0u);
+    EXPECT_EQ(over.rows, 0u);
+}
+
+// Scenario: an empty array still has a texel to be a texture
+//   Given no elements
+//   When the array is folded
+//   Then it is 1 x 1
+TEST(KernelFold, AnEmptyArrayIsOneTexel) {
+    // Given
+    const uint32_t count = 0;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 2048);
+
+    // Then
+    EXPECT_EQ(fold.width, 1u);
+    EXPECT_EQ(fold.rows, 1u);
+}
