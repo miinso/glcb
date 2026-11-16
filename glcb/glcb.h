@@ -775,7 +775,7 @@ private:
                          " elements and a texture of this context holds " +
                          std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
         return reason;
-    }
+    }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
     // The arrays bound to the names in `wanted`, in that order, or why not.
     std::string resolve(const std::vector<kernel::Var>& wanted, const std::vector<Bind>& given, const char* verb,
                         std::vector<ArrayId>& ids) const {
