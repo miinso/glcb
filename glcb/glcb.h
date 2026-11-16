@@ -54,6 +54,7 @@
 //   glcb::ArrayId pos[2] = {dev.createArray(vec4, n, initial), dev.createArray(vec4, n)};
 //   glcb::ComputePipelineId step = dev.createComputePipeline(program, layout);   // 0 + reason if refused
 //   glcb::BindGroupId there = dev.createBindGroup(step, {{"pos", pos[0]}}, {{"pos", pos[1]}});
+//   // a fourth list names the arrays the program gathers: ..., {{"bodies", pos[0]}});
 //   cb.setComputePipeline(step);
 //   cb.setBindGroup(there);
 //   cb.dispatch(n, 1, StepParams{dt});                 // one std140 struct per kernel with parameters
@@ -560,23 +561,9 @@ public:
     [[nodiscard]] BindGroupId createBindGroup(ComputePipelineId pipeline, const std::vector<Bind>& in,
                                               const std::vector<Bind>& out, const std::vector<Bind>& gather,
                                               std::string* why = nullptr) {
-        std::string reason = pipeline ? "" : "the pipeline was refused";
         std::vector<ArrayId> ins, outs, gathers;
-        if (reason.empty()) {
-            const ComputePipeline& p = computePipelines_[pipeline];
-            reason = resolve(p.arrays.in, in, "reads", ins);
-            if (reason.empty()) reason = resolve(p.arrays.out, out, "writes", outs);
-            if (reason.empty()) reason = resolve(p.gathers, gather, "gathers", gathers);
-            for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
-                if (std::find(ins.begin(), ins.end(), outs[j]) != ins.end())
-                    reason = p.arrays.out[j].name +
-                             " is written into an array the same dispatch reads; write to a second array and swap";
-            for (size_t u = 0; reason.empty() && u < gathers.size(); ++u)
-                if (arrays_[gathers[u]].fold.width == 0)
-                    reason = p.gathers[u].name + " is bound to an array of " + std::to_string(arrays_[gathers[u]].count) +
-                             " elements and a texture of this context holds " +
-                             std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
-        }
+        const std::string reason = pipeline ? resolve(computePipelines_[pipeline], in, out, gather, ins, outs, gathers)
+                                            : "the pipeline was refused";
         if (!reason.empty()) {
             if (why) *why = reason;
             return 0;
@@ -765,12 +752,30 @@ private:
         if (full) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(a.fold.width), GLsizei(full), t.format, t.type, nullptr);
         if (rest) {
             const uintptr_t skip = uintptr_t(full) * a.fold.width * 4u * a.type.lanes;
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(full), GLsizei(rest), 1, t.format, t.type,
-                            reinterpret_cast<const void*>(skip));  // NOLINT(performance-no-int-to-ptr): an offset
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,performance-no-int-to-ptr): the GL API's own convention
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, GLint(full), GLsizei(rest), 1, t.format, t.type, reinterpret_cast<const void*>(skip));
         }
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);  // a capture target may be bound nowhere else
     }
 
+    // The arrays a bind group binds to each of the pipeline's names, or why it cannot.
+    std::string resolve(const ComputePipeline& p, const std::vector<Bind>& in, const std::vector<Bind>& out,
+                        const std::vector<Bind>& gather, std::vector<ArrayId>& ins, std::vector<ArrayId>& outs,
+                        std::vector<ArrayId>& gathers) const {
+        std::string reason = resolve(p.arrays.in, in, "reads", ins);
+        if (reason.empty()) reason = resolve(p.arrays.out, out, "writes", outs);
+        if (reason.empty()) reason = resolve(p.gathers, gather, "gathers", gathers);
+        for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
+            if (std::find(ins.begin(), ins.end(), outs[j]) != ins.end())
+                reason = p.arrays.out[j].name +
+                         " is written into an array the same dispatch reads; write to a second array and swap";
+        for (size_t u = 0; reason.empty() && u < gathers.size(); ++u)
+            if (arrays_[gathers[u]].fold.width == 0)
+                reason = p.gathers[u].name + " is bound to an array of " + std::to_string(arrays_[gathers[u]].count) +
+                         " elements and a texture of this context holds " +
+                         std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
+        return reason;
+    }
     // The arrays bound to the names in `wanted`, in that order, or why not.
     std::string resolve(const std::vector<kernel::Var>& wanted, const std::vector<Bind>& given, const char* verb,
                         std::vector<ArrayId>& ids) const {
