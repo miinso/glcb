@@ -145,6 +145,43 @@ TEST_F(BuildProgramTest, APlannedGatherFixesItsSamplerAndItsShapeBlock) {
     EXPECT_THAT(g_gl.sources[1], ::testing::Not(::testing::HasSubstr("glcb_i1")));
 }
 
+// Scenario: a planned grid program captures nothing and fixes a sampler per array it reads
+//   Given a kernel that reads pos, gathers bodies and writes pos, planned with its arrays in textures
+//     for a context with float colour buffers
+//   When the planned description is built
+//   Then the kernel is the fragment shader, and no capture is declared
+//   And after the link both blocks are bound to their slots
+//   And the gather's sampler is set to unit 0 and the input's to unit 1
+TEST_F(BuildProgramTest, APlannedGridProgramCapturesNothingAndFixesItsSamplers) {
+    // Given
+    glcb::kernel::Kernel gravity;
+    gravity.name = "gravity";
+    gravity.in = gravity.out = {{"pos", {glcb::kernel::Scalar::F32, 4}}};
+    gravity.gather = {{"bodies", {glcb::kernel::Scalar::F32, 4}}};
+    gravity.body = "for (int j = 0; j < size_bodies(); ++j) s.pos.xyz += load_bodies(j).xyz * 1e-3;";
+    glcb::kernel::Profile profile;
+    profile.floatTargets = true;
+    const glcb::kernel::Plan plan = glcb::kernel::plan({{&gravity}}, {}, profile);
+    ASSERT_EQ(plan.backend, glcb::kernel::Backend::Grid) << plan.why;
+
+    // When
+    const GLuint p = glcb::buildProgram(plan.desc);
+
+    // Then
+    EXPECT_NE(p, 0u);
+    EXPECT_EQ(g_gl.sources[2], plan.desc.fragment);
+    EXPECT_THAT(g_gl.sources[2], ::testing::HasSubstr("texelFetch(glcb_i0, at, 0)"));
+    EXPECT_EQ(calls("gl.transformFeedbackVaryings"), 0) << trace();
+    EXPECT_TRUE(inOrder({
+        "gl.linkProgram(P[100]);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"glcb_Params\"),6);",
+        "gl.uniformBlockBinding(P[100],gl.getUniformBlockIndex(P[100],\"glcb_Shape\"),7);",
+        "gl.useProgram(P[100]);",
+        "gl.uniform1i(gl.getUniformLocation(P[100],\"glcb_t0\"),0);",
+        "gl.uniform1i(gl.getUniformLocation(P[100],\"glcb_i0\"),1);",
+    })) << trace();
+}
+
 // Scenario: a successful build asks nothing about the shaders
 //   When a valid program is built
 //   Then no shader status or log is queried

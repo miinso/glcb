@@ -389,27 +389,34 @@ TEST(KernelPlan, AProgramThatWritesNothingIsRefused) {
     EXPECT_EQ(p.why, "no kernel of the program writes an array");
 }
 
-// Scenario: arrays in textures are not planned yet
-//   Given the particle step with no layout, with an input in a texture, and with an output in a texture
+// Scenario: a program's arrays are all in buffers or all in textures
+//   Given the particle step with one input in a texture, and with one output in a texture
 //   When each is planned
-//   Then nothing is planned and the reason says so
-TEST(KernelPlan, ArraysInTexturesAreRefusedForNow) {
+//   Then nothing is planned and the reason says the homes are mixed
+TEST(KernelPlan, ArraysInBuffersAndInTexturesDoNotMixYet) {
     // Given
     const Kernel k = step();
     Layout inputInTexture = buffers(k);
     inputInTexture.in[1] = Home::Texture;
     Layout outputInTexture = buffers(k);
     outputInTexture.out[0] = Home::Texture;
+    Layout onlyOutputsInTextures = buffers(k);
+    onlyOutputsInTextures.out.assign(2, Home::Texture);
+    Layout onlyInputsInTextures = buffers(k);
+    onlyInputsInTextures.in.assign(2, Home::Texture);
 
     // When
-    const Plan byDefault = glcb::kernel::plan({{&k}}, {});
-    const Plan input = glcb::kernel::plan({{&k}}, inputInTexture);
-    const Plan output = glcb::kernel::plan({{&k}}, outputInTexture);
+    const Plan plans[] = {
+        glcb::kernel::plan({{&k}}, inputInTexture),
+        glcb::kernel::plan({{&k}}, outputInTexture),
+        glcb::kernel::plan({{&k}}, onlyOutputsInTextures),
+        glcb::kernel::plan({{&k}}, onlyInputsInTextures),
+    };
 
     // Then
-    for (const Plan* p : {&byDefault, &input, &output}) {
-        EXPECT_EQ(p->backend, Backend::None);
-        EXPECT_EQ(p->why, "only arrays in buffers are planned so far");
+    for (const Plan& p : plans) {
+        EXPECT_EQ(p.backend, Backend::None);
+        EXPECT_EQ(p.why, "the arrays of a program are all in buffers or all in textures so far, and this one has both");
     }
 }
 
@@ -716,6 +723,7 @@ TEST(KernelPlan, AMemberAnEarlierKernelMadeIsNotLoadedFromAnAttribute) {
 //   Given a default profile
 //   When its limits are read
 //   Then a capture holds 4 arrays, a draw reads 16 attributes and a uniform block holds 16384 bytes
+//   And a framebuffer has 4 colour attachments, none of them float, and a fragment shader samples 16 units
 TEST(KernelProfile, DefaultsToTheMinimaOfGles30) {
     // Given / When
     const glcb::kernel::Profile profile;
@@ -724,6 +732,9 @@ TEST(KernelProfile, DefaultsToTheMinimaOfGles30) {
     EXPECT_EQ(profile.captures, 4u);
     EXPECT_EQ(profile.attributes, 16u);
     EXPECT_EQ(profile.blockBytes, 16384u);
+    EXPECT_EQ(profile.drawBuffers, 4u);
+    EXPECT_FALSE(profile.floatTargets);
+    EXPECT_EQ(profile.fragmentUnits, 16u);
 }
 
 // Scenario: a program with more outputs than a capture can hold is refused
@@ -1256,4 +1267,350 @@ TEST(KernelFold, AnEmptyArrayIsOneTexel) {
     // Then
     EXPECT_EQ(fold.width, 1u);
     EXPECT_EQ(fold.rows, 1u);
+}
+
+
+namespace {
+const Type ivec2{Scalar::I32, 2}, uvec3{Scalar::U32, 3}, i32{Scalar::I32, 1};
+
+// What a context with float colour buffers allows.
+glcb::kernel::Profile floatTargets() {
+    glcb::kernel::Profile profile;
+    profile.floatTargets = true;
+    return profile;
+}
+
+// Changes vel by the acceleration gravity() left in the element.
+Kernel kick() {
+    Kernel k;
+    k.name = "kick";
+    k.in = {{"vel", vec4}};
+    k.out = {{"vel", vec4}};
+    k.params = {{"dt", f32}};
+    k.body = "s.vel.xyz += s.acc * P.dt;";
+    return k;
+}
+
+// Writes n arrays of uint and reads nothing.
+Kernel fan(size_t n) {
+    Kernel k;
+    k.name = "fan";
+    for (size_t j = 0; j < n; ++j) {
+        k.out.push_back({"o" + std::to_string(j), u32});
+        k.body += "s.o" + std::to_string(j) + " = uint(gid);\n";
+    }
+    return k;
+}
+}  // namespace
+
+// Scenario: arrays with no stated home make a fragment grid program
+//   Given the N-body program: gravity, then kick, then move, with an empty layout
+//   And a context with float colour buffers
+//   When it is planned
+//   Then the backend is Grid and nothing is captured
+//   And the vertex shader is a triangle over the whole target, with no input
+//   And vel and pos are vec4 outputs at colour attachments 0 and 1
+//   And an element is the fragment's texel: gid is its row times the row length plus its column
+//   And fragments past the launch count are discarded
+//   And bodies is gathered through the sampler on unit 0 and entry 0 of the shape block, as in a feedback program
+//   And pos and vel are fetched from the fragment's own texel of the samplers on the units after it
+TEST(KernelGrid, ArraysWithNoStatedHomeMakeAFragmentGridProgram) {
+    // Given
+    const Kernel g = gravity(), k = kick(), m = move();
+    const glcb::kernel::Program program{{&g, &k, &m}};
+
+    // When
+    const Plan p = glcb::kernel::plan(program, {}, floatTargets());
+
+    // Then
+    ASSERT_EQ(p.backend, Backend::Grid) << p.why;
+    EXPECT_THAT(p.desc.varyings, IsEmpty());
+    EXPECT_THAT(names(p.arrays.in), ElementsAre("pos", "vel"));
+    EXPECT_THAT(names(p.arrays.out), ElementsAre("vel", "pos"));
+    EXPECT_THAT(names(p.gathers), ElementsAre("bodies"));
+    EXPECT_THAT(p.desc.vertex, HasSubstr("gl_VertexID"));
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr(" in ")));
+    EXPECT_THAT(p.desc.vertex, Not(HasSubstr("uniform")));
+    const std::string& f = p.desc.fragment;
+    EXPECT_THAT(f, HasSubstr("uniform sampler2D glcb_i0;\nuniform sampler2D glcb_i1;\n"));
+    EXPECT_THAT(f, HasSubstr("layout(location = 0) out vec4 glcb_o0;\nlayout(location = 1) out vec4 glcb_o1;\n"));
+    EXPECT_THAT(f, HasSubstr("void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = at.y * D.launch.z + at.x;\n"
+                             "  if (gid >= D.launch.x) discard;\n  State s;\n"));
+    EXPECT_THAT(f, HasSubstr("  s.pos = texelFetch(glcb_i0, at, 0);\n  s.acc = vec3(0);\n  s.vel = texelFetch(glcb_i1, at, 0);\n"));
+    EXPECT_THAT(f, HasSubstr("  k0_gravity(s, gid);\n  k1_kick(s, gid);\n  k2_move(s, gid);\n  glcb_o0 = s.vel;\n  glcb_o1 = s.pos;\n}\n"));
+    EXPECT_THAT(f, HasSubstr("vec4 load_bodies(int i) { return texelFetch(glcb_t0, ivec2(i & S.arr[0].x, i >> S.arr[0].z), 0); }"));
+    EXPECT_THAT(f, Not(HasSubstr("gl_VertexID")));
+    ASSERT_EQ(p.desc.samplers.size(), 3u);
+    EXPECT_EQ(p.desc.samplers[0].name, "glcb_t0");
+    EXPECT_EQ(p.desc.samplers[0].index, 0u);
+    EXPECT_EQ(p.desc.samplers[1].name, "glcb_i0");
+    EXPECT_EQ(p.desc.samplers[1].index, 1u);
+    EXPECT_EQ(p.desc.samplers[2].name, "glcb_i1");
+    EXPECT_EQ(p.desc.samplers[2].index, 2u);
+    ASSERT_EQ(p.desc.blocks.size(), 2u);
+    EXPECT_EQ(p.desc.blocks[0].name, "glcb_Params");
+    EXPECT_EQ(p.desc.blocks[0].index, glcb::kernel::kParamsSlot);
+    EXPECT_EQ(p.desc.blocks[1].name, "glcb_Shape");
+    EXPECT_EQ(p.desc.blocks[1].index, glcb::kernel::kShapeSlot);
+}
+
+// Scenario: a layout that puts every array in a texture is the empty layout spelled out
+//   Given the particle step, once with an empty layout and once with every array named as a texture
+//   When both are planned
+//   Then both are the same grid program
+TEST(KernelGrid, EveryArrayNamedAsATextureIsTheEmptyLayout) {
+    // Given
+    const Kernel k = step();
+    Layout textures;
+    textures.in.assign(2, Home::Texture);
+    textures.out.assign(2, Home::Texture);
+
+    // When
+    const Plan byDefault = glcb::kernel::plan({{&k}}, {}, floatTargets());
+    const Plan named = glcb::kernel::plan({{&k}}, textures, floatTargets());
+
+    // Then
+    ASSERT_EQ(byDefault.backend, Backend::Grid) << byDefault.why;
+    ASSERT_EQ(named.backend, Backend::Grid) << named.why;
+    EXPECT_EQ(glcb::key(named.desc), glcb::key(byDefault.desc));
+}
+
+// Scenario: the grid program carries the same parameter block as the feedback program
+//   Given accelerate then move, whose parameters are 16 bytes each, in textures and in buffers
+//   When both are planned
+//   Then both blocks are 48 bytes: the launch and one struct per kernel
+//   And the grid's fragment shader declares the block and gives each kernel its own struct as P
+//   And its vertex shader has no block
+TEST(KernelGrid, TheParameterBlockIsTheSameAsTheFeedbackPrograms) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    const glcb::kernel::Program program{{&a, &m}};
+
+    // When
+    const Plan grid = glcb::kernel::plan(program, {}, floatTargets());
+    const Plan feedback = glcb::kernel::plan(program, buffers(program));
+
+    // Then
+    ASSERT_EQ(grid.backend, Backend::Grid) << grid.why;
+    ASSERT_EQ(feedback.backend, Backend::Feedback) << feedback.why;
+    EXPECT_EQ(grid.blockBytes, 48u);
+    EXPECT_EQ(grid.blockBytes, feedback.blockBytes);
+    EXPECT_EQ(grid.paramSizes, feedback.paramSizes);
+    EXPECT_THAT(grid.desc.fragment, HasSubstr("  ivec4 launch;\n  P0_accelerate k0;\n  P1_move k1;\n} D;\n"));
+    EXPECT_THAT(grid.desc.fragment, HasSubstr("#define P D.k1\nvoid k1_move(inout State s, int gid) {\n" + m.body + "\n}\n#undef P\n"));
+    EXPECT_THAT(grid.desc.vertex, Not(HasSubstr("glcb_Params")));
+}
+
+// Scenario: narrow and integer arrays are fetched and written as their own type
+//   Given a kernel that reads a float, a vec3, an ivec2 and a uint and writes an ivec2, a uvec3 and a float
+//   And a context with float colour buffers
+//   When it is planned with no layout
+//   Then each input has the sampler of its kind, and the kinds that have no default precision get one
+//   And each fetch keeps the lanes of its type
+//   And each output is declared with its own type, with no interpolation qualifier
+TEST(KernelGrid, NarrowAndIntegerArraysKeepTheirType) {
+    // Given
+    Kernel k;
+    k.name = "sort";
+    k.in = {{"w", f32}, {"n", vec3}, {"cell", ivec2}, {"key", u32}};
+    k.out = {{"cell", ivec2}, {"tag", uvec3}, {"w", f32}};
+    k.body = "s.tag = uvec3(s.key);";
+
+    // When
+    const Plan p = glcb::kernel::plan({{&k}}, {}, floatTargets());
+
+    // Then
+    ASSERT_EQ(p.backend, Backend::Grid) << p.why;
+    const std::string& f = p.desc.fragment;
+    EXPECT_THAT(f, HasSubstr("precision highp sampler2D;\nprecision highp isampler2D;\nprecision highp usampler2D;\n"));
+    EXPECT_THAT(f, HasSubstr("uniform sampler2D glcb_i0;\nuniform sampler2D glcb_i1;\nuniform isampler2D glcb_i2;\n"
+                             "uniform usampler2D glcb_i3;\n"));
+    EXPECT_THAT(f, HasSubstr("  s.w = texelFetch(glcb_i0, at, 0).x;\n  s.n = texelFetch(glcb_i1, at, 0).xyz;\n"
+                             "  s.cell = texelFetch(glcb_i2, at, 0).xy;\n  s.key = texelFetch(glcb_i3, at, 0).x;\n"
+                             "  s.tag = uvec3(0);\n"));
+    EXPECT_THAT(f, HasSubstr("layout(location = 0) out ivec2 glcb_o0;\nlayout(location = 1) out uvec3 glcb_o1;\n"
+                             "layout(location = 2) out float glcb_o2;\n"));
+    EXPECT_THAT(f, Not(HasSubstr("flat")));
+    EXPECT_THAT(f, Not(HasSubstr("glcb_Shape")));
+}
+
+// Scenario: a float array in a texture needs a context that can draw into float textures
+//   Given a context without float colour buffers, which is what GLES 3.0 promises
+//   When a kernel that writes a uint and then a float is planned, and one that writes only a uint
+//   Then the first is refused and the reason names the float array
+//   And the second is a grid program
+TEST(KernelGrid, AFloatArrayInATextureNeedsFloatColourBuffers) {
+    // Given
+    Kernel mixed;
+    mixed.name = "mixed";
+    mixed.out = {{"id", u32}, {"x", f32}};
+    mixed.body = "s.id = uint(gid);\ns.x = float(gid);";
+    const Kernel ids = fan(1);
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&mixed}}, {});
+    const Plan planned = glcb::kernel::plan({{&ids}}, {});
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "x is a float array written into a texture, which this context cannot draw into "
+                           "(no EXT_color_buffer_float)");
+    EXPECT_EQ(planned.backend, Backend::Grid) << planned.why;
+}
+
+// Scenario: a float array that is only read needs no float colour buffers
+//   Given a kernel that reads a float array and writes an int, and a context without float colour buffers
+//   When it is planned with no layout
+//   Then it is a grid program: any GLES 3.0 context samples a float texture
+TEST(KernelGrid, AFloatArrayThatIsOnlyReadNeedsNoFloatColourBuffers) {
+    // Given
+    Kernel k;
+    k.name = "bin";
+    k.in = {{"x", f32}};
+    k.out = {{"cell", i32}};
+    k.body = "s.cell = int(floor(s.x));";
+
+    // When
+    const Plan p = glcb::kernel::plan({{&k}}, {});
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::Grid) << p.why;
+}
+
+// Scenario: a program without inputs goes where its outputs live
+//   Given a kernel that writes one uint array and reads nothing
+//   When it is planned with the output in a buffer, and with no layout
+//   Then the first is a feedback program and the second a grid program
+TEST(KernelGrid, AProgramWithoutInputsGoesWhereItsOutputsLive) {
+    // Given
+    const Kernel k = fan(1);
+
+    // When
+    const Plan inBuffer = glcb::kernel::plan({{&k}}, buffers(k));
+    const Plan inTexture = glcb::kernel::plan({{&k}}, {});
+
+    // Then
+    EXPECT_EQ(inBuffer.backend, Backend::Feedback) << inBuffer.why;
+    EXPECT_EQ(inTexture.backend, Backend::Grid) << inTexture.why;
+    EXPECT_THAT(inTexture.desc.fragment, Not(HasSubstr("sampler")));
+}
+
+// Scenario: a grid program writes no more arrays than a framebuffer has colour attachments
+//   Given a kernel that writes 5 arrays, and one that writes 4
+//   When they are planned for a context with 4 colour attachments, and the first again for one with 8
+//   Then the first is refused with both numbers, and the other two are grid programs
+TEST(KernelGrid, WritesNoMoreArraysThanAFramebufferHasAttachments) {
+    // Given
+    const Kernel five = fan(5), four = fan(4);
+    glcb::kernel::Profile wide;
+    wide.drawBuffers = 8;
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&five}}, {});
+    const Plan fits = glcb::kernel::plan({{&four}}, {});
+    const Plan onWide = glcb::kernel::plan({{&five}}, {}, wide);
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "the program writes 5 arrays and a framebuffer has 4 colour attachments");
+    EXPECT_EQ(fits.backend, Backend::Grid) << fits.why;
+    EXPECT_EQ(onWide.backend, Backend::Grid) << onWide.why;
+}
+
+// Scenario: inputs and gathers share the texture units of a fragment shader
+//   Given a kernel that reads 3 arrays and gathers 2
+//   When it is planned for a context whose fragment shaders sample 4 units, and for one with 5
+//   Then the first is refused with the numbers, and the second is a grid program
+//   And its gathers sit on the first units and its inputs on the ones after
+TEST(KernelGrid, InputsAndGathersShareTheFragmentShadersUnits) {
+    // Given
+    Kernel k;
+    k.name = "join";
+    k.in = {{"a", u32}, {"b", u32}, {"c", u32}};
+    k.gather = {{"left", u32}, {"right", u32}};
+    k.out = {{"sum", u32}};
+    k.body = "s.sum = s.a + s.b + s.c + load_left(gid) + load_right(gid);";
+    glcb::kernel::Profile four, five;
+    four.fragmentUnits = 4;
+    five.fragmentUnits = 5;
+
+    // When
+    const Plan refused = glcb::kernel::plan({{&k}}, {}, four);
+    const Plan planned = glcb::kernel::plan({{&k}}, {}, five);
+
+    // Then
+    EXPECT_EQ(refused.backend, Backend::None);
+    EXPECT_EQ(refused.why, "the program reads 3 arrays and gathers 2, and a fragment shader has 4 texture units");
+    ASSERT_EQ(planned.backend, Backend::Grid) << planned.why;
+    ASSERT_EQ(planned.desc.samplers.size(), 5u);
+    EXPECT_EQ(planned.desc.samplers[1].name, "glcb_t1");
+    EXPECT_EQ(planned.desc.samplers[1].index, 1u);
+    EXPECT_EQ(planned.desc.samplers[2].name, "glcb_i0");
+    EXPECT_EQ(planned.desc.samplers[2].index, 2u);
+    EXPECT_EQ(planned.desc.samplers[4].name, "glcb_i2");
+    EXPECT_EQ(planned.desc.samplers[4].index, 4u);
+}
+
+// Scenario: the limits of a capture do not bind a grid program
+//   Given a kernel that writes 5 arrays, a context that captures 4 and has 8 colour attachments
+//   And a kernel that gathers 2 arrays in a context whose vertex shaders sample 1 unit
+//   When each is planned with no layout
+//   Then both are grid programs
+TEST(KernelGrid, TheLimitsOfACaptureDoNotBindAGridProgram) {
+    // Given
+    const Kernel five = fan(5);
+    Kernel k;
+    k.name = "join";
+    k.gather = {{"left", u32}, {"right", u32}};
+    k.out = {{"sum", u32}};
+    k.body = "s.sum = load_left(gid) + load_right(gid);";
+    glcb::kernel::Profile profile;
+    profile.drawBuffers = 8;
+    profile.vertexUnits = 1;
+    profile.attributes = 0;
+
+    // When
+    const Plan wide = glcb::kernel::plan({{&five}}, {}, profile);
+    const Plan gathers = glcb::kernel::plan({{&k}}, {}, profile);
+
+    // Then
+    EXPECT_EQ(wide.backend, Backend::Grid) << wide.why;
+    EXPECT_EQ(gathers.backend, Backend::Grid) << gathers.why;
+}
+
+// Scenario: the limits of a framebuffer do not bind a feedback program
+//   Given the particle step in buffers, which writes 2 float arrays and reads 2
+//   And a context with 1 colour attachment, 1 fragment texture unit and no float colour buffers
+//   When it is planned
+//   Then it is a feedback program
+TEST(KernelGrid, TheLimitsOfAFramebufferDoNotBindAFeedbackProgram) {
+    // Given
+    const Kernel k = step();
+    glcb::kernel::Profile profile;
+    profile.drawBuffers = 1;
+    profile.fragmentUnits = 1;
+
+    // When
+    const Plan p = glcb::kernel::plan({{&k}}, buffers(k), profile);
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::Feedback) << p.why;
+}
+
+// Scenario: a grid program's parameters fit a uniform block too
+//   Given accelerate then move in textures, and a context whose uniform blocks hold 32 bytes
+//   When the program is planned
+//   Then it is refused: the launch and the two structs take 48
+TEST(KernelGrid, AGridProgramsParametersFitAUniformBlock) {
+    // Given
+    const Kernel a = accelerate(), m = move();
+    glcb::kernel::Profile profile = floatTargets();
+    profile.blockBytes = 32;
+
+    // When
+    const Plan p = glcb::kernel::plan({{&a, &m}}, {}, profile);
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::None);
+    EXPECT_EQ(p.why, "the launch and the parameters take 48 bytes and a uniform block holds 32");
 }

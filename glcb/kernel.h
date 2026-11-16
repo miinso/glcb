@@ -43,6 +43,14 @@
 //
 // beginBlock() and appendParams() lay those bytes out for one dispatch.
 //
+// With every array in a texture it is one triangle drawn over a framebuffer
+// (Backend::Grid): an element is a texel, the fragment at column x of row y
+// runs element y * launch.z + x, input i is fetched from the fragment's own
+// texel of a sampler, output j is colour attachment j, and fragments past the
+// launch count are discarded. glcb_Params is the same block. Float arrays can
+// be written this way only where float textures can be drawn into
+// (Profile::floatTargets).
+//
 // A gathered array is read at any index, so it lives in a texture, whatever
 // the backend: gather g is a sampler on texture unit g, and a second block,
 // glcb_Shape on slot kShapeSlot, says how each is folded into rows:
@@ -51,7 +59,8 @@
 //
 // Rows are a power of two long, so an index splits into column and row with a
 // mask and a shift. A gather sees the array as it was before the dispatch:
-// what a kernel writes is not visible to a gather in the same program.
+// what a kernel writes is not visible to a gather in the same program. The
+// inputs of a grid program take the units after the gathers.
 //
 // A fused program is not bit-identical to its kernels run one by one: the
 // compiler rearranges arithmetic across their bodies.
@@ -105,6 +114,7 @@ enum class Home : uint8_t { Buffer, Texture };
 
 // Where each input and output of a program lives, in the order of
 // arrays(program). An empty list puts every array of that side in a texture.
+// A program's arrays are all in buffers or all in textures so far.
 struct Layout {
     std::vector<Home> in, out;
 };
@@ -115,9 +125,12 @@ struct Profile {
     uint32_t attributes = 16;     // vertex attributes
     uint32_t blockBytes = 16384;  // bytes in a uniform block
     uint32_t vertexUnits = 16;    // texture units a vertex shader can sample
+    uint32_t drawBuffers = 4;     // colour attachments one draw writes
+    uint32_t fragmentUnits = 16;  // texture units a fragment shader can sample
+    bool floatTargets = false;    // float textures can be drawn into (EXT_color_buffer_float)
 };
 
-enum class Backend : uint8_t { None, Feedback };
+enum class Backend : uint8_t { None, Feedback, Grid };
 
 // The arrays a program reads and writes, each once, in the order its kernels
 // first name them. A Layout follows these lists.
@@ -128,7 +141,8 @@ struct Arrays {
 struct Plan {
     Backend backend = Backend::None;
     ProgramDesc desc;
-    Arrays arrays;                     // input i is attribute i, output j is capture j
+    Arrays arrays;                     // Feedback: input i is attribute i, output j is capture j
+                                       // Grid: input i is the sampler on unit gathers + i, output j is attachment j
     std::vector<Var> gathers;          // gather g is the sampler on unit g and entry g of glcb_Shape
     std::vector<uint32_t> paramSizes;  // per kernel: bytes of its std140 parameter struct
     uint32_t blockBytes = 0;           // bytes of glcb_Params: the launch, then the parameter structs
@@ -224,9 +238,10 @@ inline void appendParams(std::vector<uint8_t>& block, const void* params, uint32
 
 namespace detail {
 
-inline bool allInBuffers(const std::vector<Home>& homes, size_t arrays) {
+// How many of the `arrays` a side of a layout names live in textures.
+inline size_t inTextures(const std::vector<Home>& homes, size_t arrays) {
     // A list of another size is the empty one: every array in a texture.
-    return homes.size() == arrays && std::all_of(homes.begin(), homes.end(), [](Home h) { return h == Home::Buffer; });
+    return homes.size() == arrays ? size_t(std::count(homes.begin(), homes.end(), Home::Texture)) : arrays;
 }
 
 // Index of the variable called `name`, or the size of the list.
@@ -315,10 +330,11 @@ inline const char* samplerType(Scalar s) {
 }
 
 // A sampler of an integer kind has no default precision, and lowp would lose bits.
-inline std::string samplerPrecisions(const std::vector<Var>& gathers) {
+inline std::string samplerPrecisions(const std::vector<Var>& gathers, const std::vector<Var>& fetched = {}) {
     std::string src;
     for (const Scalar kind : {Scalar::F32, Scalar::I32, Scalar::U32}) {
-        if (std::any_of(gathers.begin(), gathers.end(), [kind](const Var& g) { return g.type.scalar == kind; })) {
+        const auto ofKind = [kind](const Var& v) { return v.type.scalar == kind; };
+        if (std::any_of(gathers.begin(), gathers.end(), ofKind) || std::any_of(fetched.begin(), fetched.end(), ofKind)) {
             src += "precision highp ";
             src += samplerType(kind);
             src += ";\n";
@@ -327,10 +343,15 @@ inline std::string samplerPrecisions(const std::vector<Var>& gathers) {
     return src;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
+// What picks the lanes of a type out of a texel.
+inline const char* lanes(Type t) {
+    static const char* const swizzle[] = {".x", ".xy", ".xyz", ""};
+    return swizzle[t.lanes - 1];
+}
+
 // The shape block, one sampler per gathered array, and its load and size functions.
 inline std::string gatherSource(const std::vector<Var>& gathers) {
     if (gathers.empty()) return "";
-    static const char* const lanes[] = {".x", ".xy", ".xyz", ""};
     std::string src = "layout(std140) uniform glcb_Shape {\n  ivec4 arr[" + std::to_string(gathers.size()) + "];\n} S;\n";
     for (size_t g = 0; g < gathers.size(); ++g) {
         src += "uniform ";
@@ -350,7 +371,7 @@ inline std::string gatherSource(const std::vector<Var>& gathers) {
         src += "].x, i >> S.arr[";
         src += unit;
         src += "].z), 0)";
-        src += lanes[v.type.lanes - 1];
+        src += lanes(v.type);
         src += "; }\nint size_";
         src += v.name;
         src += "() { return S.arr[";
@@ -360,13 +381,15 @@ inline std::string gatherSource(const std::vector<Var>& gathers) {
     return src;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
-// A program's kernels, fused in order into one transform feedback vertex shader.
-inline std::string feedbackSource(const Program& program, const Element& e) {
-    const auto place = [&](size_t k) { return "k" + std::to_string(k); };
+inline std::string place(size_t k) { return "k" + std::to_string(k); }
+
+// What both backends' shaders start with: precisions, the parameter structs,
+// glcb_Params and the gathers. `fetched` are the arrays read through samplers besides.
+inline std::string head(const Program& program, const Element& e, const std::vector<Var>& fetched) {
     const auto params = [&](size_t k) { return "P" + std::to_string(k) + "_" + program.kernels[k]->name; };
 
     std::string src = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
-    src += samplerPrecisions(e.gathers);
+    src += samplerPrecisions(e.gathers, fetched);
     for (size_t k = 0; k < program.kernels.size(); ++k) {
         if (program.kernels[k]->params.empty()) continue;
         src += "struct " + params(k) + " {\n";
@@ -378,6 +401,42 @@ inline std::string feedbackSource(const Program& program, const Element& e) {
         if (!program.kernels[k]->params.empty()) src += "  " + params(k) + " " + place(k) + ";\n";
     src += "} D;\n";
     src += gatherSource(e.gathers);
+    return src;
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+
+// The element, and one function per kernel.
+inline std::string kernelsSource(const Program& program, const Element& e) {
+    std::string src = "struct State {\n";
+    for (const Var& m : e.members) src += "  " + glslType(m.type) + " " + m.name + ";\n";
+    src += "};\n";
+    for (size_t k = 0; k < program.kernels.size(); ++k) {
+        const Kernel& kernel = *program.kernels[k];
+        if (!kernel.params.empty()) src += "#define P D." + place(k) + "\n";
+        src += "void " + place(k) + "_" + kernel.name + "(inout State s, int gid) {\n" + kernel.body + "\n}\n";
+        if (!kernel.params.empty()) src += "#undef P\n";
+    }
+    return src;
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+
+// The statements of main that fill the element, run the kernels on it and
+// write the outputs. `read(i)` is the expression for the element of input i.
+template <class Read>
+std::string runSource(const Program& program, const Element& e, const Read& read) {
+    std::string src = "  State s;\n";
+    for (const Var& m : e.members) {
+        const size_t i = find(e.arrays.in, m.name);
+        src += "  s." + m.name + " = " + (i < e.arrays.in.size() ? read(i) : glslType(m.type) + "(0)") + ";\n";
+    }
+    for (size_t k = 0; k < program.kernels.size(); ++k)
+        src += "  " + place(k) + "_" + program.kernels[k]->name + "(s, gid);\n";
+    for (size_t j = 0; j < e.arrays.out.size(); ++j)
+        src += "  glcb_o" + std::to_string(j) + " = s." + e.arrays.out[j].name + ";\n";
+    return src;
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+
+// A program's kernels, fused in order into one transform feedback vertex shader.
+inline std::string feedbackSource(const Program& program, const Element& e) {
+    std::string src = head(program, e, {});
     for (size_t i = 0; i < e.arrays.in.size(); ++i)
         src += "layout(location = " + std::to_string(i) + ") in " + glslType(e.arrays.in[i].type) + " glcb_i" +
                std::to_string(i) + ";\n";
@@ -385,30 +444,71 @@ inline std::string feedbackSource(const Program& program, const Element& e) {
     for (size_t j = 0; j < e.arrays.out.size(); ++j)
         src += std::string(e.arrays.out[j].type.scalar == Scalar::F32 ? "out " : "flat out ") +
                glslType(e.arrays.out[j].type) + " glcb_o" + std::to_string(j) + ";\n";
-    src += "struct State {\n";
-    for (const Var& m : e.members) src += "  " + glslType(m.type) + " " + m.name + ";\n";
-    src += "};\n";
-
-    for (size_t k = 0; k < program.kernels.size(); ++k) {
-        const Kernel& kernel = *program.kernels[k];
-        if (!kernel.params.empty()) src += "#define P D." + place(k) + "\n";
-        src += "void " + place(k) + "_" + kernel.name + "(inout State s, int gid) {\n" + kernel.body + "\n}\n";
-        if (!kernel.params.empty()) src += "#undef P\n";
-    }
-
-    src += "void main() {\n  int gid = gl_VertexID - D.launch.y;\n  State s;\n";
-    for (const Var& m : e.members) {
-        const size_t i = find(e.arrays.in, m.name);
-        src += "  s." + m.name + " = " +
-               (i < e.arrays.in.size() ? "glcb_i" + std::to_string(i) : glslType(m.type) + "(0)") + ";\n";
-    }
-    for (size_t k = 0; k < program.kernels.size(); ++k)
-        src += "  " + place(k) + "_" + program.kernels[k]->name + "(s, gid);\n";
-    for (size_t j = 0; j < e.arrays.out.size(); ++j)
-        src += "  glcb_o" + std::to_string(j) + " = s." + e.arrays.out[j].name + ";\n";
+    src += kernelsSource(program, e);
+    src += "void main() {\n  int gid = gl_VertexID - D.launch.y;\n";
+    src += runSource(program, e, [](size_t i) { return "glcb_i" + std::to_string(i); });
     src += "  gl_Position = vec4(0.0);\n}\n";
     return src;
 }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+
+// One triangle that covers the target: every texel gets one fragment.
+inline const char* gridVertexSource() {
+    return "#version 300 es\n"
+           "void main() {\n"
+           "  gl_Position = vec4(float(gl_VertexID & 1) * 4.0 - 1.0, float(gl_VertexID >> 1) * 4.0 - 1.0, 0.0, 1.0);\n"
+           "}\n";
+}
+
+// A program's kernels, fused in order into one fragment shader that runs once per texel.
+inline std::string gridSource(const Program& program, const Element& e) {
+    std::string src = head(program, e, e.arrays.in);
+    for (size_t i = 0; i < e.arrays.in.size(); ++i) {
+        src += "uniform ";
+        src += samplerType(e.arrays.in[i].type.scalar);
+        src += " glcb_i" + std::to_string(i) + ";\n";
+    }
+    for (size_t j = 0; j < e.arrays.out.size(); ++j)
+        src += "layout(location = " + std::to_string(j) + ") out " + glslType(e.arrays.out[j].type) + " glcb_o" +
+               std::to_string(j) + ";\n";
+    src += kernelsSource(program, e);
+    src += "void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = at.y * D.launch.z + at.x;\n"
+           "  if (gid >= D.launch.x) discard;\n";
+    src += runSource(program, e, [&](size_t i) {
+        return "texelFetch(glcb_i" + std::to_string(i) + ", at, 0)" + lanes(e.arrays.in[i].type);
+    });
+    src += "}\n";
+    return src;
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+
+// Why the context cannot run the program as a transform feedback draw, or "".
+inline std::string feedbackLimit(const Element& e, const Profile& profile) {
+    if (e.arrays.out.size() > profile.captures)
+        return "the program writes " + std::to_string(e.arrays.out.size()) + " arrays and a capture holds " +
+               std::to_string(profile.captures);
+    if (e.arrays.in.size() > profile.attributes)
+        return "the program reads " + std::to_string(e.arrays.in.size()) + " arrays and a draw has " +
+               std::to_string(profile.attributes) + " attributes";
+    if (e.gathers.size() > profile.vertexUnits)
+        return "the program gathers " + std::to_string(e.gathers.size()) + " arrays and a vertex shader has " +
+               std::to_string(profile.vertexUnits) + " texture units";
+    return "";
+}
+
+// Why the context cannot run the program as a draw over a framebuffer, or "".
+inline std::string gridLimit(const Element& e, const Profile& profile) {
+    if (e.arrays.out.size() > profile.drawBuffers)
+        return "the program writes " + std::to_string(e.arrays.out.size()) + " arrays and a framebuffer has " +
+               std::to_string(profile.drawBuffers) + " colour attachments";
+    if (e.arrays.in.size() + e.gathers.size() > profile.fragmentUnits)
+        return "the program reads " + std::to_string(e.arrays.in.size()) + " arrays and gathers " +
+               std::to_string(e.gathers.size()) + ", and a fragment shader has " + std::to_string(profile.fragmentUnits) +
+               " texture units";
+    for (const Var& v : e.arrays.out)
+        if (v.type.scalar == Scalar::F32 && !profile.floatTargets)
+            return v.name + " is a float array written into a texture, which this context cannot draw into "
+                            "(no EXT_color_buffer_float)";
+    return "";
+}
 
 }  // namespace detail
 
@@ -431,26 +531,16 @@ inline Plan plan(const Program& program, const Layout& layout, const Profile& pr
         p.why = "no kernel of the program writes an array";
         return p;
     }
-    if (!detail::allInBuffers(layout.in, e.arrays.in.size()) || !detail::allInBuffers(layout.out, e.arrays.out.size())) {
-        p.why = "only arrays in buffers are planned so far";
+    const size_t arrays = e.arrays.in.size() + e.arrays.out.size();
+    const size_t textures =
+        detail::inTextures(layout.in, e.arrays.in.size()) + detail::inTextures(layout.out, e.arrays.out.size());
+    if (textures != 0 && textures != arrays) {
+        p.why = "the arrays of a program are all in buffers or all in textures so far, and this one has both";
         return p;
     }
-
-    if (e.arrays.out.size() > profile.captures) {
-        p.why = "the program writes " + std::to_string(e.arrays.out.size()) + " arrays and a capture holds " +
-                std::to_string(profile.captures);
-        return p;
-    }
-    if (e.arrays.in.size() > profile.attributes) {
-        p.why = "the program reads " + std::to_string(e.arrays.in.size()) + " arrays and a draw has " +
-                std::to_string(profile.attributes) + " attributes";
-        return p;
-    }
-    if (e.gathers.size() > profile.vertexUnits) {
-        p.why = "the program gathers " + std::to_string(e.gathers.size()) + " arrays and a vertex shader has " +
-                std::to_string(profile.vertexUnits) + " texture units";
-        return p;
-    }
+    const bool grid = textures != 0;
+    p.why = grid ? detail::gridLimit(e, profile) : detail::feedbackLimit(e, profile);
+    if (!p.why.empty()) return p;
     std::vector<uint32_t> paramSizes;
     uint32_t blockBytes = 16;  // the launch
     for (const Kernel* kernel : program.kernels) {
@@ -463,17 +553,24 @@ inline Plan plan(const Program& program, const Layout& layout, const Profile& pr
         return p;
     }
 
-    p.backend = Backend::Feedback;
+    p.backend = grid ? Backend::Grid : Backend::Feedback;
     p.arrays = e.arrays;
     p.paramSizes = paramSizes;
     p.blockBytes = blockBytes;
-    p.desc.vertex = detail::feedbackSource(program, e);
-    p.desc.fragment = shader::fragmentSource();
-    for (size_t j = 0; j < e.arrays.out.size(); ++j) p.desc.varyings.push_back("glcb_o" + std::to_string(j));
     p.desc.blocks = {{"glcb_Params", kParamsSlot}};
     if (!e.gathers.empty()) p.desc.blocks.push_back({"glcb_Shape", kShapeSlot});
     for (size_t g = 0; g < e.gathers.size(); ++g) p.desc.samplers.push_back({"glcb_t" + std::to_string(g), uint32_t(g)});
     p.gathers = e.gathers;
+    if (grid) {
+        p.desc.vertex = detail::gridVertexSource();
+        p.desc.fragment = detail::gridSource(program, e);
+        for (size_t i = 0; i < e.arrays.in.size(); ++i)
+            p.desc.samplers.push_back({"glcb_i" + std::to_string(i), uint32_t(e.gathers.size() + i)});
+        return p;
+    }
+    p.desc.vertex = detail::feedbackSource(program, e);
+    p.desc.fragment = shader::fragmentSource();
+    for (size_t j = 0; j < e.arrays.out.size(); ++j) p.desc.varyings.push_back("glcb_o" + std::to_string(j));
     return p;
 }
 

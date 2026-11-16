@@ -53,6 +53,7 @@ enum : unsigned {
     GL_INTERLEAVED_ATTRIBS = 0x8C8C, GL_SEPARATE_ATTRIBS = 0x8C8D,
     GL_INVALID_INDEX = 0xFFFFFFFFu,
     GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
+    GL_MAX_DRAW_BUFFERS = 0x8824, GL_MAX_COLOR_ATTACHMENTS = 0x8CDF, GL_MAX_TEXTURE_IMAGE_UNITS = 0x8872,
     GL_MAX_TEXTURE_SIZE = 0xD33, GL_PIXEL_UNPACK_BUFFER = 0x88EC, GL_STATIC_DRAW = 0x88E4,
     GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801, GL_NEAREST = 0x2600,
     GL_RED = 0x1903, GL_RG = 0x8227, GL_RGB = 0x1907,
@@ -76,7 +77,7 @@ struct MockGl {
     int uboAlign = 256;
     // Limits, at the minimum GLES 3.0 allows.
     int maxTfSeparate = 4, maxVertexAttribs = 16, maxUniformBlockSize = 16384, maxVertexTextureUnits = 16;
-    int maxTextureSize = 2048;
+    int maxTextureSize = 2048, maxDrawBuffers = 4, maxColorAttachments = 4, maxTextureUnits = 16;
     unsigned nextQuery = 500;
 
     // Buffers: the first one a device creates (its frame UBO) is B[99].
@@ -148,6 +149,9 @@ inline void glGetIntegerv(GLenum pname, GLint* v) {
     else if (pname == GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS) *v = g_gl.maxVertexTextureUnits;
     else if (pname == GL_MAX_UNIFORM_BLOCK_SIZE) *v = g_gl.maxUniformBlockSize;
     else if (pname == GL_MAX_TEXTURE_SIZE) *v = g_gl.maxTextureSize;
+    else if (pname == GL_MAX_DRAW_BUFFERS) *v = g_gl.maxDrawBuffers;
+    else if (pname == GL_MAX_COLOR_ATTACHMENTS) *v = g_gl.maxColorAttachments;
+    else if (pname == GL_MAX_TEXTURE_IMAGE_UNITS) *v = g_gl.maxTextureUnits;
     else if (pname == 0x8FBB /* GL_GPU_DISJOINT_EXT */) *v = g_gl.gpuDisjoint;
     else if (pname == GL_NUM_EXTENSIONS) *v = GLint(g_gl.extensions.size());
     else if (pname == 0x93A9 /* GL_NUM_REQUESTABLE_EXTENSIONS_ANGLE */) *v = GLint(g_gl.requestable.size());

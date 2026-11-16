@@ -105,6 +105,56 @@ TEST_F(ExtensionsTest, AProfileNeverPromisesMoreCapturesThanTheContextHas) {
     EXPECT_EQ(dev.profile().captures, 3u);
 }
 
+// Scenario: the device reports what a kernel's framebuffer can take
+//   Given a context with 8 draw buffers but 3 colour attachments, whose fragment shaders sample 32 units
+//   And one with 3 draw buffers but 8 attachments, and 8 units
+//   And one with 8 of each
+//   When a device is created on each
+//   Then its capabilities carry the units, and the smaller of draw buffers and attachments
+//   And its profile hands them to the planner, held to the 4 arrays a bind group writes
+//     and the 16 units a device tracks
+TEST_F(ExtensionsTest, ReportsWhatAKernelsFramebufferCanTake) {
+    // Given
+    g_gl.maxDrawBuffers = 8;
+    g_gl.maxColorAttachments = 3;
+    g_gl.maxTextureUnits = 32;
+
+    // When
+    const glcb::Device fewAttachments;
+    g_gl.maxDrawBuffers = 3;
+    g_gl.maxColorAttachments = 8;
+    g_gl.maxTextureUnits = 8;
+    const glcb::Device fewDrawBuffers;
+    g_gl.maxDrawBuffers = 8;
+    const glcb::Device wide;
+
+    // Then
+    EXPECT_EQ(fewAttachments.caps().drawBuffers, 3u);
+    EXPECT_EQ(fewAttachments.profile().drawBuffers, 3u);
+    EXPECT_EQ(fewAttachments.caps().textureUnits, 32u);
+    EXPECT_EQ(fewAttachments.profile().fragmentUnits, 16u);
+    EXPECT_EQ(fewDrawBuffers.caps().drawBuffers, 3u);
+    EXPECT_EQ(fewDrawBuffers.caps().textureUnits, 8u);
+    EXPECT_EQ(fewDrawBuffers.profile().fragmentUnits, 8u);
+    EXPECT_EQ(wide.caps().drawBuffers, 8u);
+    EXPECT_EQ(wide.profile().drawBuffers, 4u);
+}
+
+// Scenario: float arrays in textures are planned only where float textures can be drawn into
+//   Given a context with EXT_color_buffer_float and one without
+//   When a device is created on each
+//   Then the first one's profile has float targets and the second one's has none
+TEST_F(ExtensionsTest, FloatTargetsFollowTheColourBufferFloatExtension) {
+    // Given / When
+    const glcb::Device with;
+    g_gl.colorBufferFloat = false;
+    const glcb::Device without;
+
+    // Then
+    EXPECT_TRUE(with.profile().floatTargets);
+    EXPECT_FALSE(without.profile().floatTargets);
+}
+
 // Scenario: the device reports how many arrays a vertex shader can gather
 //   Given a context whose vertex shaders sample 20 texture units, and one whose sample 8
 //   When a device is created on each
