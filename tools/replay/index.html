@@ -4,7 +4,8 @@
   context and checks GL errors, program linking, the transform-feedback result,
   pixels and what the trace's own readbacks fetched. The mock GL in the unit tests cannot tell whether a call
   sequence is legal; this can. Result goes to the page and to document.title
-  ("PASS" / "FAIL ..."), and to /result when tools/wasm/page.js serves the page.
+  ("PASS" / "FAIL ...", or "SKIP ..." in a browser without an extension the
+  trace uses), and to /result when tools/wasm/page.js serves the page.
 -->
 <meta charset="utf-8">
 <canvas id="c" width="64" height="64" style="border:1px solid #888"></canvas>
@@ -13,6 +14,7 @@
 <script>
 const log = [];
 let ok = true;
+let skipped = false;  // not a verdict on the trace: tools/gpu/run.js wants a PASS from another browser
 try {
   const gl = document.getElementById('c').getContext('webgl2', {antialias: false, depth: true, preserveDrawingBuffer: true});
   if (!gl) throw 'no WebGL2';
@@ -20,7 +22,9 @@ try {
         CC = gl.getExtension('EXT_clip_control'), POC = gl.getExtension('EXT_polygon_offset_clamp'),
         DC = gl.getExtension('EXT_depth_clamp');
   // The trace was recorded with every extension present.
-  for (const [name, ext] of Object.entries({MD, PM, CC, POC, DC})) if (!ext) throw 'missing extension ' + name;
+  const lacks = Object.entries({WEBGL_multi_draw: MD, WEBGL_polygon_mode: PM, EXT_clip_control: CC,
+                                EXT_polygon_offset_clamp: POC, EXT_depth_clamp: DC}).filter(([, ext]) => !ext);
+  if (lacks.length) { skipped = true; throw 'this browser lacks ' + lacks.map(([name]) => name).join(' '); }
 
   // Objects the trace refers to by id. Programs, shaders, the device's own
   // buffers (B[99] and up) and fences are created by the trace itself; the
@@ -119,7 +123,8 @@ try {
   ok = false;
   log.push('exception: ' + e);
 }
-document.title = (ok ? 'PASS' : 'FAIL') + ' | ' + log.join(' | ');
-document.getElementById('out').textContent = (ok ? 'PASS' : 'FAIL') + '\n' + log.join('\n');
+const verdict = ok ? 'PASS' : skipped ? 'SKIP' : 'FAIL';
+document.title = verdict + ' | ' + log.join(' | ');
+document.getElementById('out').textContent = verdict + '\n' + log.join('\n');
 fetch('/result', { method: 'POST', body: document.title }).catch(() => {});
 </script>

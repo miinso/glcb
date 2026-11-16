@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 // Runs the browser tier on the machine's own GPU: the renderer check, the mock
-// trace replay and the wasm smoke page, in the installed Chrome or Edge with
-// hardware WebGL2. Prints one line per page; exits 0 if all of them pass.
+// trace replay and the wasm smoke page, with hardware WebGL2, in every browser
+// it finds: Chrome, Edge, Brave (one engine, three validators' worth of driver
+// workarounds apart) and Firefox (another engine and another validator).
+// Prints one line per browser and page. Exits 0 if no page failed and every
+// page passed in at least one browser.
 //
-//   node tools/gpu/run.js            # CHROME=/path/to/browser overrides the search
+//   node tools/gpu/run.js            # CHROME=... and/or FIREFOX=... replace the search
+//
+// A page may answer SKIP when the browser lacks what it needs: the replay was
+// recorded with every extension, and Firefox has no WEBGL_multi_draw.
 //
 // Builds nothing. tools/replay/trace.js and bazel-bin/test/wasm/smoke.{js,wasm}
 // must be there already: CI builds them on Linux and hands them over, and
@@ -14,65 +20,96 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '../..');
 
-// Where a Chrome or an Edge may be: the usual install directories, what the
-// registry says (Windows), and the names on PATH.
-function candidates() {
+// name, the executable on Windows with its directory under an install root,
+// the application on macOS, and the names it goes by on a PATH.
+const BROWSERS = [
+    { name: 'Chrome', exe: 'chrome.exe', dir: ['Google', 'Chrome', 'Application'],
+      app: 'Google Chrome.app/Contents/MacOS/Google Chrome', commands: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'] },
+    { name: 'Edge', exe: 'msedge.exe', dir: ['Microsoft', 'Edge', 'Application'],
+      app: 'Microsoft Edge.app/Contents/MacOS/Microsoft Edge', commands: ['microsoft-edge'] },
+    { name: 'Brave', exe: 'brave.exe', dir: ['BraveSoftware', 'Brave-Browser', 'Application'],
+      app: 'Brave Browser.app/Contents/MacOS/Brave Browser', commands: ['brave-browser', 'brave'] },
+    { name: 'Firefox', exe: 'firefox.exe', dir: ['Mozilla Firefox'],
+      app: 'Firefox.app/Contents/MacOS/firefox', commands: ['firefox'] },
+];
+
+// Where one of them may be: the usual install directories, what the registry
+// says (Windows), and the names on PATH.
+function candidates(browser) {
     const env = process.env;
     const found = [];
     if (process.platform === 'win32') {
         const bases = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.PROGRAMW6432, env.LOCALAPPDATA].filter(Boolean);
-        for (const base of bases) found.push(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'));
-        for (const base of bases) found.push(path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
-        for (const exe of ['chrome.exe', 'msedge.exe']) {
-            for (const hive of ['HKLM', 'HKCU']) {
-                const key = hive + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + exe;
-                const query = spawnSync('reg', ['query', key, '/ve'], { encoding: 'utf8' });
-                const value = /REG_SZ\s+(.+)/.exec(query.stdout || '');
-                if (value) found.push(value[1].trim().replace(/^"|"$/g, ''));
-            }
-            const where = spawnSync('where', [exe], { encoding: 'utf8' });
-            if (where.status === 0) found.push(...where.stdout.split(/\r?\n/).filter(Boolean));
+        for (const base of bases) found.push(path.join(base, ...browser.dir, browser.exe));
+        for (const hive of ['HKLM', 'HKCU']) {
+            const key = hive + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + browser.exe;
+            const query = spawnSync('reg', ['query', key, '/ve'], { encoding: 'utf8' });
+            const value = /REG_SZ\s+(.+)/.exec(query.stdout || '');
+            if (value) found.push(value[1].trim().replace(/^"|"$/g, ''));
         }
+        const where = spawnSync('where', [browser.exe], { encoding: 'utf8' });
+        if (where.status === 0) found.push(...where.stdout.split(/\r?\n/).filter(Boolean));
     } else {
-        found.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
-        for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+        if (process.platform === 'darwin') {
+            for (const base of ['/Applications', path.join(env.HOME || '', 'Applications')]) found.push(path.join(base, browser.app));
+        }
+        for (const name of browser.commands) {
             if (spawnSync(name, ['--version'], { stdio: 'ignore' }).status === 0) found.push(name);
         }
     }
     return found;
 }
 
-function browser() {
-    if (process.env.CHROME) return process.env.CHROME;
-    const tried = candidates();
-    const found = tried.find((file) => !path.isAbsolute(file) || fs.existsSync(file));
-    if (!found) console.error('looked for a browser at:\n  ' + tried.join('\n  '));
+function browsers() {
+    const env = process.env;
+    if (env.CHROME || env.FIREFOX) {
+        return [env.CHROME && { name: 'CHROME', file: env.CHROME }, env.FIREFOX && { name: 'FIREFOX', file: env.FIREFOX }].filter(Boolean);
+    }
+    const found = [];
+    const tried = [];
+    for (const browser of BROWSERS) {
+        const files = candidates(browser);
+        tried.push(...files);
+        const file = files.find((at) => !path.isAbsolute(at) || fs.existsSync(at));
+        if (file) found.push({ name: browser.name, file });
+    }
+    if (found.length === 0) console.error('looked for a browser at:\n  ' + tried.join('\n  '));
     return found;
 }
-
-const chrome = browser();
-if (!chrome) {
-    console.error('no Chrome or Edge found; set CHROME=/path/to/browser');
-    process.exit(2);
-}
-console.log('browser: ' + chrome);
 
 const PAGES = [
     { page: 'tools/gpu/renderer.html', needs: [] },
     { page: 'tools/replay/index.html', needs: ['tools/replay/trace.js'] },
     { page: 'test/wasm/smoke.html', needs: ['bazel-bin/test/wasm/smoke.js', 'bazel-bin/test/wasm/smoke.wasm'] },
 ];
+
+const found = browsers();
+if (found.length === 0) {
+    console.error('no Chrome, Edge, Brave or Firefox found; set CHROME=/path/to/browser or FIREFOX=/path/to/firefox');
+    process.exit(2);
+}
+
 let status = 0;
-for (const { page, needs } of PAGES) {
-    const missing = needs.filter((file) => !fs.existsSync(path.join(root, file)));
-    let title = 'no result: not built: ' + missing.join(', ');
-    if (missing.length === 0) {
-        const run = spawnSync(process.execPath, [path.join(root, 'tools/wasm/page.js'), chrome, page, '--gpu'], { encoding: 'utf8' });
-        title = (run.stdout || '').trim() || 'no result: ' + (run.stderr || '').trim();
+const passed = new Set();
+for (const { name, file } of found) {
+    console.log(name + ': ' + file);
+    for (const { page, needs } of PAGES) {
+        const missing = needs.filter((need) => !fs.existsSync(path.join(root, need)));
+        let title = 'no result: not built: ' + missing.join(', ');
+        if (missing.length === 0) {
+            const run = spawnSync(process.execPath, [path.join(root, 'tools/wasm/page.js'), file, page, '--gpu'], { encoding: 'utf8' });
+            title = (run.stdout || '').trim() || 'no result: ' + (run.stderr || '').trim();
+        }
+        console.log('  ' + page + ': ' + title);
+        if (title.startsWith('PASS')) passed.add(page);
+        else if (!title.startsWith('SKIP')) status = 1;
+        // Nothing after a renderer check that did not pass would be running on hardware.
+        if (page === PAGES[0].page && !title.startsWith('PASS')) break;
     }
-    console.log(page + ': ' + title);
-    if (!title.startsWith('PASS')) status = 1;
-    // Nothing after a failed renderer check would be running on hardware.
-    if (status && page === PAGES[0].page) break;
+}
+for (const { page } of PAGES) {
+    if (passed.has(page)) continue;
+    console.log(page + ': passed in no browser');
+    status = 1;
 }
 process.exit(status);
