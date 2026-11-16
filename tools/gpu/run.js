@@ -14,18 +14,40 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '../..');
 
+// Where a Chrome or an Edge may be: the usual install directories, what the
+// registry says (Windows), and the names on PATH.
+function candidates() {
+    const env = process.env;
+    const found = [];
+    if (process.platform === 'win32') {
+        const bases = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.PROGRAMW6432, env.LOCALAPPDATA].filter(Boolean);
+        for (const base of bases) found.push(path.join(base, 'Google', 'Chrome', 'Application', 'chrome.exe'));
+        for (const base of bases) found.push(path.join(base, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+        for (const exe of ['chrome.exe', 'msedge.exe']) {
+            for (const hive of ['HKLM', 'HKCU']) {
+                const key = hive + '\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\' + exe;
+                const query = spawnSync('reg', ['query', key, '/ve'], { encoding: 'utf8' });
+                const value = /REG_SZ\s+(.+)/.exec(query.stdout || '');
+                if (value) found.push(value[1].trim().replace(/^"|"$/g, ''));
+            }
+            const where = spawnSync('where', [exe], { encoding: 'utf8' });
+            if (where.status === 0) found.push(...where.stdout.split(/\r?\n/).filter(Boolean));
+        }
+    } else {
+        found.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
+        for (const name of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']) {
+            if (spawnSync(name, ['--version'], { stdio: 'ignore' }).status === 0) found.push(name);
+        }
+    }
+    return found;
+}
+
 function browser() {
     if (process.env.CHROME) return process.env.CHROME;
-    const env = process.env;
-    const bases = [env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.LOCALAPPDATA].filter(Boolean);
-    const installed = [];
-    for (const base of bases) installed.push(path.join(base, 'Google/Chrome/Application/chrome.exe'));
-    for (const base of bases) installed.push(path.join(base, 'Microsoft/Edge/Application/msedge.exe'));
-    installed.push('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome');
-    const found = installed.find((file) => fs.existsSync(file));
-    if (found) return found;
-    const named = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
-    return named.find((name) => spawnSync(name, ['--version'], { stdio: 'ignore' }).status === 0);
+    const tried = candidates();
+    const found = tried.find((file) => !path.isAbsolute(file) || fs.existsSync(file));
+    if (!found) console.error('looked for a browser at:\n  ' + tried.join('\n  '));
+    return found;
 }
 
 const chrome = browser();
