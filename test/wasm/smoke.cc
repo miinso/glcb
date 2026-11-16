@@ -23,8 +23,9 @@ namespace {
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
 constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3, kCornerSlot = 4, kWireSlot = 5,
-                   kDepthSlot = 6, kComputeSlot = 7;
-constexpr uint32_t kElements = 65536;  // of the compute scenario
+                   kDepthSlot = 6, kComputeSlot = 7, kGridSlot = 8;
+constexpr uint32_t kElements = 65536;         // of the compute scenario
+constexpr uint32_t kGridElements = 1u << 20;  // of the one over textures: 256 rows of 4096 texels
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
 constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
@@ -101,10 +102,10 @@ struct App {
     double startMs = 0;          // the page's clock when the main loop was set up
     Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
         textured{"textures"}, wire{"wireframe"}, clip{"clip control"}, clamp{"depth clamp"}, bias{"depth bias clamp"},
-        feedback{"feedback buffer"}, compute{"compute dispatch"}, timer{"GPU timer"};
-    std::array<Verdict*, 12> verdicts() {
+        feedback{"feedback buffer"}, compute{"compute dispatch"}, grid{"dispatch over textures"}, timer{"GPU timer"};
+    std::array<Verdict*, 13> verdicts() {
         return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback, &compute,
-                 &timer}};
+                 &grid, &timer}};
     }
 };
 
@@ -429,6 +430,50 @@ void checkCompute(App& app) {
                             ": " + std::to_string(got[firstWrong]);
 }
 
+// Scenario: a million elements ping-pong between float textures and are gathered back to front
+//   Given a device on the WebGL2 context of the page's canvas
+//   And the kernel that turns x into x * k + gid, planned over textures, an
+//     array in a float texture holding i + 1 in element i, a second one, and
+//     a bind group each way
+//   And the kernel that gathers x back to front, planned over textures, with
+//     a bind group that gathers the first array into a third texture
+//   And a kernel planned over buffers that gathers the third texture into a
+//     buffer, element for element
+//   And a system that dispatches 1048576 elements there with k = 2, back with
+//     k = 0.5, through the gather and into the buffer, and asks for its bytes
+//   When the world progresses until the readback is delivered
+//   Then element i of the buffer holds 2.5 * (1048575 - i) + 1, exactly:
+//     every texel of 256 rows was drawn once per dispatch, each dispatch
+//     sampled what the one before it drew, and the raster passes in between
+//     left the draws alone
+//   But in a browser without EXT_color_buffer_float the program is refused
+//     when its pipeline is asked for, with the extension named as the reason
+void checkGrid(App& app) {
+    const glcb::Readback r = app.dev.readback(kGridSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    const bool whole = r.size == kGridElements * sizeof(float);
+    uint32_t wrong = whole ? 0 : kGridElements, firstWrong = 0;
+    float found = 0;
+    for (uint32_t i = kGridElements; whole && i-- > 0;) {
+        float got = 0;
+        std::memcpy(&got, r.data + size_t(i) * sizeof got, sizeof got);
+        if (got == 2.5f * float(kGridElements - 1 - i) + 1.0f) continue;
+        ++wrong;
+        firstWrong = i;
+        found = got;
+    }
+    app.grid.known = true;
+    app.grid.pass = wrong == 0;
+    app.grid.text = "frame " + std::to_string(app.frames) + ": three dispatches over " + std::to_string(kGridElements);
+    if (wrong == 0) app.grid.text += " elements in float textures grew every one there and back and gathered them back to front";
+    else if (!whole) app.grid.text += " elements in float textures came back as " + std::to_string(r.size) + " bytes";
+    else
+        app.grid.text += " elements in float textures left " + std::to_string(wrong) + " wrong, the first at " +
+                         std::to_string(firstWrong) + ": " + std::to_string(found);
+}
+
 // Scenario: a timed pass reports how long the GPU took
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a pass on timer slot 0 in which a system draws over the whole canvas
@@ -477,6 +522,7 @@ void frame(void* arg) {
     if (!app.clip.known) checkDepth(app);
     if (!app.feedback.known) checkFeedback(app);
     if (!app.compute.known) checkCompute(app);
+    if (!app.grid.known) checkGrid(app);
     if (!app.timer.known) checkTimer(app);
     bool allKnown = true;
     for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
@@ -855,6 +901,77 @@ int main() {
         cb.dispatch(kElements, 1);
         cb.readBuffer(kComputeSlot, result, 0, kElements * uint32_t(sizeof(float)));
     });
+
+    // Given: the pipelines, the arrays and the system of the scenario over textures
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1};
+    // A reason is kept from the first refusal on: what is refused after it only says so.
+    std::string why;
+    const auto keep = [&why](std::string& reason) {
+        if (why.empty()) why = reason;
+        reason.clear();
+    };
+    const glcb::ComputePipelineId pGridGrow = app.dev.createComputePipeline({{&grow}}, {}, &refused);
+    keep(refused);
+    if (!app.dev.caps().colorBufferFloat) {
+        app.grid.known = true;
+        app.grid.pass = pGridGrow == 0 && why.find("EXT_color_buffer_float") != std::string::npos;
+        app.grid.text = "no EXT_color_buffer_float: a program over float textures was " +
+                        (app.grid.pass ? std::string("refused") : "not refused for it: " + why);
+    } else {
+        std::vector<float> first(kGridElements);
+        for (uint32_t i = 0; i < kGridElements; ++i) first[i] = float(i + 1);
+        const glcb::kernel::Home inTexture = glcb::kernel::Home::Texture;
+        const glcb::ArrayId t0 = app.dev.createArray(f32, kGridElements, first.data(), inTexture, &refused);
+        const glcb::ArrayId t1 = app.dev.createArray(f32, kGridElements, nullptr, inTexture, &refused);
+        const glcb::ArrayId t2 = app.dev.createArray(f32, kGridElements, nullptr, inTexture, &refused);
+        keep(refused);
+        const glcb::BindGroupId gridThere = app.dev.createBindGroup(pGridGrow, {{"x", t0}}, {{"x", t1}}, &refused);
+        const glcb::BindGroupId gridBack = app.dev.createBindGroup(pGridGrow, {{"x", t1}}, {{"x", t0}}, &refused);
+        keep(refused);
+        const glcb::ComputePipelineId pGridMirror = app.dev.createComputePipeline({{&mirror}}, {}, &refused);
+        keep(refused);
+        const glcb::BindGroupId gridGathers =
+            app.dev.createBindGroup(pGridMirror, {}, {{"back", t2}}, {{"x", t0}}, &refused);
+        keep(refused);
+        glcb::kernel::Kernel flatten;
+        flatten.name = "flatten";
+        flatten.gather = {{"x", f32}};
+        flatten.out = {{"copy", f32}};
+        flatten.body = "s.copy = load_x(gid);";
+        const glcb::ComputePipelineId pFlatten =
+            app.dev.createComputePipeline({{&flatten}}, {{}, {glcb::kernel::Home::Buffer}}, &refused);
+        keep(refused);
+        const glcb::ArrayId flat = app.dev.createArray(f32, kGridElements);
+        const glcb::BindGroupId flattens = app.dev.createBindGroup(pFlatten, {}, {{"copy", flat}}, {{"x", t2}}, &refused);
+        keep(refused);
+        if (!gridThere || !gridBack || !gridGathers || !flattens) {
+            emscripten_set_window_title(("FAIL | dispatch over textures: " + why).c_str());
+            return 1;
+        }
+        const GLuint flatBuffer = app.dev.buffer(flat);
+        // Once, in the second frame: the passes of the first have drawn by
+        // then, so the dispatches follow raster pipelines.
+        const std::shared_ptr<int> turn = std::make_shared<int>(0);
+        app.world.system("GrowInTextures").kind(flecs::OnStore).run([=](flecs::iter& it) {
+            struct Grow {
+                float k, pad[3];
+            };
+            if (++*turn != 2) return;
+            glcb::CommandBuffer& cb = glcb::stream(it, simPass);
+            cb.setComputePipeline(pGridGrow);
+            cb.setBindGroup(gridThere);
+            cb.dispatch(kGridElements, 1, Grow{2.0f, {}});
+            cb.setBindGroup(gridBack);
+            cb.dispatch(kGridElements, 1, Grow{0.5f, {}});
+            cb.setComputePipeline(pGridMirror);
+            cb.setBindGroup(gridGathers);
+            cb.dispatch(kGridElements, 1);
+            cb.setComputePipeline(pFlatten);
+            cb.setBindGroup(flattens);
+            cb.dispatch(kGridElements, 1);
+            cb.readBuffer(kGridSlot, flatBuffer, 0, kGridElements * uint32_t(sizeof(float)));
+        });
+    }
 
     // Given: the system of the timer scenario
     app.world.system("DrawOften").kind(flecs::OnStore).run([=](flecs::iter& it) {

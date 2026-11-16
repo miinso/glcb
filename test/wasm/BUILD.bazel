@@ -26,6 +26,8 @@ cc_binary(
         "-sMAX_WEBGL_VERSION=2",
         # Flecs: creating a world overflows emcc's default 64 KB stack.
         "-sSTACK_SIZE=1mb",
+        # The scenario over textures holds a million floats three times over.
+        "-sALLOW_MEMORY_GROWTH=1",
     ],
     target_compatible_with = ["@platforms//os:emscripten"],
     deps = ["//glcb:glcb_flecs"],
