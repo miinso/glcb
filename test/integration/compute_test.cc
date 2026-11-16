@@ -49,6 +49,49 @@ struct MoveParams {
     float dt, pad[3];
 };
 
+// The pull on a body from every body: reads pos, gathers bodies, writes acc.
+Kernel pull() {
+    Kernel k;
+    k.name = "pull";
+    k.in = {{"pos", vec4}};
+    k.gather = {{"bodies", vec4}};
+    k.out = {{"acc", vec3}};
+    k.body = "s.acc = vec3(0.0);\nfor (int j = 0; j < size_bodies(); ++j) s.acc += load_bodies(j).xyz - s.pos.xyz;";
+    return k;
+}
+
+// Moves a body towards the centre of all of them: reads and writes pos, gathers bodies.
+Kernel attract() {
+    Kernel k;
+    k.name = "attract";
+    k.in = {{"pos", vec4}};
+    k.gather = {{"bodies", vec4}};
+    k.out = {{"pos", vec4}};
+    k.body = "vec4 sum = vec4(0.0);\nfor (int j = 0; j < size_bodies(); ++j) sum += load_bodies(j);\n"
+             "s.pos = mix(s.pos, sum / float(size_bodies()), 0.5);";
+    return k;
+}
+
+// Writes x back to front: gathers x and writes x, with no input.
+Kernel reverse() {
+    Kernel k;
+    k.name = "reverse";
+    k.gather = {{"x", u32}};
+    k.out = {{"x", u32}};
+    k.body = "s.x = load_x(size_x() - 1 - gid);";
+    return k;
+}
+
+// Gathers two arrays into one output.
+Kernel mix() {
+    Kernel k;
+    k.name = "mix";
+    k.gather = {{"left", f32}, {"right", f32}};
+    k.out = {{"y", f32}};
+    k.body = "s.y = load_left(gid) + load_right(gid * 4);";
+    return k;
+}
+
 // Every array of the program in a buffer.
 Layout buffers(const Program& program) {
     const glcb::kernel::Arrays a = glcb::kernel::arrays(program);
@@ -558,6 +601,449 @@ TEST_F(ComputeTest, TheDeviceDeletesItsArraysAndVertexArrays) {
     EXPECT_EQ(calls("gl.deleteBuffer(B[100]);"), 1) << trace();
     EXPECT_EQ(calls("gl.deleteBuffer(B[101]);"), 1) << trace();
     EXPECT_EQ(calls("gl.deleteVertexArray(V[50]);"), 1) << trace();
+}
+
+// Scenario: an array that is gathered gets a texture and the group a shape block
+//   Given a pipeline whose kernel reads pos, gathers bodies and writes acc
+//   And arrays of 5 elements
+//   When a bind group gathers bodies from the array pos is read from
+//   Then a texture of one row of 8 RGBA32F texels is made for the array, sampled without filtering
+//   And a uniform buffer holds the group's shape block: mask 7, 5 elements, shift 3
+//   And the array's buffer is not touched
+TEST_F(ComputeTest, AGatheredArrayGetsATextureAndTheGroupAShapeBlock) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = pull();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId pos = dev.createArray(vec4, 5), acc = dev.createArray(vec3, 5);
+    const size_t from = g_log.size();
+
+    // When
+    std::string why;
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", pos}}, &why);
+
+    // Then
+    ASSERT_NE(pipeline, 0u);
+    ASSERT_NE(group, 0u) << why;
+    EXPECT_TRUE(inOrder({
+        "T[80]=gl.createTexture();",
+        js("gl.activeTexture", GL_TEXTURE0),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_RGBA32F, 8, 1),
+        "B[102]=gl.createBuffer();",
+        js("gl.bindBuffer", GL_UNIFORM_BUFFER, "B[102]"),
+        js("gl.bufferData", GL_UNIFORM_BUFFER, "new Uint8Array([7,0,0,0,5,0,0,0,3,0,0,0,0,0,0,0])", GL_STATIC_DRAW),
+    })) << trace(from);
+    EXPECT_EQ(calls(js("gl.texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)), 1) << trace(from);
+    EXPECT_EQ(calls(js("gl.texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)), 1) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D"), 0) << trace(from);
+}
+
+// Scenario: a dispatch copies a gathered array into its texture once, and binds it
+//   Given a bind group that gathers an array nothing writes
+//   When the dispatch is submitted twice
+//   Then the first submit copies the array's buffer into the texture, through the pixel unpack binding
+//   And leaves that binding empty: the buffer may be a capture target next
+//   And binds the texture to unit 0 without a sampler object, and the shape block to its slot
+//   And the second submit copies nothing
+TEST_F(ComputeTest, ADispatchCopiesAGatheredArrayIntoItsTextureOnce) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = pull();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId pos = dev.createArray(vec4, 5), acc = dev.createArray(vec3, 5);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", pos}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(5, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+    const size_t second = g_log.size();
+    dev.submit(compute(), cb);
+
+    // Then
+    ASSERT_NE(group, 0u);
+    EXPECT_TRUE(inOrder({
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[100]"),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 5, 1, GL_RGBA, GL_FLOAT, 0),
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[0]"),
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kShapeSlot, "B[102]", 0, 16),
+        js("gl.beginTransformFeedback", GL_POINTS),
+    })) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindSampler", 0, "S[0]")), 1) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D"), 1) << trace(from);
+    EXPECT_EQ(firstIndex("gl.bindBuffer(" + std::to_string(GL_PIXEL_UNPACK_BUFFER), second), -1) << trace(second);
+    EXPECT_NE(firstIndex(js("gl.drawArrays", GL_POINTS, 0, 5), second), -1) << trace(second);
+}
+
+// Scenario: an array a dispatch wrote is copied again before it is gathered
+//   Given two bind groups that ping-pong an array: each gathers what it reads and writes the other
+//   When three dispatches run there, back and there in one submit
+//   Then each dispatch copies the array it gathers first: the buffer the dispatch before it captured into
+//   And every copy comes before the draw that gathers it
+TEST_F(ComputeTest, AnArrayADispatchWroteIsCopiedAgainBeforeItIsGathered) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = attract();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(vec4, 5), b = dev.createArray(vec4, 5);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"pos", a}}, {{"pos", b}}, {{"bodies", a}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"pos", b}}, {{"pos", a}}, {{"bodies", b}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    for (const glcb::BindGroupId group : {there, back, there}) {
+        cb.setBindGroup(group);
+        cb.dispatch(5, 1);
+    }
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    ASSERT_NE(there, 0u);
+    ASSERT_NE(back, 0u);
+    const std::string draw = js("gl.drawArrays", GL_POINTS, 0, 5);
+    EXPECT_TRUE(inOrder({
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[100]"),
+        js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[101]"),
+        draw,
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[101]"),
+        js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[100]"),
+        draw,
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[100]"),
+        js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[101]"),
+        draw,
+    })) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D"), 3) << trace(from);
+    EXPECT_EQ(calls("T["), 2) << trace();
+}
+
+// Scenario: a kernel may gather the array it writes
+//   Given a bind group that gathers an array and writes the same one
+//   When it is dispatched twice
+//   Then the group is accepted: the texture is the array as it was before the draw
+//   And each dispatch copies the array first, because the one before wrote it
+TEST_F(ComputeTest, AKernelMayGatherTheArrayItWrites) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId x = dev.createArray(u32, 6);
+    std::string why;
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", x}}, {{"x", x}}, &why);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(6, 1);
+    cb.dispatch(6, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    ASSERT_NE(group, 0u) << why;
+    const std::string copy = js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 6, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, 0);
+    const std::string draw = js("gl.drawArrays", GL_POINTS, 0, 6);
+    EXPECT_TRUE(inOrder({copy, draw, copy, draw})) << trace(from);
+}
+
+// Scenario: an array longer than a row is copied as its full rows and then the rest
+//   Given a context whose textures may be 2048 a side, and arrays of 10000, 4096 and 100 uint
+//   When each is gathered by a dispatch
+//   Then the first is a 2048 x 5 texture, copied as 4 rows and then 1808 texels from byte 32768
+//   And the second is 2048 x 2, copied in one piece
+//   And the third is 128 x 1, of which 100 texels are copied
+TEST_F(ComputeTest, ALongArrayIsCopiedAsItsFullRowsAndThenTheRest) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId out = dev.createArray(u32, 10000);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    const size_t from = g_log.size();
+    for (const uint32_t count : {10000u, 4096u, 100u}) {
+        cb.setBindGroup(dev.createBindGroup(pipeline, {}, {{"x", out}}, {{"x", dev.createArray(u32, count)}}));
+        cb.dispatch(count, 1);
+    }
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32UI, 2048, 5),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32UI, 2048, 2),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32UI, 128, 1),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 2048, 4, GL_RED_INTEGER, GL_UNSIGNED_INT, 0),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 4, 1808, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, 32768),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 2048, 2, GL_RED_INTEGER, GL_UNSIGNED_INT, 0),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 100, 1, GL_RED_INTEGER, GL_UNSIGNED_INT, 0),
+    })) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D"), 4) << trace(from);
+}
+
+// Scenario: every element type has its texture format
+//   Given the twelve element types: float, int and uint, of one to four lanes
+//   When an array of each is gathered by a dispatch
+//   Then its texture has 32 bits a lane of that kind, and the copy names the matching format and type
+TEST_F(ComputeTest, EveryElementTypeHasItsTextureFormat) {
+    // Given
+    struct Row {
+        Type type;
+        GLenum internal, format, lane;
+    };
+    const Row rows[] = {
+        {{Scalar::F32, 1}, GL_R32F, GL_RED, GL_FLOAT},
+        {{Scalar::F32, 2}, GL_RG32F, GL_RG, GL_FLOAT},
+        {{Scalar::F32, 3}, GL_RGB32F, GL_RGB, GL_FLOAT},
+        {{Scalar::F32, 4}, GL_RGBA32F, GL_RGBA, GL_FLOAT},
+        {{Scalar::I32, 1}, GL_R32I, GL_RED_INTEGER, GL_INT},
+        {{Scalar::I32, 2}, GL_RG32I, GL_RG_INTEGER, GL_INT},
+        {{Scalar::I32, 3}, GL_RGB32I, GL_RGB_INTEGER, GL_INT},
+        {{Scalar::I32, 4}, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT},
+        {{Scalar::U32, 1}, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT},
+        {{Scalar::U32, 2}, GL_RG32UI, GL_RG_INTEGER, GL_UNSIGNED_INT},
+        {{Scalar::U32, 3}, GL_RGB32UI, GL_RGB_INTEGER, GL_UNSIGNED_INT},
+        {{Scalar::U32, 4}, GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT},
+    };
+    glcb::Device dev;
+    const glcb::ArrayId out = dev.createArray(u32, 4);
+
+    for (const Row& row : rows) {
+        Kernel k;
+        k.name = "probe";
+        k.gather = {{"table", row.type}};
+        k.out = {{"n", u32}};
+        k.body = "s.n = uint(size_table());";
+        const Program program{{&k}};
+        const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+        const glcb::BindGroupId group =
+            dev.createBindGroup(pipeline, {}, {{"n", out}}, {{"table", dev.createArray(row.type, 4)}});
+        glcb::CommandBuffer cb(dev.caps().uboAlign);
+        cb.setComputePipeline(pipeline);
+        cb.setBindGroup(group);
+        cb.dispatch(4, 1);
+        const size_t from = g_log.size();
+
+        // When
+        dev.submit(compute(), cb);
+
+        // Then
+        ASSERT_NE(group, 0u);
+        const std::string type = glcb::kernel::glslType(row.type);
+        EXPECT_EQ(calls(js("gl.texStorage2D", GL_TEXTURE_2D, 1, row.internal, 4, 1)), 1) << type << trace();
+        EXPECT_NE(firstIndex(js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 4, 1, row.format, row.lane, 0), from), -1)
+            << type << trace(from);
+    }
+}
+
+// Scenario: two bind groups that gather one array share its texture
+//   Given an array
+//   When two bind groups gather it and both are dispatched
+//   Then one texture is made, and it is copied into once
+TEST_F(ComputeTest, TwoGroupsThatGatherOneArrayShareItsTexture) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId table = dev.createArray(u32, 6), a = dev.createArray(u32, 6), b = dev.createArray(u32, 6);
+    const size_t from = g_log.size();
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    for (const glcb::ArrayId out : {a, b}) {
+        cb.setBindGroup(dev.createBindGroup(pipeline, {}, {{"x", out}}, {{"x", table}}));
+        cb.dispatch(6, 1);
+    }
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls("T["), 1) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D"), 1) << trace(from);
+    EXPECT_EQ(calls(js("gl.drawArrays", GL_POINTS, 0, 6)), 2) << trace(from);
+}
+
+// Scenario: two gathers sit on two units, and a copy goes to the unit of its texture
+//   Given a kernel that gathers two arrays, dispatched once
+//   When other code is said to have written the first array, and the dispatch runs again
+//   Then the first dispatch copied both, each with its unit active
+//   And the second selects unit 0 again before it copies the first array, and copies nothing else
+//   And the shape block carries both shapes
+TEST_F(ComputeTest, ACopyGoesToTheUnitOfItsTexture) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = mix();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId left = dev.createArray(f32, 4), right = dev.createArray(f32, 16), out = dev.createArray(f32, 4);
+    const size_t made = g_log.size();
+    const glcb::BindGroupId group =
+        dev.createBindGroup(pipeline, {}, {{"y", out}}, {{"right", right}, {"left", left}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(4, 1);
+    const size_t first = g_log.size();
+    dev.submit(compute(), cb);
+    const size_t second = g_log.size();
+
+    // When
+    dev.wrote(left);
+    dev.submit(compute(), cb);
+
+    // Then
+    ASSERT_NE(group, 0u);
+    EXPECT_NE(firstIndex(js("gl.bufferData", GL_UNIFORM_BUFFER,
+                            "new Uint8Array([3,0,0,0,4,0,0,0,2,0,0,0,0,0,0,0,15,0,0,0,16,0,0,0,4,0,0,0,0,0,0,0])",
+                            GL_STATIC_DRAW), made), -1) << trace(made);
+    EXPECT_TRUE(inOrder({
+        js("gl.activeTexture", GL_TEXTURE0),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 4, 1, GL_RED, GL_FLOAT, 0),
+        js("gl.activeTexture", GL_TEXTURE0 + 1),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[81]"),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 16, 1, GL_RED, GL_FLOAT, 0),
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kShapeSlot, "B[103]", 0, 32),
+        js("gl.drawArrays", GL_POINTS, 0, 4),
+        js("gl.activeTexture", GL_TEXTURE0),
+        js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B[100]"),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 4, 1, GL_RED, GL_FLOAT, 0),
+        js("gl.drawArrays", GL_POINTS, 0, 4),
+    })) << trace(first);
+    EXPECT_EQ(firstIndex("gl.bindTexture", second), -1) << trace(second);
+    EXPECT_EQ(calls("gl.texSubImage2D"), 3) << trace(first);
+}
+
+// Scenario: a gathered unit loses the sampler object an earlier draw left on it
+//   Given a raster stream that left a filtering sampler object on unit 0
+//   When a dispatch gathers through unit 0
+//   Then the unit's sampler object is unbound: an integer texture is incomplete under a filtering one
+TEST_F(ComputeTest, AGatheredUnitLosesTheSamplerAnEarlierDrawLeft) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId x = dev.createArray(u32, 6), y = dev.createArray(u32, 6);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", y}}, {{"x", x}});
+    glcb::CommandBuffer draw(dev.caps().uboAlign);
+    draw.setTexture(0, GL_TEXTURE_2D, 7, 3);
+    dev.submit(glcb::PassDesc{}, draw);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(6, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.bindSampler", 0, "S[0]"),
+        js("gl.drawArrays", GL_POINTS, 0, 6),
+    })) << trace(from);
+}
+
+// Scenario: making a gathered array's texture is known to the device's picture of unit 0
+//   Given a draw that left the application's texture on unit 0
+//   When a bind group is created, which makes a texture and binds it on unit 0 to give it storage
+//   And the same draw is submitted again
+//   Then the application's texture is bound again: the device knows unit 0 no longer holds it
+TEST_F(ComputeTest, MakingATextureIsKnownToTheDevicesPictureOfUnit0) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId x = dev.createArray(u32, 6);
+    glcb::CommandBuffer draw(dev.caps().uboAlign);
+    draw.setTexture(0, GL_TEXTURE_2D, 7);
+    dev.submit(glcb::PassDesc{}, draw);
+
+    // When
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", x}}, {{"x", x}});
+    const size_t from = g_log.size();
+    dev.submit(glcb::PassDesc{}, draw);
+
+    // Then
+    ASSERT_NE(group, 0u);
+    EXPECT_NE(firstIndex(js("gl.bindTexture", GL_TEXTURE_2D, "T[7]"), from), -1) << trace(from);
+}
+
+// Scenario: a gather binding that does not fit its pipeline is refused, with the reason
+//   Given a pipeline that gathers vec4 bodies, in a context whose textures hold 16 texels
+//   When bind groups name a gather the program does not have, leave bodies out, bind an array of
+//     another type, or bind an array of 17 elements
+//   Then each is refused and the reason names the array
+//   And an array of 16 elements is accepted
+TEST_F(ComputeTest, AGatherBindingThatDoesNotFitIsRefusedWithTheReason) {
+    // Given
+    g_gl.maxTextureSize = 4;
+    glcb::Device dev;
+    const Kernel k = pull();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId pos = dev.createArray(vec4, 16), acc = dev.createArray(vec3, 16);
+    const glcb::ArrayId thin = dev.createArray(vec3, 16), big = dev.createArray(vec4, 17);
+
+    // When
+    std::string unknown, missing, type, large, fits;
+    const glcb::BindGroupId refused[] = {
+        dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", pos}, {"mass", pos}}, &unknown),
+        dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, std::vector<glcb::Bind>{}, &missing),
+        dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", thin}}, &type),
+        dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", big}}, &large),
+    };
+    const size_t from = g_log.size();
+    const glcb::BindGroupId accepted = dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", pos}}, &fits);
+
+    // Then
+    EXPECT_THAT(refused, ::testing::Each(0u));
+    EXPECT_EQ(unknown, "mass is not an array the program gathers");
+    EXPECT_EQ(missing, "no array is bound to bodies, which the program gathers");
+    EXPECT_EQ(type, "bodies is vec4 in the program and the array bound to it holds vec3");
+    EXPECT_EQ(large, "bodies is bound to an array of 17 elements and a texture of this context holds 16");
+    EXPECT_NE(accepted, 0u) << fits;
+    EXPECT_EQ(calls("T["), 1) << trace();
+    EXPECT_NE(firstIndex(js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_RGBA32F, 4, 4), from), -1) << trace(from);
+}
+
+// Scenario: the device takes its textures and shape blocks with it
+//   Given a device with a bind group that gathers an array
+//   When it is destroyed
+//   Then the array's texture and the group's shape buffer are deleted
+TEST_F(ComputeTest, TheDeviceDeletesItsTexturesAndShapeBlocks) {
+    // Given
+    {
+        glcb::Device dev;
+        const Kernel k = reverse();
+        const Program program{{&k}};
+        const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+        const glcb::ArrayId x = dev.createArray(u32, 6);
+        (void)dev.createArray(u32, 6);  // never gathered: no texture to delete
+        (void)dev.createBindGroup(pipeline, {}, {{"x", x}}, {{"x", x}});
+        // When
+    }
+
+    // Then
+    EXPECT_EQ(calls("gl.deleteTexture(T[80]);"), 1) << trace();
+    EXPECT_EQ(calls("gl.deleteTexture"), 1) << trace();
+    EXPECT_EQ(calls("gl.deleteBuffer(B[102]);"), 1) << trace();
 }
 
 #ifndef NDEBUG

@@ -146,6 +146,31 @@ struct Shape {
     int32_t unused = 0;
 };
 
+// How an array lies in a texture: element i is texel (i % width, i / width).
+// width is a power of two so a kernel finds the texel with a mask and a shift.
+struct Fold {
+    uint32_t width = 0, rows = 0;
+};
+constexpr uint32_t kMaxRow = 4096;  // texels in a row, where the context allows as many
+
+// The fold of `count` elements in a context whose textures may be `maxSide`
+// texels a side: one row as long as the next power of two for a small array,
+// rows of kMaxRow for a large one. {0, 0} if that takes more rows than a
+// texture has. An empty array still takes a texel.
+inline Fold fold(uint32_t count, uint32_t maxSide) {
+    uint32_t width = 1;
+    while (width < count && width * 2 <= std::min(kMaxRow, maxSide)) width *= 2;
+    const uint32_t rows = std::max(1u, count / width + (count % width != 0));
+    return rows <= maxSide ? Fold{width, rows} : Fold{};
+}
+inline Shape shape(const Fold& fold, uint32_t count) {
+    Shape s;
+    s.mask = int32_t(fold.width - 1);
+    s.count = int32_t(count);
+    while ((1u << s.shift) < fold.width) ++s.shift;
+    return s;
+}
+
 inline std::string glslType(Type t) {
     assert(t.lanes >= 1 && t.lanes <= 4 && "a type has 1 to 4 lanes");
     static const char* const scalar[] = {"float", "int", "uint"};
