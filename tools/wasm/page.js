@@ -2,7 +2,8 @@
 // Opens a page of this workspace in a headless browser (Chrome, Edge, Brave or
 // Firefox, told apart by the executable's name) and waits, on the real clock,
 // for the title it reports. Prints the title; exits 0 if it starts with PASS,
-// 1 otherwise. WebGL2 is software (SwiftShader) unless --gpu asks for the
+// 1 otherwise. The browser's start and the page's run each have their own
+// limit: a cold start on a CI machine has taken 28 s, and that is not the page's time. WebGL2 is software (SwiftShader) unless --gpu asks for the
 // machine's own GPU; Firefox is only run with --gpu.
 //
 //   node tools/wasm/page.js <browser> test/wasm/smoke.html [--gpu]
@@ -40,11 +41,17 @@ const FIREFOX_PREFS = {
 };
 const root = path.resolve(__dirname, '../..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
-// A first start on a machine's own GPU compiles its shaders with the real driver.
+// From the browser's start to its request for the page. tools/gpu/run.js gives
+// each page 100 s in all, so with --gpu the two limits stay under that.
+const START_MS = mode === '--gpu' ? 30000 : 120000;
+// From that request to the page's report. A first start on a machine's own
+// GPU compiles its shaders with the real driver.
 const TIMEOUT_MS = mode === '--gpu' ? 60000 : 30000;
 
 let browser = null;
 let done = false;
+let waiting = null;  // the limit that runs now: first the browser's start, then the page's run
+const started = Date.now();
 let said = '';  // what the browser wrote to stderr: all there is to go by when no page reports
 // Chromium starts its lines with [pid:tid:date/time:...]; without that, a line repeated is one line.
 function summary(text) {
@@ -87,7 +94,15 @@ const server = http.createServer((request, response) => {
         request.on('end', () => { response.end(); finish(title); });
         return;
     }
-    const file = path.join(root, path.normalize(decodeURIComponent(request.url.split('?')[0])));
+    const asked = decodeURIComponent(request.url.split('?')[0]);
+    if (asked === '/' + page && waiting) {
+        // The browser is up: from here on the time is the page's.
+        clearTimeout(waiting);
+        const took = (Date.now() - started) / 1000;
+        if (took > 10) console.error(`${page}: the browser took ${took.toFixed(1)} s to ask for the page`);
+        waiting = setTimeout(() => finish(`no result: the page did not report within ${TIMEOUT_MS / 1000} s of being asked for`), TIMEOUT_MS);
+    }
+    const file = path.join(root, path.normalize(asked));
     fs.readFile(file, (error, bytes) => {
         if (error || !file.startsWith(root)) {
             response.writeHead(404);
@@ -113,5 +128,5 @@ server.listen(0, '127.0.0.1', () => {
     browser = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     browser.stderr.on('data', (chunk) => { said = (said + chunk).slice(-200000); });
     browser.on('error', () => finish('no result: could not start ' + chrome));
-    setTimeout(() => finish(`no result: the page did not report within ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS);
+    waiting = setTimeout(() => finish(`no result: the browser did not ask for the page within ${START_MS / 1000} s`), START_MS);
 });
