@@ -57,6 +57,7 @@ One branch per pull request, named after the work as `type/short-topic`: `test/w
     tools/replay/run.sh                                # mock trace replayed in headless Chrome
     bazel test --config=wasm //...                     # the targets tagged "wasm": built by emcc, tests run under node
     tools/wasm/run.sh                                  # those tests, the tag checks, and the smoke page in headless Chrome
+    node tools/gpu/run.js                              # the replay and the smoke page on this machine's GPU (after the two scripts above)
     python3 tools/compile_commands.py && python3 tools/tidy.py
     buildifier -lint=fix -r . && buildifier -mode=check -lint=warn -r .
 
@@ -71,6 +72,7 @@ Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy rep
 - A suite under node sees neither the environment nor the host's files: no `--test_filter`, no sharding, no per-case XML. Pass `--test_arg=--gtest_filter=...`.
 - A wasm program that creates a Flecs world needs `-sSTACK_SIZE` above emcc's 64 KB default, or world creation overflows the stack.
 - A page that waits for a GPU fence cannot be timed with Chrome's `--virtual-time-budget` (it passes or fails by luck); `tools/wasm/page.js` waits on the real clock.
+- Only CI's `gpu` job (a self-hosted Windows runner) draws with a graphics card; everything else is a CPU rasterizer. `tools/gpu/run.js` refuses to pass on one. A result that depends on the hardware (float blending order, NaN bits, filter weights, timings) is not settled until that job has run it.
 - The `real_gl` tier is Linux x86_64 only for now (prebuilt ANGLE from `miinso/gl-boilerplate`, Mesa llvmpipe).
 - Flecs 4.2: `it.world()` is the real world, not the stage. Record through `glcb::stream(it, pass)`.
 - `user.bazelrc`, `.bazeliskrc` and `MODULE.bazel.lock` are machine-local and ignored. In a sandbox where `bcr.bazel.build` is blocked, `user.bazelrc` may point `--registry` at the registry's GitHub mirror; never check that in.

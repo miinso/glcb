@@ -4,7 +4,7 @@
   context and checks GL errors, program linking, the transform-feedback result,
   pixels and what the trace's own readbacks fetched. The mock GL in the unit tests cannot tell whether a call
   sequence is legal; this can. Result goes to the page and to document.title
-  ("PASS" / "FAIL ...").
+  ("PASS" / "FAIL ..."), and to /result when tools/wasm/page.js serves the page.
 -->
 <meta charset="utf-8">
 <canvas id="c" width="64" height="64" style="border:1px solid #888"></canvas>
@@ -121,4 +121,5 @@ try {
 }
 document.title = (ok ? 'PASS' : 'FAIL') + ' | ' + log.join(' | ');
 document.getElementById('out').textContent = (ok ? 'PASS' : 'FAIL') + '\n' + log.join('\n');
+fetch('/result', { method: 'POST', body: document.title }).catch(() => {});
 </script>

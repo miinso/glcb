@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Opens a page of this workspace in headless Chrome (software WebGL2) and
-// waits, on the real clock, for the title it reports. Prints the title; exits
-// 0 if it starts with PASS, 1 otherwise.
+// Opens a page of this workspace in headless Chrome and waits, on the real
+// clock, for the title it reports. Prints the title; exits 0 if it starts with
+// PASS, 1 otherwise. WebGL2 is software (SwiftShader) unless --gpu asks for
+// the machine's own GPU.
 //
-//   node tools/wasm/page.js <chrome> test/wasm/smoke.html
+//   node tools/wasm/page.js <chrome> test/wasm/smoke.html [--gpu]
 //
 // Chrome's own --dump-dom cannot do this: it dumps at load, and under
 // --virtual-time-budget a GPU fence signals after an arbitrary number of frames.
@@ -15,11 +16,14 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 
-const [chrome, page] = process.argv.slice(2);
-if (!chrome || !page) {
-    console.error('usage: page.js <chrome> <page relative to the workspace root>');
+const [chrome, page, mode] = process.argv.slice(2);
+if (!chrome || !page || (mode && mode !== '--gpu')) {
+    console.error('usage: page.js <chrome> <page relative to the workspace root> [--gpu]');
     process.exit(2);
 }
+// The blocklist is ignored so that a driver Chrome distrusts is still tried:
+// the page says what it drew with (tools/gpu/renderer.html).
+const WEBGL = mode === '--gpu' ? ['--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
 const root = path.resolve(__dirname, '../..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 const TIMEOUT_MS = 30000;
@@ -64,8 +68,7 @@ const server = http.createServer((request, response) => {
 
 server.listen(0, '127.0.0.1', () => {
     browser = spawn(chrome, [
-        '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-        '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
+        '--headless=new', '--no-sandbox', '--disable-gpu-sandbox', ...WEBGL,
         '--no-first-run', `--user-data-dir=${profile}`,
         `http://127.0.0.1:${server.address().port}/${page}`,
     ], { stdio: 'ignore' });

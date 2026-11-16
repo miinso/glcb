@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Says which GPU a WebGL2 context of this browser draws with. The title ends
+     up "PASS | <renderer>", or "FAIL | ..." when there is no context or the
+     renderer is a CPU rasterizer: the pages run after this one are only worth
+     running on hardware. tools/gpu/run.js serves the page and gets the title
+     back on /result; opened from disk, the title is the result. -->
+<meta charset="utf-8">
+<title>running</title>
+<pre id="out"></pre>
+<script>
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
+let title;
+try {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) throw 'no WebGL2';
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+  const limits = ['MAX_TEXTURE_SIZE', 'MAX_DRAW_BUFFERS', 'MAX_VERTEX_ATTRIBS', 'MAX_UNIFORM_BLOCK_SIZE',
+                  'MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS'].map((name) => name + ' ' + gl.getParameter(gl[name]));
+  const wanted = ['EXT_color_buffer_float', 'EXT_float_blend', 'OES_texture_float_linear', 'KHR_parallel_shader_compile',
+                  'EXT_disjoint_timer_query_webgl2', 'WEBGL_multi_draw'];
+  const have = wanted.filter((name) => gl.getExtension(name));
+  title = (SOFTWARE.test(renderer) ? 'FAIL | a CPU rasterizer: ' : 'PASS | ') + renderer + ' | ' + limits.join(', ') +
+          ' | ' + have.length + ' of ' + wanted.length + ' extensions: ' + have.join(' ');
+} catch (e) {
+  title = 'FAIL | ' + e;
+}
+document.title = title;
+document.getElementById('out').textContent = title.split(' | ').join('\n');
+fetch('/result', { method: 'POST', body: title }).catch(() => {});
+</script>

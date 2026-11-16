@@ -19,6 +19,7 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
 | `test/wasm/` | The library built by emcc: a page that compares the device's capabilities with the browser's extension list, draws (plain, indexed and multi-draw) and runs transform feedback through the Flecs module on that WebGL2 context, and reads pixels and a buffer back |
+| `tools/gpu/` | `run.js`: the replay and the smoke page again in the installed Chrome or Edge with hardware WebGL2; fails on a CPU rasterizer. CI runs it on a self-hosted Windows machine |
 | `tools/wasm/` | `node_test.bzl`: the test rule that runs an emcc-built program under node. `run.sh`: the wasm tests, the tag checks and the smoke page in headless Chrome |
 
 ## How the tests are grown

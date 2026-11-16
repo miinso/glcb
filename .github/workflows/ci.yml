@@ -112,6 +112,10 @@ jobs:
           cache-version: ${{ github.job }}
           cache-save: ${{ github.event_name != 'pull_request' }}
       - run: tools/replay/run.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: replay-trace
+          path: tools/replay/trace.js
 
   wasm:
     runs-on: ubuntu-24.04
@@ -128,3 +132,34 @@ jobs:
       # Builds every target tagged "wasm" with emcc, runs the unit suites in
       # node and the smoke page in headless Chrome.
       - run: tools/wasm/run.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smoke-page
+          path: |
+            bazel-bin/test/wasm/smoke.js
+            bazel-bin/test/wasm/smoke.wasm
+
+  # The same two pages again, on a graphics card: every other job draws with a
+  # CPU rasterizer (Mesa llvmpipe, SwiftShader). The runner is a self-hosted
+  # Windows machine; it builds nothing, it only opens what the two jobs above
+  # built in its own Chrome or Edge. A pull request from a fork does not get
+  # to run on it.
+  gpu:
+    needs: [replay, wasm]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: replay-trace
+          path: tools/replay
+      - uses: actions/download-artifact@v8
+        with:
+          name: smoke-page
+          path: bazel-bin/test/wasm
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node tools/gpu/run.js
