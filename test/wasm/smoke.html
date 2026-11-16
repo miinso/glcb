@@ -9,6 +9,10 @@
 <script>
   window.onerror = (message) => { document.title = "FAIL | " + message; };
   window.onunhandledrejection = (event) => { document.title = "FAIL | " + event.reason; };
+  // A fence of a lost context never signals: say so instead of waiting for it.
+  document.getElementById("canvas").addEventListener("webglcontextlost", () => {
+    if (!/^(PASS|FAIL)/.test(document.title)) document.title = "FAIL | the WebGL context was lost";
+  });
   const report = setInterval(() => {
     if (!/^(PASS|FAIL)/.test(document.title)) return;
     clearInterval(report);
