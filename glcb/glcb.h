@@ -465,7 +465,7 @@ public:
                 if (sync) glDeleteSync(sync);
         }
         for (size_t i = 1; i < arrays_.size(); ++i) {
-            glDeleteBuffers(1, &arrays_[i].buffer);
+            glDeleteBuffers(1, &arrays_[i].buffer);  // 0, which is ignored, for an array that lives in a texture
             if (arrays_[i].texture) glDeleteTextures(1, &arrays_[i].texture);
         }
         for (size_t i = 1; i < bindGroups_.size(); ++i) {
@@ -512,14 +512,40 @@ public:
         return PipelineId(pipelines_.size() - 1);
     }
 
-    // `count` elements of `type`, tightly packed in a buffer the device owns:
-    // 4 bytes per lane. `data` fills it; without data the contents are zeros
+    // `count` elements of `type` that the device owns. `data` (4 bytes per
+    // lane, tightly packed) fills them; without data the contents are zeros
     // under WebGL2 and undefined on native GLES until a dispatch writes them.
-    [[nodiscard]] ArrayId createArray(kernel::Type type, uint32_t count, const void* data = nullptr) {
+    //
+    // Home::Buffer, the default, keeps them tightly packed in a buffer.
+    // Home::Texture keeps them in a texture folded into rows (kernel::fold),
+    // a texel per element; a three-lane type takes four-lane texels. Returns
+    // 0, with the reason in `why`, for an array that fits no texture of this
+    // context. Such an array is gathered as it is, with no copy.
+    [[nodiscard]] ArrayId createArray(kernel::Type type, uint32_t count, const void* data = nullptr,
+                                      kernel::Home home = kernel::Home::Buffer, std::string* why = nullptr) {
         Array a;
         a.type = type;
         a.count = count;
+        a.home = home;
         a.fold = kernel::fold(count, caps_.textureSize);
+        if (home == kernel::Home::Texture) {
+            if (a.fold.width == 0) {
+                if (why)
+                    *why = "an array of " + std::to_string(count) +
+                           " elements does not fit a texture of this context, which holds " +
+                           std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
+                return 0;
+            }
+            createTexture(a);
+            if (data) {
+                const Texel t = texel(a);
+                const std::vector<uint32_t> texels = kernel::texels(data, type, count, a.fold);
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(a.fold.width), GLsizei(a.fold.rows), t.format, t.type,
+                                texels.data());
+            }
+            arrays_.push_back(a);
+            return ArrayId(arrays_.size() - 1);
+        }
         glGenBuffers(1, &a.buffer);
         // What a WebGL2 buffer is bound as first decides what it may hold:
         // vertex data here, so it can never become an index buffer.
@@ -531,8 +557,13 @@ public:
         return ArrayId(arrays_.size() - 1);
     }
     // The array's GL buffer, to draw from as a vertex buffer or to read back
-    // with CommandBuffer::readBuffer, and its size in bytes.
+    // with CommandBuffer::readBuffer, and its size in bytes. 0 for an array
+    // that lives in a texture.
     GLuint buffer(ArrayId id) const { return arrays_[id].buffer; }
+    // Where the array lives, and its texture: the array itself if it lives in
+    // one, else the copy a gather reads, which is 0 until a bind group gathers it.
+    kernel::Home home(ArrayId id) const { return arrays_[id].home; }
+    GLuint texture(ArrayId id) const { return arrays_[id].texture; }
     uint32_t bytes(ArrayId id) const { return arrays_[id].count * 4u * arrays_[id].type.lanes; }
     // Tells the device that other code wrote the array's buffer. A dispatch
     // that gathers the array copies it into its texture again; what the
@@ -710,8 +741,10 @@ private:
         GLuint buffer = 0;
         kernel::Type type{kernel::Scalar::F32, 1};
         uint32_t count = 0;
-        // Where a gather reads it: made when a bind group first gathers the
-        // array, and a copy of the buffer as of `copied`.
+        kernel::Home home = kernel::Home::Buffer;
+        // In a buffer: where a gather reads it, made when a bind group first
+        // gathers the array, and a copy of the buffer as of `copied`.
+        // In a texture: the array.
         GLuint texture = 0;
         kernel::Fold fold;
         uint64_t written = 1, copied = 0;  // values of the device's clock
@@ -736,6 +769,10 @@ private:
     struct Texel {
         GLenum internal, format, type;
     };
+    // An array that lives in a texture has texels a framebuffer can draw into.
+    static Texel texel(const Array& a) {
+        return texel(a.home == kernel::Home::Texture ? kernel::Type{a.type.scalar, uint8_t(kernel::texelLanes(a.type))} : a.type);
+    }
     static Texel texel(kernel::Type t) {
         static constexpr GLenum kInternal[3][4] = {{GL_R32F, GL_RG32F, GL_RGB32F, GL_RGBA32F},
                                                    {GL_R32I, GL_RG32I, GL_RGB32I, GL_RGBA32I},
@@ -752,7 +789,7 @@ private:
         if (s_.activeUnit.set(0)) glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, a.texture);
         s_.texture[0].set({GL_TEXTURE_2D, a.texture});
-        glTexStorage2D(GL_TEXTURE_2D, 1, texel(a.type).internal, GLsizei(a.fold.width), GLsizei(a.fold.rows));
+        glTexStorage2D(GL_TEXTURE_2D, 1, texel(a).internal, GLsizei(a.fold.width), GLsizei(a.fold.rows));
         // texelFetch does not filter, but an integer texture is incomplete with the default filters.
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -761,7 +798,7 @@ private:
     // unit: the full rows, then what there is of the last one. The GPU copies;
     // nothing comes back to the CPU.
     void copyToTexture(const Array& a) {
-        const Texel t = texel(a.type);
+        const Texel t = texel(a);
         const uint32_t full = a.count / a.fold.width, rest = a.count % a.fold.width;
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, a.buffer);
         if (full) glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(a.fold.width), GLsizei(full), t.format, t.type, nullptr);
@@ -780,6 +817,15 @@ private:
         std::string reason = resolve(p.arrays.in, in, "reads", ins);
         if (reason.empty()) reason = resolve(p.arrays.out, out, "writes", outs);
         if (reason.empty()) reason = resolve(p.gathers, gather, "gathers", gathers);
+        // A pipeline is a transform feedback program so far: attributes in, captures out.
+        for (size_t i = 0; reason.empty() && i < ins.size(); ++i)
+            if (arrays_[ins[i]].home == kernel::Home::Texture)
+                reason = p.arrays.in[i].name +
+                         " is bound to an array that lives in a texture, and this program reads its arrays from buffers";
+        for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
+            if (arrays_[outs[j]].home == kernel::Home::Texture)
+                reason = p.arrays.out[j].name +
+                         " is bound to an array that lives in a texture, and this program writes its arrays into buffers";
         for (size_t j = 0; reason.empty() && j < outs.size(); ++j)
             if (std::find(ins.begin(), ins.end(), outs[j]) != ins.end())
                 reason = p.arrays.out[j].name +
@@ -800,6 +846,7 @@ private:
         for (const kernel::Var& v : wanted) {
             const auto bound = std::find_if(given.begin(), given.end(), [&](const Bind& b) { return v.name == b.name; });
             if (bound == given.end()) return "no array is bound to " + v.name + ", which the program " + verb;
+            if (bound->array == 0) return v.name + " is bound to no array";
             const kernel::Type held = arrays_[bound->array].type;
             if (held.scalar != v.type.scalar || held.lanes != v.type.lanes)
                 return v.name + " is " + kernel::glslType(v.type) + " in the program and the array bound to it holds " +
@@ -1127,7 +1174,7 @@ private:
         for (uint32_t u = 0; u < g.gathers; ++u) {
             Array& a = arrays_[g.gather[u]];
             on(ctx, cmd::BindTexture{u, GL_TEXTURE_2D, a.texture, 0});
-            if (a.copied == a.written) continue;
+            if (a.home == kernel::Home::Texture || a.copied == a.written) continue;  // no buffer to copy, or no news in it
             if (s_.activeUnit.set(u)) glActiveTexture(GL_TEXTURE0 + u);
             copyToTexture(a);
             a.copied = a.written;

@@ -1071,6 +1071,293 @@ TEST_F(ComputeTest, TheDeviceDeletesItsTexturesAndShapeBlocks) {
     EXPECT_EQ(calls("gl.deleteBuffer(B[102]);"), 1) << trace();
 }
 
+// Scenario: an array that lives in a texture is a texture and no buffer
+//   Given a device
+//   When an array of 5 elements of three uints is created in a texture, with data
+//   Then no buffer is made
+//   And a texture of one row of 8 RGBA32UI texels is, sampled without filtering:
+//     a three-lane array takes four-lane texels, which a framebuffer can draw into
+//   And the whole row is uploaded once: the elements with a zero fourth lane, then zeros
+//   And the device hands out the texture, and no buffer, for the array
+TEST_F(ComputeTest, AnArrayInATextureIsATextureAndNoBuffer) {
+    // Given
+    glcb::Device dev;
+    const uint32_t data[15] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    const size_t from = g_log.size();
+
+    // When
+    const glcb::ArrayId tag = dev.createArray({Scalar::U32, 3}, 5, data, Home::Texture);
+
+    // Then
+    ASSERT_NE(tag, 0u);
+    EXPECT_EQ(calls("gl.createBuffer", from), 0) << trace(from);
+    const std::string texels =
+        "new Uint32Array(new Uint8Array([1,0,0,0,2,0,0,0,3,0,0,0,0,0,0,0,4,0,0,0,5,0,0,0,6,0,0,0,0,0,0,0,"
+        "7,0,0,0,8,0,0,0,9,0,0,0,0,0,0,0,10,0,0,0,11,0,0,0,12,0,0,0,0,0,0,0,13,0,0,0,14,0,0,0,15,0,0,0,0,0,0,0,"
+        "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]).buffer)";
+    EXPECT_TRUE(inOrder({
+        "T[80]=gl.createTexture();",
+        js("gl.activeTexture", GL_TEXTURE0),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_RGBA32UI, 8, 1),
+        js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 8, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texels),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(js("gl.texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST), from), 1) << trace(from);
+    EXPECT_EQ(calls(js("gl.texParameteri", GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST), from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 1) << trace(from);
+    EXPECT_EQ(dev.texture(tag), 80u);
+    EXPECT_EQ(dev.buffer(tag), 0u);
+    EXPECT_EQ(dev.home(tag), Home::Texture);
+    EXPECT_EQ(dev.bytes(tag), 60u);
+}
+
+// Scenario: an array in a buffer has no texture until it is gathered
+//   Given a device
+//   When an array is created without naming a home
+//   Then it lives in a buffer and has no texture
+TEST_F(ComputeTest, AnArrayLivesInABufferUnlessToldOtherwise) {
+    // Given
+    glcb::Device dev;
+
+    // When
+    const glcb::ArrayId x = dev.createArray(u32, 4);
+
+    // Then
+    EXPECT_EQ(dev.home(x), Home::Buffer);
+    EXPECT_EQ(dev.texture(x), 0u);
+    EXPECT_NE(dev.buffer(x), 0u);
+}
+
+// Scenario: an array in a texture without data is only allocated
+//   Given a device
+//   When an array of 5000 floats is created in a texture without data
+//   Then its texture is 3 rows of 2048 texels, the longest row this context has
+//   And nothing is uploaded
+TEST_F(ComputeTest, AnArrayInATextureWithoutDataIsOnlyAllocated) {
+    // Given
+    glcb::Device dev;
+    const size_t from = g_log.size();
+
+    // When
+    const glcb::ArrayId x = dev.createArray(f32, 5000, nullptr, Home::Texture);
+
+    // Then
+    ASSERT_NE(x, 0u);
+    EXPECT_EQ(calls(js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 2048, 3), from), 1) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 0) << trace(from);
+}
+
+// Scenario: an array of several rows is uploaded whole, in one call
+//   Given a context whose textures are 2 texels a side
+//   When an array of 3 uints is created in a texture, with data
+//   Then both rows of 2 are uploaded at once: the 3 elements, then a zero
+TEST_F(ComputeTest, AnArrayOfSeveralRowsIsUploadedWhole) {
+    // Given
+    g_gl.maxTextureSize = 2;
+    glcb::Device dev;
+    const uint32_t data[3] = {7, 8, 9};
+    const size_t from = g_log.size();
+
+    // When
+    const glcb::ArrayId x = dev.createArray(u32, 3, data, Home::Texture);
+
+    // Then
+    ASSERT_NE(x, 0u);
+    EXPECT_EQ(calls(js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 2, 2, GL_RED_INTEGER, GL_UNSIGNED_INT,
+                       "new Uint32Array(new Uint8Array([7,0,0,0,8,0,0,0,9,0,0,0,0,0,0,0]).buffer)"), from), 1)
+        << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 1) << trace(from);
+}
+
+// Scenario: every element type has a texture format a framebuffer can draw into
+//   Given the twelve element types: float, int and uint, of one to four lanes
+//   When an array of each is created in a texture, with data
+//   Then its texture has 32 bits a lane of that kind, with four lanes for a three-lane type
+//   And the upload names the matching format and type, and hands over numbers of that kind
+TEST_F(ComputeTest, EveryElementTypeHasATextureFormatAFramebufferDrawsInto) {
+    // Given
+    struct Row {
+        Type type;
+        GLenum internal, format, lane;
+        const char* view;
+    };
+    const Row rows[] = {
+        {{Scalar::F32, 1}, GL_R32F, GL_RED, GL_FLOAT, "new Float32Array("},
+        {{Scalar::F32, 2}, GL_RG32F, GL_RG, GL_FLOAT, "new Float32Array("},
+        {{Scalar::F32, 3}, GL_RGBA32F, GL_RGBA, GL_FLOAT, "new Float32Array("},
+        {{Scalar::F32, 4}, GL_RGBA32F, GL_RGBA, GL_FLOAT, "new Float32Array("},
+        {{Scalar::I32, 1}, GL_R32I, GL_RED_INTEGER, GL_INT, "new Int32Array("},
+        {{Scalar::I32, 2}, GL_RG32I, GL_RG_INTEGER, GL_INT, "new Int32Array("},
+        {{Scalar::I32, 3}, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, "new Int32Array("},
+        {{Scalar::I32, 4}, GL_RGBA32I, GL_RGBA_INTEGER, GL_INT, "new Int32Array("},
+        {{Scalar::U32, 1}, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, "new Uint32Array("},
+        {{Scalar::U32, 2}, GL_RG32UI, GL_RG_INTEGER, GL_UNSIGNED_INT, "new Uint32Array("},
+        {{Scalar::U32, 3}, GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT, "new Uint32Array("},
+        {{Scalar::U32, 4}, GL_RGBA32UI, GL_RGBA_INTEGER, GL_UNSIGNED_INT, "new Uint32Array("},
+    };
+    glcb::Device dev;
+    const uint32_t zeros[4] = {};
+
+    for (const Row& row : rows) {
+        const size_t from = g_log.size();
+
+        // When
+        const glcb::ArrayId made = dev.createArray(row.type, 1, zeros, Home::Texture);
+
+        // Then
+        const std::string what = glcb::kernel::glslType(row.type) + "\n" + trace(from);
+        EXPECT_NE(made, 0u) << what;
+        EXPECT_EQ(calls(js("gl.texStorage2D", GL_TEXTURE_2D, 1, row.internal, 1, 1), from), 1) << what;
+        const std::string upload = js("gl.texSubImage2D", GL_TEXTURE_2D, 0, 0, 0, 1, 1, row.format, row.lane, row.view);
+        EXPECT_EQ(calls(upload.substr(0, upload.size() - 2), from), 1) << what;
+    }
+}
+
+// Scenario: an array too large for a texture of the context is not made in one
+//   Given a context whose textures are 4 texels a side
+//   When an array of 17 elements is created in a texture, and one of 16
+//   Then the first is refused with both numbers and no texture is made for it
+//   And the second is made
+//   And an array of 17 elements in a buffer is made as before
+TEST_F(ComputeTest, AnArrayTooLargeForATextureIsNotMadeInOne) {
+    // Given
+    g_gl.maxTextureSize = 4;
+    glcb::Device dev;
+    std::string why;
+
+    // When
+    const glcb::ArrayId tooLarge = dev.createArray(u32, 17, nullptr, Home::Texture, &why);
+    const glcb::ArrayId silent = dev.createArray(u32, 17, nullptr, Home::Texture);
+    const int textures = calls("gl.createTexture");
+    const glcb::ArrayId fits = dev.createArray(u32, 16, nullptr, Home::Texture);
+    const glcb::ArrayId inBuffer = dev.createArray(u32, 17);
+
+    // Then
+    EXPECT_EQ(tooLarge, 0u);
+    EXPECT_EQ(silent, 0u);
+    EXPECT_EQ(why, "an array of 17 elements does not fit a texture of this context, which holds 16");
+    EXPECT_EQ(textures, 0);
+    EXPECT_NE(fits, 0u);
+    EXPECT_EQ(calls(js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32UI, 4, 4)), 1) << trace();
+    EXPECT_NE(inBuffer, 0u);
+}
+
+// Scenario: an array that lives in a texture is gathered as it is, with no copy
+//   Given a kernel that gathers x and writes x reversed, and an array of 6 uints in a texture
+//   And a bind group that gathers it and writes an array in a buffer
+//   When the dispatch is submitted, the array is said to have been written, other code is said
+//     to have changed the bindings, and the dispatch is submitted again
+//   Then no second texture was made for it and its shape is the fold of its own texture: mask 7, 6 elements, shift 3
+//   And the first dispatch finds the texture on unit 0, where making it left it, and the second binds it again
+//   And nothing is ever copied into it
+TEST_F(ComputeTest, AnArrayInATextureIsGatheredAsItIs) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const uint32_t data[6] = {1, 2, 3, 4, 5, 6};
+    const glcb::ArrayId table = dev.createArray(u32, 6, data, Home::Texture);
+    const glcb::ArrayId out = dev.createArray(u32, 6);
+    const size_t made = g_log.size();
+    std::string why;
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", out}}, {{"x", table}}, &why);
+    ASSERT_NE(group, 0u) << why;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(6, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+    dev.wrote(table);
+    dev.invalidate();
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.createTexture", made), 0) << trace(made);
+    EXPECT_EQ(calls(js("gl.bufferData", GL_UNIFORM_BUFFER, "new Uint8Array([7,0,0,0,6,0,0,0,3,0,0,0,0,0,0,0])", GL_STATIC_DRAW), made), 1)
+        << trace(made);
+    EXPECT_EQ(calls(js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"), from), 1) << trace(from);
+    EXPECT_TRUE(inOrder({
+        js("gl.drawArrays", GL_POINTS, 0, 6),
+        js("gl.activeTexture", GL_TEXTURE0),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.drawArrays", GL_POINTS, 0, 6),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 0) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindBuffer", GL_PIXEL_UNPACK_BUFFER, "B["), from), 0) << trace(from);
+    EXPECT_EQ(calls(js("gl.drawArrays", GL_POINTS, 0, 6), from), 2) << trace(from);
+}
+
+// Scenario: a program planned over buffers reads and writes no array that lives in a texture
+//   Given the move pipeline, planned with its arrays in buffers
+//   And arrays in buffers, and one of the same type in a texture
+//   When a bind group reads the texture array, and another writes into it
+//   Then both are refused, each naming the array and what the program would do with it
+TEST_F(ComputeTest, AProgramOverBuffersTakesNoArrayThatLivesInATexture) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = move();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId pos = dev.createArray(vec4, 8), vel = dev.createArray(vec4, 8), next = dev.createArray(vec4, 8);
+    const glcb::ArrayId inTexture = dev.createArray(vec4, 8, nullptr, Home::Texture);
+    std::string read, written;
+    const size_t from = g_log.size();
+
+    // When
+    const glcb::BindGroupId reads = dev.createBindGroup(pipeline, {{"pos", pos}, {"vel", inTexture}}, {{"pos", next}}, &read);
+    const glcb::BindGroupId writes = dev.createBindGroup(pipeline, {{"pos", pos}, {"vel", vel}}, {{"pos", inTexture}}, &written);
+
+    // Then
+    EXPECT_EQ(reads, 0u);
+    EXPECT_EQ(read, "vel is bound to an array that lives in a texture, and this program reads its arrays from buffers");
+    EXPECT_EQ(writes, 0u);
+    EXPECT_EQ(written, "pos is bound to an array that lives in a texture, and this program writes its arrays into buffers");
+    EXPECT_EQ(calls("gl.createVertexArray", from), 0) << trace(from);
+}
+
+// Scenario: a name bound to no array is refused
+//   Given a pipeline that numbers an array, and the id an array that was refused came back with
+//   When a bind group binds that id
+//   Then it is refused and the reason names what was bound to nothing
+TEST_F(ComputeTest, ANameBoundToNoArrayIsRefused) {
+    // Given
+    g_gl.maxTextureSize = 2;
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId refused = dev.createArray(u32, 5, nullptr, Home::Texture);
+    std::string why;
+
+    // When
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", refused}}, &why);
+
+    // Then
+    EXPECT_EQ(refused, 0u);
+    EXPECT_EQ(group, 0u);
+    EXPECT_EQ(why, "id is bound to no array");
+}
+
+// Scenario: the device takes the texture of an array that lives in one with it
+//   Given a device with an array in a texture
+//   When it is destroyed
+//   Then the texture is deleted
+TEST_F(ComputeTest, TheDeviceDeletesTheTextureOfAnArrayThatLivesInOne) {
+    // Given
+    {
+        glcb::Device dev;
+        (void)dev.createArray(vec4, 3, nullptr, Home::Texture);
+        // When
+    }
+
+    // Then
+    EXPECT_EQ(calls("gl.deleteTexture(T[80]);"), 1) << trace();
+}
+
 #ifndef NDEBUG
 class ComputeDeathTest : public ComputeTest {
 protected:

@@ -16,6 +16,8 @@
 // pipelines: one numbers an array, one gathers that array back to front (so
 // the device copies the buffer the first just captured into a texture), one
 // ping-pongs an array there and back with a parameter of its own each way.
+// A fourth gathers a palette that lives in a texture from the start, uploaded
+// from the CPU when the array is made.
 // Their arrays, vertex arrays and textures are the device's, so the trace
 // creates them; COMPUTE tells the page which they are.
 #include "glcb/glcb_flecs.h"
@@ -116,12 +118,28 @@ int main(int argc, char** argv) {
     mirror.gather = {{"id", {Scalar::U32, 1}}};
     mirror.out = {{"back", {Scalar::U32, 1}}};
     mirror.body = "s.back = load_id(size_id() - 1 - gid);";
+    glcb::kernel::Kernel tint;
+    tint.name = "tint";
+    tint.gather = {{"palette", {Scalar::F32, 3}}};
+    tint.out = {{"shade", {Scalar::F32, 1}}};
+    tint.body = "vec3 c = load_palette(size_palette() - 1 - gid);\ns.shade = c.x + c.y * 2.0 + c.z * 4.0;";
     const glcb::kernel::Layout oneOut{{}, {glcb::kernel::Home::Buffer}};
     const glcb::kernel::Layout oneEach{{glcb::kernel::Home::Buffer}, {glcb::kernel::Home::Buffer}};
     const glcb::ComputePipelineId pNumber = dev.createComputePipeline({{&number}}, oneOut);
     const glcb::ComputePipelineId pGrow = dev.createComputePipeline({{&grow}}, oneEach);
     const glcb::ComputePipelineId pMirror = dev.createComputePipeline({{&mirror}}, oneOut);
+    const glcb::ComputePipelineId pTint = dev.createComputePipeline({{&tint}}, oneOut);
     constexpr uint32_t kElements = 16;
+    // Colour i is (i, i / 2, i + 1 / 4), so its shade is 6 * i + 1.
+    float colours[kElements * 3];
+    for (uint32_t i = 0; i < kElements; ++i) {
+        colours[i * 3] = float(i);
+        colours[i * 3 + 1] = float(i) * 0.5f;
+        colours[i * 3 + 2] = float(i) + 0.25f;
+    }
+    const glcb::ArrayId palette = dev.createArray({Scalar::F32, 3}, kElements, colours, glcb::kernel::Home::Texture);
+    const glcb::ArrayId shade = dev.createArray({Scalar::F32, 1}, kElements);
+    const glcb::BindGroupId gTint = dev.createBindGroup(pTint, {}, {{"shade", shade}}, {{"palette", palette}});
     const glcb::ArrayId ids = dev.createArray({Scalar::U32, 1}, kElements);
     const glcb::ArrayId x0 = dev.createArray({Scalar::F32, 1}, kElements);
     const glcb::ArrayId x1 = dev.createArray({Scalar::F32, 1}, kElements);
@@ -130,7 +148,7 @@ int main(int argc, char** argv) {
     const glcb::BindGroupId gMirror = dev.createBindGroup(pMirror, {}, {{"back", mirrored}}, {{"id", ids}});
     const glcb::BindGroupId gThere = dev.createBindGroup(pGrow, {{"x", x0}}, {{"x", x1}});
     const glcb::BindGroupId gBack = dev.createBindGroup(pGrow, {{"x", x1}}, {{"x", x0}});
-    if (!gNumber || !gMirror || !gThere || !gBack) {
+    if (!gNumber || !gMirror || !gThere || !gBack || !gTint) {
         std::fprintf(stderr, "a compute pipeline or bind group was refused\n");
         return 1;
     }
@@ -189,6 +207,9 @@ int main(int argc, char** argv) {
         cb.dispatch(kElements, 1, Grow{2.0f, {}});
         cb.setBindGroup(gBack);
         cb.dispatch(kElements, 1, Grow{0.5f, {}});
+        cb.setComputePipeline(pTint);
+        cb.setBindGroup(gTint);
+        cb.dispatch(kElements, 1);
     });
 
     world.system("Capture").kind(flecs::OnStore).run([=](flecs::iter& it) {
@@ -212,7 +233,8 @@ int main(int argc, char** argv) {
 
     std::ofstream js(argv[1]);
     js << "const COMPUTE = {elements: " << kElements << ", ids: " << dev.buffer(ids) << ", x0: " << dev.buffer(x0)
-       << ", x1: " << dev.buffer(x1) << ", mirrored: " << dev.buffer(mirrored) << "};\n";
+       << ", x1: " << dev.buffer(x1) << ", mirrored: " << dev.buffer(mirrored) << ", shade: " << dev.buffer(shade)
+       << "};\n";
     js << "const SETUP = [\n";
     for (size_t i = 0; i < setupEnd; ++i) js << "  " << jsString(g_log[i]) << ",\n";
     js << "];\nconst FRAMES = [\n";

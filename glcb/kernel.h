@@ -185,6 +185,22 @@ inline Shape shape(const Fold& fold, uint32_t count) {
     return s;
 }
 
+// Lanes of the texel that holds one element of an array that lives in a
+// texture. A three-lane array takes four: GLES 3.0 draws into no
+// three-channel 32-bit format.
+inline uint32_t texelLanes(Type t) { return t.lanes == 3 ? 4u : t.lanes; }
+
+// The texels of a whole folded texture, row after row, for `count` elements
+// at `data` (4 bytes a lane, tightly packed): texel i holds element i, and
+// what the elements do not fill is zero.
+inline std::vector<uint32_t> texels(const void* data, Type type, uint32_t count, const Fold& fold) {
+    const size_t lanes = texelLanes(type), bytes = size_t(4) * type.lanes;  // of a texel, and in an element
+    std::vector<uint32_t> out(size_t(fold.width) * fold.rows * lanes, 0u);
+    const auto* from = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < count; ++i) std::memcpy(&out[i * lanes], from + i * bytes, bytes);
+    return out;
+}
+
 inline std::string glslType(Type t) {
     assert(t.lanes >= 1 && t.lanes <= 4 && "a type has 1 to 4 lanes");
     static const char* const scalar[] = {"float", "int", "uint"};

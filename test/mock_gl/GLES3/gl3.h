@@ -78,6 +78,7 @@ struct MockGl {
     // Limits, at the minimum GLES 3.0 allows.
     int maxTfSeparate = 4, maxVertexAttribs = 16, maxUniformBlockSize = 16384, maxVertexTextureUnits = 16;
     int maxTextureSize = 2048, maxDrawBuffers = 4, maxColorAttachments = 4, maxTextureUnits = 16;
+    unsigned unpackBuffer = 0;     // what is bound to GL_PIXEL_UNPACK_BUFFER
     unsigned nextQuery = 500;
 
     // Buffers: the first one a device creates (its frame UBO) is B[99].
@@ -312,7 +313,10 @@ inline void glVertexAttribPointer(GLuint i, GLint size, GLenum type, GLboolean n
 inline void glVertexAttribIPointer(GLuint i, GLint size, GLenum type, GLsizei stride, const void* offset) {
     mockgl::log("gl.vertexAttribIPointer(%u,%d,%u,%d,%d);", i, size, type, stride, int(uintptr_t(offset)));
 }
-inline void glBindBuffer(GLenum t, GLuint b) { mockgl::log("gl.bindBuffer(%u,B[%u]);", t, b); }
+inline void glBindBuffer(GLenum t, GLuint b) {
+    if (t == GL_PIXEL_UNPACK_BUFFER) g_gl.unpackBuffer = b;
+    mockgl::log("gl.bindBuffer(%u,B[%u]);", t, b);
+}
 inline void glBufferData(GLenum t, GLsizeiptr n, const void* d, GLenum u) {
     if (d) mockgl::log("gl.bufferData(%u,%s,%u);", t, mockgl::bytes(d, size_t(n)).c_str(), u);
     else mockgl::log("gl.bufferData(%u,%d,%u);", t, int(n), u);  // allocate only
@@ -334,9 +338,18 @@ inline void glDeleteTextures(GLsizei n, const GLuint* t) {
 }
 inline void glTexStorage2D(GLenum t, GLsizei levels, GLenum format, GLsizei w, GLsizei h) { mockgl::log("gl.texStorage2D(%u,%d,%u,%d,%d);", t, levels, format, w, h); }
 inline void glTexParameteri(GLenum t, GLenum name, GLint value) { mockgl::log("gl.texParameteri(%u,%u,%d);", t, name, value); }
-// Only from a pixel unpack buffer: `pixels` is the offset into it.
+// With a pixel unpack buffer bound, `pixels` is the offset into it. Without
+// one it points at 32-bit texels, which WebGL2 takes as a view of their kind.
 inline void glTexSubImage2D(GLenum t, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void* pixels) {
-    mockgl::log("gl.texSubImage2D(%u,%d,%d,%d,%d,%d,%u,%u,%d);", t, level, x, y, w, h, format, type, int(uintptr_t(pixels)));
+    if (g_gl.unpackBuffer) {
+        mockgl::log("gl.texSubImage2D(%u,%d,%d,%d,%d,%d,%u,%u,%d);", t, level, x, y, w, h, format, type, int(uintptr_t(pixels)));
+        return;
+    }
+    const size_t lanes = format == GL_RED || format == GL_RED_INTEGER ? 1 : format == GL_RG || format == GL_RG_INTEGER ? 2
+                         : format == GL_RGB || format == GL_RGB_INTEGER ? 3 : 4;
+    const char* view = type == GL_FLOAT ? "Float32Array" : type == GL_INT ? "Int32Array" : "Uint32Array";
+    mockgl::log("gl.texSubImage2D(%u,%d,%d,%d,%d,%d,%u,%u,new %s(%s.buffer));", t, level, x, y, w, h, format, type, view,
+                mockgl::bytes(pixels, size_t(w) * size_t(h) * lanes * 4).c_str());
 }
 inline void glDrawArrays(GLenum m, GLint f, GLsizei c) { mockgl::log("gl.drawArrays(%u,%d,%d);", m, f, c); }
 inline void glDrawArraysInstanced(GLenum m, GLint f, GLsizei c, GLsizei n) { mockgl::log("gl.drawArraysInstanced(%u,%d,%d,%d);", m, f, c, n); }

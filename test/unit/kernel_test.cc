@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -1613,4 +1614,68 @@ TEST(KernelGrid, AGridProgramsParametersFitAUniformBlock) {
     // Then
     EXPECT_EQ(p.backend, Backend::None);
     EXPECT_EQ(p.why, "the launch and the parameters take 48 bytes and a uniform block holds 32");
+}
+
+// Scenario: a three-lane array takes four-lane texels
+//   Given the four widths an element can have
+//   When each is asked how many lanes its texel has
+//   Then one, two and four keep theirs and three takes four:
+//     GLES 3.0 draws into no three-channel 32-bit format
+TEST(KernelTexels, AThreeLaneArrayTakesFourLaneTexels) {
+    // Given / When / Then
+    EXPECT_EQ(glcb::kernel::texelLanes({Scalar::F32, 1}), 1u);
+    EXPECT_EQ(glcb::kernel::texelLanes({Scalar::I32, 2}), 2u);
+    EXPECT_EQ(glcb::kernel::texelLanes({Scalar::U32, 3}), 4u);
+    EXPECT_EQ(glcb::kernel::texelLanes({Scalar::F32, 4}), 4u);
+}
+
+// Scenario: elements are laid out row after row and the rest of the texture is zero
+//   Given 5 elements of three uints and a fold of 2 rows of 4
+//   When their texels are laid out
+//   Then there are 8 texels of 4 lanes
+//   And texel i holds element i with a zero in its fourth lane
+//   And the 3 texels past the last element are zeros
+TEST(KernelTexels, ElementsAreLaidOutRowAfterRowAndTheRestIsZero) {
+    // Given
+    const uint32_t elements[15] = {10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42, 50, 51, 52};
+
+    // When
+    const std::vector<uint32_t> t = glcb::kernel::texels(elements, uvec3, 5, {4, 2});
+
+    // Then
+    EXPECT_THAT(t, ElementsAre(10, 11, 12, 0, 20, 21, 22, 0, 30, 31, 32, 0, 40, 41, 42, 0,  // the first row
+                               50, 51, 52, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+}
+
+// Scenario: a narrow array keeps its lanes, bit for bit
+//   Given 3 pairs of floats, one of them negative zero and a NaN, and a fold of one row of 4
+//   When their texels are laid out
+//   Then there are 4 texels of 2 lanes, the first 3 holding the bits of the elements
+TEST(KernelTexels, ANarrowArrayKeepsItsLanesBitForBit) {
+    // Given
+    const float elements[6] = {1.5f, -0.0f, std::numeric_limits<float>::quiet_NaN(), 2.0f, -3.25f, 1e-30f};
+    uint32_t bits[6];
+    std::memcpy(bits, elements, sizeof bits);
+
+    // When
+    const std::vector<uint32_t> t = glcb::kernel::texels(elements, {Scalar::F32, 2}, 3, {4, 1});
+
+    // Then
+    EXPECT_THAT(t, ElementsAre(bits[0], bits[1], bits[2], bits[3], bits[4], bits[5], 0, 0));
+}
+
+// Scenario: an array that fills its texture leaves nothing over
+//   Given 4 vec4 elements and a fold of 2 rows of 2
+//   When their texels are laid out
+//   Then they are the elements' own 16 numbers
+TEST(KernelTexels, AnArrayThatFillsItsTextureLeavesNothingOver) {
+    // Given
+    uint32_t elements[16];
+    for (uint32_t i = 0; i < 16; ++i) elements[i] = i * 3 + 1;
+
+    // When
+    const std::vector<uint32_t> t = glcb::kernel::texels(elements, {Scalar::I32, 4}, 4, {2, 2});
+
+    // Then
+    EXPECT_EQ(t, std::vector<uint32_t>(elements, elements + 16));
 }
