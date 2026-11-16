@@ -203,6 +203,25 @@ TEST_F(ReadbackTest, SlotsAreIndependentAndShareOneFlush) {
     EXPECT_EQ(dev.readback(1).sequence, 0u);
 }
 
+// Scenario: a device has sixteen readback slots
+//   Given a stream asking for 8 bytes on slot 15, the last one
+//   When it is submitted and the GPU finishes
+//   Then that slot delivers them
+TEST_F(ReadbackTest, ADeviceHasSixteenReadbackSlots) {
+    // Given
+    glcb::Device dev;
+    ASSERT_EQ(glcb::Device::kReadbacks, 16u);
+
+    // When
+    request(dev, 15, 8);
+    g_gl.waitResult = GL_ALREADY_SIGNALED;
+    tick(dev);
+
+    // Then
+    EXPECT_EQ(dev.readback(15).size, 8u);
+    EXPECT_EQ(dev.readback(15).sequence, 1u);
+}
+
 // Scenario: reads of one slot complete oldest first
 //   Given two pending reads on slot 0
 //   When the fences are not signaled
