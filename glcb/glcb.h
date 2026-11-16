@@ -1084,11 +1084,18 @@ private:
         if (mask) glClear(mask);
     }
 
+    // Binds the canvas again if a dispatch over textures left its group's
+    // framebuffer bound. WebGL2 refuses a draw that samples a texture of the
+    // bound framebuffer, even one that rasterizes nothing, so that framebuffer
+    // is not left to a capture or to whoever draws after the pass.
+    void releaseGridFramebuffer() {
+        if (!gridFbo_) return;
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        gridFbo_ = 0;
+    }
+
     void endPass(const PassDesc& d) {
-        if (gridFbo_) {  // not left to whoever draws next: its attachments could not be sampled
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            gridFbo_ = 0;
-        }
+        releaseGridFramebuffer();
         if (d.raster && d.discardDepth) {
             const GLenum att = d.fbo ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
             glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
@@ -1209,6 +1216,7 @@ private:
         assert((ctx.pipe->topology == GL_POINTS || ctx.pipe->topology == GL_LINES || ctx.pipe->topology == GL_TRIANGLES) &&
                "transform feedback needs POINTS, LINES or TRIANGLES");
         apply(*ctx.pipe);
+        releaseGridFramebuffer();
         releaseCopyWrite();  // a stale binding of a target would fail the draw
         for (uint32_t i = 0; i < c.count; ++i) {
             const TfTarget& t = c.targets[i];
@@ -1282,6 +1290,7 @@ private:
     }
     // The draw of a dispatch over buffers.
     void capture(const BindGroup& g, const cmd::Dispatch& c) {
+        releaseGridFramebuffer();  // it may hold an array this dispatch gathers
         // WebGL2 fails the draw if a target is bound anywhere else as well.
         releaseCopyWrite();
         releaseArrayBuffer();

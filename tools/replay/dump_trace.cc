@@ -23,7 +23,9 @@
 // framebuffer of its bind group: one numbers 6 of 16 elements, one seeds an
 // array that the next grows there and back between two textures, and the last
 // reads the result, gathers the numbers the first capture wrote into a buffer
-// and writes a float and an integer array at once. The device is told its
+// and writes a float and an integer array at once. After them a capture
+// gathers the integer texture the last of them drew into, which WebGL2 only
+// allows once that texture's framebuffer is no longer bound. The device is told its
 // textures are 4 texels a side, so every array of 16 folds into 4 rows. The
 // main pass that follows has to find its framebuffer, viewport and pipeline
 // state again. Its pipelines cull front faces (the page winds the quad
@@ -190,7 +192,9 @@ int main(int argc, char** argv) {
     const glcb::ArrayId tags = dev.createArray({Scalar::U32, 1}, kElements, nullptr, inTexture);
     const glcb::BindGroupId gBlend =
         dev.createBindGroup(pBlend, {{"x", t0}}, {{"mixed", mixed}, {"tag", tags}}, {{"id", ids}});
-    if (!gGridNumber || !gSeed || !gGridThere || !gGridBack || !gBlend) {
+    const glcb::ArrayId gridMirrored = dev.createArray({Scalar::U32, 1}, kElements);
+    const glcb::BindGroupId gGridMirror = dev.createBindGroup(pMirror, {}, {{"back", gridMirrored}}, {{"id", tags}});
+    if (!gGridNumber || !gSeed || !gGridThere || !gGridBack || !gBlend || !gGridMirror) {
         std::fprintf(stderr, "a compute pipeline or bind group over textures was refused\n");
         return 1;
     }
@@ -270,6 +274,9 @@ int main(int argc, char** argv) {
         cb.setComputePipeline(pBlend);
         cb.setBindGroup(gBlend);
         cb.dispatch(kElements, 1);
+        cb.setComputePipeline(pMirror);
+        cb.setBindGroup(gGridMirror);
+        cb.dispatch(kElements, 1);
     });
 
     world.system("Capture").kind(flecs::OnStore).run([=](flecs::iter& it) {
@@ -296,7 +303,7 @@ int main(int argc, char** argv) {
        << ", x1: " << dev.buffer(x1) << ", mirrored: " << dev.buffer(mirrored) << ", shade: " << dev.buffer(shade)
        << ", side: " << kSide << ", gridRun: " << kGridRun << ", gridIds: " << dev.texture(gridIds)
        << ", t0: " << dev.texture(t0) << ", t1: " << dev.texture(t1) << ", mixed: " << dev.texture(mixed) << ", tags: " << dev.texture(tags)
-       << "};\n";
+       << ", gridMirrored: " << dev.buffer(gridMirrored) << "};\n";
     js << "const SETUP = [\n";
     for (size_t i = 0; i < setupEnd; ++i) js << "  " << jsString(g_log[i]) << ",\n";
     js << "];\nconst FRAMES = [\n";
