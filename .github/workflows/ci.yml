@@ -140,18 +140,14 @@ jobs:
             bazel-bin/test/wasm/smoke.wasm
 
   # The same two pages again, on a graphics card: every other job draws with a
-  # CPU rasterizer (Mesa llvmpipe, SwiftShader). The runners are self-hosted, a
-  # Windows machine and a Mac; they build nothing, they only open what the two
-  # jobs above built in the browsers they have (Chrome, Edge, Brave, Firefox).
-  # A pull request from a fork does not get to run on them.
+  # CPU rasterizer (Mesa llvmpipe, SwiftShader). The runner is a self-hosted
+  # Windows machine; it builds nothing, it only opens what the two jobs above
+  # built in the browsers it has (Chrome, Edge, Brave, Firefox). A pull request
+  # from a fork does not get to run on it.
   gpu:
     needs: [replay, wasm]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [Windows, macOS]
-    runs-on: [self-hosted, "${{ matrix.os }}"]
+    runs-on: [self-hosted, Windows]
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v7
