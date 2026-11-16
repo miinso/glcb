@@ -1,38 +1,59 @@
 #!/usr/bin/env node
-// Opens a page of this workspace in headless Chrome (software WebGL2) and
-// waits, on the real clock, for the title it reports. Prints the title; exits
-// 0 if it starts with PASS, 1 otherwise.
+// Opens a page of this workspace in a headless browser (Chrome, Edge, Brave or
+// Firefox, told apart by the executable's name) and waits, on the real clock,
+// for the title it reports. Prints the title; exits 0 if it starts with PASS,
+// 1 otherwise. WebGL2 is software (SwiftShader) unless --gpu asks for the
+// machine's own GPU; Firefox is only run with --gpu.
 //
-//   node tools/wasm/page.js <chrome> test/wasm/smoke.html
+//   node tools/wasm/page.js <browser> test/wasm/smoke.html [--gpu]
 //
 // Chrome's own --dump-dom cannot do this: it dumps at load, and under
 // --virtual-time-budget a GPU fence signals after an arbitrary number of frames.
 // The page is served over HTTP from the workspace root and POSTs its title to
 // /result once that starts with PASS or FAIL.
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
 
-const [chrome, page] = process.argv.slice(2);
-if (!chrome || !page) {
-    console.error('usage: page.js <chrome> <page relative to the workspace root>');
+const [chrome, page, mode] = process.argv.slice(2);
+if (!chrome || !page || (mode && mode !== '--gpu')) {
+    console.error('usage: page.js <browser> <page relative to the workspace root> [--gpu]');
     process.exit(2);
 }
+const firefox = /firefox/i.test(path.basename(chrome));
+// The blocklist is ignored so that a driver the browser distrusts is still
+// tried: the page says what it drew with (tools/gpu/renderer.html).
+const WEBGL = mode === '--gpu' ? ['--ignore-gpu-blocklist'] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+// The same for Firefox, which also rounds the renderer's name to a family
+// unless told not to, and would open its first-run pages beside ours.
+const FIREFOX_PREFS = {
+    'webgl.force-enabled': true,
+    'webgl.sanitize-unmasked-renderer': false,
+    'browser.shell.checkDefaultBrowser': false,
+    'browser.aboutwelcome.enabled': false,
+    'browser.startup.homepage_override.mstone': 'ignore',
+    'datareporting.policy.dataSubmissionEnabled': false,
+    'toolkit.telemetry.reportingpolicy.firstRun': false,
+    'app.update.auto': false,
+};
 const root = path.resolve(__dirname, '../..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
-const TIMEOUT_MS = 30000;
+// A first start on a machine's own GPU compiles its shaders with the real driver.
+const TIMEOUT_MS = mode === '--gpu' ? 60000 : 30000;
 
 let browser = null;
 let done = false;
+let said = '';  // the end of what the browser wrote to stderr: all there is to go by when no page reports
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'glcb-page-'));
 function finish(title) {
     if (done) return;
     done = true;
     console.log(title);
+    if (title.startsWith('no result') && said.trim()) console.error('the browser said:\n' + said.trim());
     const leave = () => {
-        // Chrome's helpers may still be writing; a leftover profile is not a failure.
+        // The browser's helpers may still be writing; a leftover profile is not a failure.
         try {
             fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
         } catch (error) { /* left in the temp directory */ }
@@ -40,7 +61,12 @@ function finish(title) {
     };
     if (!browser || browser.exitCode !== null) return leave();
     browser.on('exit', leave);
-    browser.kill();
+    // On Windows the process started may be a launcher: take its children too.
+    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(browser.pid), '/T', '/F'], { stdio: 'ignore', timeout: 10000 });
+    else browser.kill();
+    // A browser that does not leave when asked is not waited for.
+    setTimeout(() => browser.kill('SIGKILL'), 3000);
+    setTimeout(leave, 5000);
 }
 
 const server = http.createServer((request, response) => {
@@ -63,12 +89,18 @@ const server = http.createServer((request, response) => {
 });
 
 server.listen(0, '127.0.0.1', () => {
-    browser = spawn(chrome, [
-        '--headless=new', '--no-sandbox', '--disable-gpu-sandbox',
-        '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
-        '--no-first-run', `--user-data-dir=${profile}`,
-        `http://127.0.0.1:${server.address().port}/${page}`,
-    ], { stdio: 'ignore' });
+    const url = `http://127.0.0.1:${server.address().port}/${page}`;
+    // The keychain flags keep macOS from asking, with nobody there to answer, for the login keychain.
+    let args = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', ...WEBGL, '--no-first-run', '--no-default-browser-check',
+                '--use-mock-keychain', '--password-store=basic', '--enable-logging=stderr', `--user-data-dir=${profile}`, url];
+    if (firefox) {
+        const prefs = Object.entries(FIREFOX_PREFS).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`);
+        fs.writeFileSync(path.join(profile, 'user.js'), prefs.join(''));
+        // Without -wait-for-browser the process started on Windows is a launcher that leaves at once.
+        args = ['--headless', '--no-remote', ...(process.platform === 'win32' ? ['-wait-for-browser'] : []), '--profile', profile, url];
+    }
+    browser = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    browser.stderr.on('data', (chunk) => { said = (said + chunk).slice(-3000); });
     browser.on('error', () => finish('no result: could not start ' + chrome));
     setTimeout(() => finish(`no result: the page did not report within ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS);
 });

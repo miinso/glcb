@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- Says which GPU a WebGL2 context of this browser draws with. The title ends
+     up "PASS | <renderer>", or "FAIL | ..." when there is no context, when the
+     renderer is a CPU rasterizer, or when the browser hands back other pixels
+     than were drawn (a fingerprinting defence): the pages run after this one
+     are only worth running on hardware that reads back what it wrote.
+     tools/gpu/run.js serves the page and gets the title back on /result;
+     opened from disk, the title is the result. -->
+<meta charset="utf-8">
+<title>running</title>
+<pre id="out"></pre>
+<script>
+const SOFTWARE = /swiftshader|llvmpipe|softpipe|basic render|software/i;
+let title;
+try {
+  const gl = document.createElement('canvas').getContext('webgl2');
+  if (!gl) throw 'no WebGL2';
+  const info = gl.getExtension('WEBGL_debug_renderer_info');
+  const renderer = gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+  const limits = ['MAX_TEXTURE_SIZE', 'MAX_DRAW_BUFFERS', 'MAX_VERTEX_ATTRIBS', 'MAX_UNIFORM_BLOCK_SIZE',
+                  'MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS'].map((name) => name + ' ' + gl.getParameter(gl[name]));
+  const wanted = ['EXT_color_buffer_float', 'EXT_float_blend', 'OES_texture_float_linear', 'KHR_parallel_shader_compile',
+                  'EXT_disjoint_timer_query_webgl2', 'WEBGL_multi_draw'];
+  const have = wanted.filter((name) => gl.getExtension(name));
+  // A cleared 64x64 target must read back as the clear colour in every byte.
+  const SIDE = 64, COLOUR = [51, 102, 153, 255];
+  gl.bindFramebuffer(gl.FRAMEBUFFER, gl.createFramebuffer());
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, SIDE, SIDE);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+  gl.clearColor(COLOUR[0] / 255, COLOUR[1] / 255, COLOUR[2] / 255, COLOUR[3] / 255);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  const read = new Uint8Array(SIDE * SIDE * 4);
+  gl.readPixels(0, 0, SIDE, SIDE, gl.RGBA, gl.UNSIGNED_BYTE, read);
+  const altered = read.reduce((count, byte, at) => count + (byte !== COLOUR[at % 4]), 0);
+  const verdict = SOFTWARE.test(renderer) ? 'FAIL | a CPU rasterizer: '
+                : altered ? 'FAIL | readPixels altered ' + altered + ' of ' + read.length + ' bytes: '
+                : 'PASS | ';
+  title = verdict + renderer + ' | ' + limits.join(', ') + ' | ' + have.length + ' of ' + wanted.length + ' extensions: ' + have.join(' ');
+} catch (e) {
+  title = 'FAIL | ' + e;
+}
+document.title = title;
+document.getElementById('out').textContent = title.split(' | ').join('\n');
+fetch('/result', { method: 'POST', body: title }).catch(() => {});
+</script>
