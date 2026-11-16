@@ -16,6 +16,7 @@
 // tools/replay/run.sh and tools/wasm/run.sh leave them behind locally.
 const { spawnSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const root = path.resolve(__dirname, '../..');
@@ -92,6 +93,19 @@ const found = browsers();
 if (found.length === 0) {
     console.error('no Chrome, Edge, Brave or Firefox found; set CHROME=/path/to/browser or FIREFOX=/path/to/firefox');
     process.exit(2);
+}
+
+// On macOS a browser only starts properly inside the login session of the
+// user at the screen. A runner started as another account, or as a daemon,
+// gets browsers that run and never load a page, so say where this one is.
+if (process.platform === 'darwin') {
+    const ask = (command, args) => (spawnSync(command, args, { encoding: 'utf8', timeout: PROBE_MS }).stdout || '').trim() || 'unknown';
+    const user = os.userInfo().username, session = ask('launchctl', ['managername']), atScreen = ask('stat', ['-f', '%Su', '/dev/console']);
+    console.log(`macOS: running as ${user} in a ${session} session; ${atScreen} is logged in at the screen`);
+    if (session !== 'Aqua' || user !== atScreen) {
+        console.log(`  not the login session of ${user}: expect browsers that start and load nothing. ` +
+                    `Run the runner as the user logged in at the screen, from that login (./run.sh, or ./svc.sh install without sudo)`);
+    }
 }
 
 let status = 0;
