@@ -45,11 +45,13 @@ const TIMEOUT_MS = mode === '--gpu' ? 60000 : 30000;
 
 let browser = null;
 let done = false;
+let said = '';  // the end of what the browser wrote to stderr: all there is to go by when no page reports
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'glcb-page-'));
 function finish(title) {
     if (done) return;
     done = true;
     console.log(title);
+    if (title.startsWith('no result') && said.trim()) console.error('the browser said:\n' + said.trim());
     const leave = () => {
         // The browser's helpers may still be writing; a leftover profile is not a failure.
         try {
@@ -90,14 +92,15 @@ server.listen(0, '127.0.0.1', () => {
     const url = `http://127.0.0.1:${server.address().port}/${page}`;
     // The keychain flags keep macOS from asking, with nobody there to answer, for the login keychain.
     let args = ['--headless=new', '--no-sandbox', '--disable-gpu-sandbox', ...WEBGL, '--no-first-run', '--no-default-browser-check',
-                '--use-mock-keychain', '--password-store=basic', `--user-data-dir=${profile}`, url];
+                '--use-mock-keychain', '--password-store=basic', '--enable-logging=stderr', `--user-data-dir=${profile}`, url];
     if (firefox) {
         const prefs = Object.entries(FIREFOX_PREFS).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`);
         fs.writeFileSync(path.join(profile, 'user.js'), prefs.join(''));
         // Without -wait-for-browser the process started on Windows is a launcher that leaves at once.
         args = ['--headless', '--no-remote', ...(process.platform === 'win32' ? ['-wait-for-browser'] : []), '--profile', profile, url];
     }
-    browser = spawn(chrome, args, { stdio: 'ignore' });
+    browser = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    browser.stderr.on('data', (chunk) => { said = (said + chunk).slice(-3000); });
     browser.on('error', () => finish('no result: could not start ' + chrome));
     setTimeout(() => finish(`no result: the page did not report within ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS);
 });

@@ -101,12 +101,15 @@ for (const { name, file } of found) {
     for (const { page, needs } of PAGES) {
         const missing = needs.filter((need) => !fs.existsSync(path.join(root, need)));
         let title = 'no result: not built: ' + missing.join(', ');
+        let run = null;
         if (missing.length === 0) {
-            const run = spawnSync(process.execPath, [path.join(root, 'tools/wasm/page.js'), file, page, '--gpu'],
+            run = spawnSync(process.execPath, [path.join(root, 'tools/wasm/page.js'), file, page, '--gpu'],
                                   { encoding: 'utf8', timeout: PAGE_MS, killSignal: 'SIGKILL' });
-            title = (run.stdout || '').trim() || 'no result: ' + ((run.stderr || '').trim() || 'the page runner did not come back');
+            run.stderr = run.stderr || '';
+            title = (run.stdout || '').trim() || 'no result: the page runner did not come back';
         }
         console.log('  ' + page + ': ' + title);
+        if (title.startsWith('no result') && run && run.stderr.trim()) console.log(run.stderr.trim().replace(/^/gm, '    '));
         if (title.startsWith('PASS')) passed.add(page);
         else if (!title.startsWith('SKIP')) status = 1;
         // Nothing after a renderer check that did not pass would be running on hardware.
