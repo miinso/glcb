@@ -45,13 +45,24 @@ const TIMEOUT_MS = mode === '--gpu' ? 60000 : 30000;
 
 let browser = null;
 let done = false;
-let said = '';  // the end of what the browser wrote to stderr: all there is to go by when no page reports
+let said = '';  // what the browser wrote to stderr: all there is to go by when no page reports
+// Chromium starts its lines with [pid:tid:date/time:...]; without that, a line repeated is one line.
+function summary(text) {
+    const count = new Map();
+    for (const line of text.split(/\r?\n/).filter((l) => l.trim())) {
+        const key = line.replace(/^\[\d+:\d+:\d+\/\d+\.\d+:/, '[');
+        const seen = count.get(key);
+        if (seen) seen.times++;
+        else count.set(key, { first: line, times: 1 });
+    }
+    return [...count.values()].map(({ first, times }) => first + (times > 1 ? `  (and ${times - 1} more like it)` : '')).join('\n');
+}
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'glcb-page-'));
 function finish(title) {
     if (done) return;
     done = true;
     console.log(title);
-    if (title.startsWith('no result') && said.trim()) console.error('the browser said:\n' + said.trim());
+    if (title.startsWith('no result') && said.trim()) console.error('the browser said:\n' + summary(said));
     const leave = () => {
         // The browser's helpers may still be writing; a leftover profile is not a failure.
         try {
@@ -100,7 +111,7 @@ server.listen(0, '127.0.0.1', () => {
         args = ['--headless', '--no-remote', ...(process.platform === 'win32' ? ['-wait-for-browser'] : []), '--profile', profile, url];
     }
     browser = spawn(chrome, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    browser.stderr.on('data', (chunk) => { said = (said + chunk).slice(-3000); });
+    browser.stderr.on('data', (chunk) => { said = (said + chunk).slice(-200000); });
     browser.on('error', () => finish('no result: could not start ' + chrome));
     setTimeout(() => finish(`no result: the page did not report within ${TIMEOUT_MS / 1000} s`), TIMEOUT_MS);
 });
