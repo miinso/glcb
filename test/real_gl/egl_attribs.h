@@ -31,9 +31,10 @@ enum class Backend {
 
 // The backend a program is asked for by name (--angle_backend=gl), or none
 // if the name is not one: a program then stops instead of drawing with a
-// driver that was not asked for.
+// driver that was not asked for. "gles" is the one that needs no display.
 inline std::optional<Backend> backendNamed(const std::string& name) {
     if (name == "gl") return Backend::OpenGl;
+    if (name == "gles") return Backend::NativeEgl;
     return std::nullopt;
 }
 

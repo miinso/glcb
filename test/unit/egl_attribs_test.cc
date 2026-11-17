@@ -77,13 +77,27 @@ TEST(EglAttribs, GlNamesTheOpenGlBackend) {
     EXPECT_EQ(*backend, realgl::Backend::OpenGl);
 }
 
+// Scenario: the backend that needs no display has a name too
+//   Given the name "gles"
+//   When the backend of that name is looked up
+//   Then it is ANGLE's GLES renderer on the system EGL, the one a machine without a card can start
+TEST(EglAttribs, GlesNamesTheSystemEglBackend) {
+    // Given
+    const std::string name = "gles";
+    // When
+    const std::optional<realgl::Backend> backend = realgl::backendNamed(name);
+    // Then
+    ASSERT_TRUE(backend.has_value());
+    EXPECT_EQ(*backend, realgl::Backend::NativeEgl);
+}
+
 // Scenario: a name that is no backend's names none
 //   Given a backend this program cannot ask for, the same name in capitals, a longer one and no name at all
 //   When each is looked up
 //   Then none is a backend: a run on the wrong driver must not start
 TEST(EglAttribs, AnUnknownNameIsNoBackend) {
     // Given
-    const std::vector<std::string> names = {"vulkan", "GL", "gles", ""};
+    const std::vector<std::string> names = {"vulkan", "GL", "gl3", "opengl", "gle", ""};
     // When / Then
     for (const std::string& name : names) EXPECT_FALSE(realgl::backendNamed(name).has_value()) << name;
 }

@@ -91,6 +91,18 @@ TEST(DispatchBench, AnUnknownFlagIsRefused) {
     EXPECT_EQ(status, 1);
 }
 
+// Scenario: a backend that is asked for by name and starts runs the benchmarks
+//   Given the backend that needs no display, by its name
+//   When the step kernel over 1024 elements in textures runs on it
+//   Then the program exits with 0: the name is the program's own flag, not one the benchmark library is left to refuse
+TEST(DispatchBench, ABackendAskedForByNameRunsTheBenchmarks) {
+    // Given / When
+    const int status = run("--benchmark_filter=step/grid/repeat/n:1024/ --angle_backend=gles");
+
+    // Then
+    EXPECT_EQ(status, 0);
+}
+
 // Scenario: a backend the program does not know fails the run
 //   Given a name that is no backend's
 //   When the program is asked to draw with it

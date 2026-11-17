@@ -23,7 +23,7 @@ public:
     // On one backend or not at all, for a program that was asked to draw with
     // a driver by name: no falling back to another.
     Headless(Backend backend, bool webglCompatible, int width, int height) {
-        if (!create(backend, webglCompatible, width, height)) destroy();
+        create(backend, webglCompatible, width, height);  // what a failure leaves, the destructor takes down
     }
     ~Headless() { destroy(); }
     Headless(const Headless&) = delete;

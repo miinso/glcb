@@ -33,7 +33,8 @@
 //
 // --angle_backend=gl makes ANGLE draw with the desktop OpenGL driver instead
 // of what it picks itself (on Windows, Direct3D 11): the same card, another
-// driver. The program exits with 1 if that backend does not start, and for a
+// driver. --angle_backend=gles is ANGLE on the system's EGL, which needs no
+// display. The program exits with 1 if the backend does not start, and for a
 // name it does not know.
 //
 // The driver decides what the numbers mean. On Mesa llvmpipe (this
@@ -138,7 +139,7 @@ int main(int argc, char** argv) {
     const char* const asked = backendAskedFor(argc, argv);
     const std::optional<realgl::Backend> backend = asked ? realgl::backendNamed(asked) : std::nullopt;
     if (asked && !backend) {
-        std::fprintf(stderr, "--angle_backend=%s: no such backend (gl is the one to name)\n", asked);
+        std::fprintf(stderr, "--angle_backend=%s: no such backend (gl and gles are the ones to name)\n", asked);
         return 1;
     }
     const std::unique_ptr<const realgl::Headless> made =
