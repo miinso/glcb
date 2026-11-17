@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace {
@@ -44,6 +46,46 @@ TEST(EglAttribs, NativeEglBackendSelectsGlesOnSystemEgl) {
 //   Then the display list is empty apart from the terminator
 TEST(EglAttribs, DefaultBackendAsksForNothing) {
     EXPECT_EQ(realgl::displayAttribs(realgl::Backend::Default).size(), 1u);
+}
+
+// Scenario: the OpenGL backend is ANGLE on the desktop OpenGL driver
+//   Given the backend a benchmark asks for to draw with a card's OpenGL driver
+//   When its display attributes are listed
+//   Then they ask for platform type OPENGL and for nothing else: the device is ANGLE's to pick
+TEST(EglAttribs, OpenGlBackendSelectsTheDesktopDriver) {
+    // Given
+    const realgl::Backend backend = realgl::Backend::OpenGl;
+    // When
+    const auto attribs = realgl::displayAttribs(backend);
+    // Then
+    EXPECT_TRUE(isTerminatedPairs(attribs));
+    EXPECT_EQ(valueOf(attribs, EGL_PLATFORM_ANGLE_TYPE_ANGLE), EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE);
+    EXPECT_EQ(attribs.size(), 3u);
+}
+
+// Scenario: a backend is asked for by name
+//   Given the name "gl"
+//   When the backend of that name is looked up
+//   Then it is the OpenGL backend
+TEST(EglAttribs, GlNamesTheOpenGlBackend) {
+    // Given
+    const std::string name = "gl";
+    // When
+    const std::optional<realgl::Backend> backend = realgl::backendNamed(name);
+    // Then
+    ASSERT_TRUE(backend.has_value());
+    EXPECT_EQ(*backend, realgl::Backend::OpenGl);
+}
+
+// Scenario: a name that is no backend's names none
+//   Given a backend this program cannot ask for, the same name in capitals, a longer one and no name at all
+//   When each is looked up
+//   Then none is a backend: a run on the wrong driver must not start
+TEST(EglAttribs, AnUnknownNameIsNoBackend) {
+    // Given
+    const std::vector<std::string> names = {"vulkan", "GL", "gles", ""};
+    // When / Then
+    for (const std::string& name : names) EXPECT_FALSE(realgl::backendNamed(name).has_value()) << name;
 }
 
 // Scenario: the config can host a GLES 3 pbuffer with depth

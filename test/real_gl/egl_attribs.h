@@ -17,6 +17,8 @@
 #include <EGL/eglext_angle.h>
 #endif
 
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace realgl {
@@ -24,13 +26,23 @@ namespace realgl {
 enum class Backend {
     NativeEgl,  // ANGLE's GLES renderer on the system EGL: works without a display (Mesa llvmpipe)
     Default,    // whatever ANGLE picks for the platform (D3D11, Metal, ...)
+    OpenGl,     // ANGLE on the desktop OpenGL driver: on Windows, the card's own instead of Direct3D 11
 };
+
+// The backend a program is asked for by name (--angle_backend=gl), or none
+// if the name is not one: a program then stops instead of drawing with a
+// driver that was not asked for.
+inline std::optional<Backend> backendNamed(const std::string& name) {
+    if (name == "gl") return Backend::OpenGl;
+    return std::nullopt;
+}
 
 inline std::vector<EGLAttrib> displayAttribs(Backend backend) {
     if (backend == Backend::NativeEgl)
         return {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE,
                 EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_DEVICE_TYPE_EGL_ANGLE,
                 EGL_NONE};
+    if (backend == Backend::OpenGl) return {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE, EGL_NONE};
     return {EGL_NONE};
 }
 
