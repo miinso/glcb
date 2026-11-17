@@ -220,14 +220,3 @@ jobs:
       - name: The benchmark program on this machine's GPU
         if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench.exe
-      # TEMPORARY PROBE: the same program with ANGLE on the card's OpenGL and
-      # Vulkan drivers. Never fails the job: a backend this ANGLE was not
-      # built with only says so.
-      - name: PROBE ANGLE's OpenGL and Vulkan backends
-        if: ${{ !cancelled() }}
-        run: |
-          ./bench-windows/dispatch_bench.exe --angle_backend=gl "--benchmark_filter=feedback|grid/repeat|copyprobe"
-          Write-Output "gl exit status $LASTEXITCODE"
-          ./bench-windows/dispatch_bench.exe --angle_backend=vulkan "--benchmark_filter=feedback|grid/repeat|copyprobe"
-          Write-Output "vulkan exit status $LASTEXITCODE"
-          exit 0

@@ -20,10 +20,6 @@ public:
             destroy();
         }
     }
-    // TEMPORARY PROBE: one backend, or nothing.
-    Headless(Backend backend, bool webglCompatible, int width, int height) {
-        if (!create(backend, webglCompatible, width, height)) destroy();
-    }
     ~Headless() { destroy(); }
     Headless(const Headless&) = delete;
     Headless& operator=(const Headless&) = delete;
