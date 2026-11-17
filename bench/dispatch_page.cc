@@ -28,7 +28,7 @@
 //              counts the GPU's own time, and how many samples it reported
 //
 // PASS and FAIL are about the computation only: every run checks the element
-// it reads back, every case its first and last element and the GL error flag.
+// it reads back, every case the two ends of both arrays and the GL error flag.
 // No time is ever judged. ?expect_extra_step makes every case expect one step
 // more than it ran, for the one run that has to fail (tools/wasm/run.sh).
 #include "bench/sampling.h"
@@ -138,13 +138,9 @@ void finish(App& app) {
     row.steps = r.steps;
     row.error = r.error;
     if (row.error.empty()) {
-        const bench::Ends got = bench::ends(r.dev, r.stage.a, r.c.n);
-        const uint32_t want = bench::kStart + uint32_t(r.done) + app.extraSteps;
+        const std::string wrong = bench::wrong(r.dev, r.stage, r.done + app.extraSteps);
         const GLenum error = glGetError();
-        if (error != GL_NO_ERROR) row.error = "GL error " + std::to_string(error);
-        else if (got.first != want || got.last != want)
-            row.error = "after " + std::to_string(r.done) + " steps the array starts with " + std::to_string(got.first) +
-                        " and ends with " + std::to_string(got.last) + ", not " + std::to_string(want);
+        row.error = error != GL_NO_ERROR ? "GL error " + std::to_string(error) : wrong;
     }
     row.wall = bench::summarize(r.wall);
     row.gpu = bench::summarize(gpuTimes(r));

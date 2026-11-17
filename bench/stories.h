@@ -3,8 +3,9 @@
 // workload on both, so that their numbers can be read side by side.
 //
 // A story is a kernel stepped back and forth between two arrays of n
-// elements that all start at kStart. Every step adds 1 to every element, so
-// after any number of steps every element says how many were run.
+// elements, where element i starts at kStart + i. Every step adds 1 to every
+// element, so afterwards both arrays say how many steps were run, and their
+// two ends that all of every array was computed (wrong()).
 //
 //   step     adds 1 to its element
 //   gather   reads the other array back to front and adds 1; over buffers the
@@ -21,7 +22,7 @@
 
 namespace bench {
 
-constexpr uint32_t kStart = 7;  // what every element holds before the first step
+constexpr uint32_t kStart = 7;  // what element 0 holds before the first step; element i holds i more
 
 struct Story {
     bool grid;     // arrays in textures
@@ -54,6 +55,7 @@ inline glcb::kernel::Kernel gatherKernel() {
 // What a story runs on. `there` reads a and writes b, `back` the other way:
 // an even number of steps ends in a.
 struct Stage {
+    Story story{};
     uint32_t n = 0;
     glcb::ComputePipelineId pipeline = 0;
     glcb::ArrayId a = 0, b = 0;
@@ -74,6 +76,7 @@ inline Stage stage(glcb::Device& dev, Story story, uint32_t n) {
     layout.out.assign(kernel.out.size(), home);
 
     Stage s;
+    s.story = story;
     s.n = n;
     std::string why;
     s.pipeline = dev.createComputePipeline(program, layout, &why);
@@ -81,7 +84,8 @@ inline Stage stage(glcb::Device& dev, Story story, uint32_t n) {
         s.why = "no pipeline: " + why;
         return s;
     }
-    const std::vector<uint32_t> start(n, kStart);
+    std::vector<uint32_t> start(n);
+    for (uint32_t i = 0; i < n; ++i) start[i] = kStart + i;
     s.a = dev.createArray(u32, n, start.data(), home, &why);
     s.b = dev.createArray(u32, n, nullptr, home, &why);
     if (!s.a || !s.b) {
@@ -153,5 +157,22 @@ inline uint32_t first(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) 
 
 // The first and the last element.
 inline Ends ends(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) { return read(dev, array, n, /*both=*/true); }
+
+// Empty if the arrays hold what `steps` steps leave in them, an even number
+// of at least 2; else what they hold instead. The last step wrote a, which
+// has every element `steps` up; the one before wrote b, one step behind, and
+// a gather wrote it back to front. A step too many or too few, or one that
+// did not reach the end of an array, shows in one of the four.
+inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps) {
+    const uint32_t ran = uint32_t(steps), far = s.n - 1;
+    const Ends a = ends(dev, s.a, s.n), b = ends(dev, s.b, s.n);
+    const Ends wantA{kStart + ran, kStart + far + ran};
+    const Ends wantB = s.story.gathers ? Ends{kStart + far + ran - 1, kStart + ran - 1}
+                                       : Ends{kStart + ran - 1, kStart + far + ran - 1};
+    if (a.first == wantA.first && a.last == wantA.last && b.first == wantB.first && b.last == wantB.last) return "";
+    const auto text = [](Ends e) { return std::to_string(e.first) + " to " + std::to_string(e.last); };
+    return "after " + std::to_string(steps) + " steps the arrays go from " + text(a) + " and from " + text(b) +
+           ", not from " + text(wantA) + " and from " + text(wantB);
+}
 
 }  // namespace bench

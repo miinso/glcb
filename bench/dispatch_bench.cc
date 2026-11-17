@@ -41,8 +41,6 @@
 
 namespace {
 
-using bench::kStart;
-
 int g_wrong = 0;            // benchmarks whose result was not what was computed
 uint32_t g_extraSteps = 0;  // steps expected beyond the ones run: --expect_extra_step
 
@@ -71,14 +69,10 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
     for (auto _ : state) frame();
 
     const uint64_t frames = uint64_t(state.iterations()) + 1;
-    const uint32_t want = kStart + uint32_t(frames * steps) + g_extraSteps;
-    const bench::Ends got = bench::ends(dev, stage.a, n);
+    const std::string wrong = bench::wrong(dev, stage, frames * steps + g_extraSteps);
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) return fail(state, "GL error " + std::to_string(error));
-    if (got.first != want || got.last != want)
-        return fail(state, "after " + std::to_string(frames * steps) + " steps the array starts with " +
-                               std::to_string(got.first) + " and ends with " + std::to_string(got.last) + ", not " +
-                               std::to_string(want));
+    if (!wrong.empty()) return fail(state, wrong);
     state.SetItemsProcessed(int64_t(state.iterations()) * n * steps);
     state.counters["s/step"] = benchmark::Counter(double(state.iterations()) * steps,
                                                   benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
