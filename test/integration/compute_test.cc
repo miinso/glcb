@@ -508,6 +508,33 @@ TEST_F(ComputeTest, AProgramThatCannotBePlannedMakesNoPipeline) {
     EXPECT_EQ(calls("gl.compileShader"), 0);
 }
 
+// Scenario: a kernel that names an array with a word of GLSL makes no pipeline, and no shader either
+//   Given a kernel that writes an array called flat
+//   When a compute pipeline is asked for, over buffers and over textures
+//   Then there is none either way, with the plan's reason instead of a compiler's log
+//   And no shader was created
+TEST_F(ComputeTest, AKernelThatNamesAnArrayWithAWordOfGlslMakesNoPipeline) {
+    // Given
+    glcb::Device dev;
+    Kernel k = number();
+    k.out = {{"flat", u32}};
+    k.body = "s.flat = uint(gid);";
+    const Program program{{&k}};
+    std::string overBuffers, overTextures;
+    const size_t from = g_log.size();
+
+    // When
+    const glcb::ComputePipelineId a = dev.createComputePipeline(program, buffers(program), &overBuffers);
+    const glcb::ComputePipelineId b = dev.createComputePipeline(program, Layout{}, &overTextures);
+
+    // Then
+    EXPECT_EQ(a, 0u);
+    EXPECT_EQ(b, 0u);
+    EXPECT_EQ(overBuffers, "array 'flat' of kernel number is a word GLSL ES 3.00 keeps for itself");
+    EXPECT_EQ(overTextures, overBuffers);
+    EXPECT_EQ(calls("SH[", from), 0) << trace(from);
+}
+
 // Scenario: a program whose arrays are in textures is built as a draw over a framebuffer
 //   Given a kernel that numbers an array, with no layout: the array is in a texture
 //   When a compute pipeline is asked for
