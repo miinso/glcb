@@ -1,9 +1,21 @@
 // egl_attribs.h — the EGL attribute lists for a headless ANGLE context.
 // Pure data: nothing here talks to EGL.
+//
+// REALGL_GLAD_EGL: the EGL names are glad's, pointers that realgl::Headless
+// fills by loading libEGL at run time, for a platform with no library to link
+// against (Windows: the prebuilt ANGLE is two DLLs). glad's header and
+// <EGL/egl.h> cannot share a file, so only ANGLE's own constants come from
+// its headers then.
 #pragma once
+#if REALGL_GLAD_EGL
+#include <glad/egl.h>
+
+#include <EGL/eglext_angle.h>
+#else
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <EGL/eglext_angle.h>
+#endif
 
 #include <vector>
 

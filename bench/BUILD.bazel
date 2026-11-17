@@ -3,8 +3,9 @@ load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
-# Timings of the library on a real GLES 3.0 driver, with Google Benchmark.
-# Linux x86_64 only, like //test/real_gl whose context it uses.
+# Timings of the library on a real GLES 3.0 driver, with Google Benchmark, on
+# the context of //test/real_gl: Linux x86_64, and Windows x64, where ANGLE
+# draws with Direct3D 11 on the machine's graphics card.
 #
 #   bazel run -c opt //bench:dispatch_bench
 #
@@ -12,12 +13,22 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 LINUX = ["@platforms//os:linux"]
 
-WARNINGS = [
-    "-Wall",
-    "-Wextra",
-    "-Wpedantic",
-    "-Wshadow",
-]
+WARNINGS = select({
+    "@platforms//os:windows": ["/W3"],
+    "//conditions:default": [
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Wshadow",
+    ],
+})
+
+# Where the prebuilt ANGLE of //test/real_gl runs.
+ANGLE_HOSTS = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:windows": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
 
 # How a benchmark page sizes a run and sums up its samples. No GL: its suite
 # is //test/unit:sampling_test.
@@ -42,7 +53,7 @@ cc_binary(
     testonly = True,
     srcs = ["dispatch_bench.cc"],
     copts = WARNINGS,
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":stories",
         "//test/real_gl:headless",

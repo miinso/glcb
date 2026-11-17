@@ -8,6 +8,25 @@ package(default_visibility = ["//:__subpackages__"])
 
 LINUX = ["@platforms//os:linux"]
 
+# The context itself also builds on Windows, for //bench. There is no import
+# library for the prebuilt libEGL.dll, so EGL is loaded at run time through
+# glad (REALGL_GLAD_EGL); the other two keep <windows.h>, which the EGL
+# headers include, from defining min, max and the rest.
+HOSTS = select({
+    "@platforms//os:linux": [],
+    "@platforms//os:windows": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+LOADED_EGL = select({
+    "@platforms//os:windows": [
+        "REALGL_GLAD_EGL=1",
+        "NOMINMAX",
+        "WIN32_LEAN_AND_MEAN",
+    ],
+    "//conditions:default": [],
+})
+
 WARNINGS = [
     "-Wall",
     "-Wextra",
@@ -19,8 +38,12 @@ cc_library(
     name = "egl_attribs",
     testonly = True,
     hdrs = ["egl_attribs.h"],
-    target_compatible_with = LINUX,
-    deps = ["@gl_boilerplate//:angle"],
+    defines = LOADED_EGL,
+    target_compatible_with = HOSTS,
+    deps = [
+        "@gl_boilerplate//:angle",
+        "@gl_boilerplate//:glad_gles",
+    ],
 )
 
 # <GLES3/gl3.h> for native builds, backed by the glad2 loader.
@@ -29,7 +52,7 @@ cc_library(
     testonly = True,
     hdrs = ["include/GLES3/gl3.h"],
     includes = ["include"],
-    target_compatible_with = LINUX,
+    target_compatible_with = HOSTS,
     deps = ["@gl_boilerplate//:glad_gles"],
 )
 
@@ -37,7 +60,7 @@ cc_library(
     name = "headless",
     testonly = True,
     hdrs = ["headless.h"],
-    target_compatible_with = LINUX,
+    target_compatible_with = HOSTS,
     deps = [
         ":egl_attribs",
         ":native_gl",

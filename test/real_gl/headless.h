@@ -36,6 +36,23 @@ private:
     }
 
     bool create(Backend backend, bool webglCompatible, int width, int height) {
+#if REALGL_GLAD_EGL
+        // libEGL by name, from where the system looks for libraries: on
+        // Windows, beside the program first. With no display yet, glad takes
+        // the library for EGL 1.0 and leaves out what came later, and the way
+        // to ANGLE's displays came with 1.5: that one is asked for by name.
+        if (!gladLoaderLoadEGL(EGL_NO_DISPLAY)) {
+            error_ += "libEGL could not be loaded; ";
+            return false;
+        }
+        if (!eglGetPlatformDisplay)
+            eglGetPlatformDisplay =
+                reinterpret_cast<PFNEGLGETPLATFORMDISPLAYPROC>(eglGetProcAddress("eglGetPlatformDisplay"));
+        if (!eglGetPlatformDisplay) {
+            error_ += "this libEGL has no eglGetPlatformDisplay; ";
+            return false;
+        }
+#endif
         display_ = eglGetPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, displayAttribs(backend).data());
         if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) {
             display_ = EGL_NO_DISPLAY;
