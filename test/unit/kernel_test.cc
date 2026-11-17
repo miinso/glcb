@@ -9,6 +9,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -1750,4 +1751,284 @@ TEST(KernelTexels, AnArrayThatFillsItsTextureLeavesNothingOver) {
 
     // Then
     EXPECT_EQ(t, std::vector<uint32_t>(elements, elements + 16));
+}
+
+namespace {
+
+// A kernel that writes one float array called `out`, and what plan() says to it alone, over buffers.
+Kernel writes(const std::string& out) {
+    Kernel k;
+    k.name = "k";
+    k.out = {{out, f32}};
+    return k;
+}
+std::string refusal(const Kernel& k) {
+    const Plan p = glcb::kernel::plan({{&k}}, buffers(k));
+    EXPECT_EQ(p.backend, Backend::None);
+    EXPECT_EQ(p.desc.vertex, "");
+    return p.why;
+}
+
+}  // namespace
+
+// Scenario: an array, a temporary or a parameter named with a word of GLSL is refused
+//   Given kernels that read an array called flat, write one called sample, keep a
+//     temporary called input and take a parameter called filter
+//   When each is planned alone, over buffers and over textures
+//   Then nothing is planned, and the reason names the kernel, what was named and the word:
+//     the name would be a member of a struct in the shader, which does not compile
+TEST(KernelNames, AMemberNamedWithAWordOfGlslIsRefused) {
+    // Given
+    Kernel reads = writes("x");
+    reads.name = "reads";
+    reads.in = {{"flat", f32}};
+    const Kernel sampled = writes("sample");
+    Kernel keeps = writes("x");
+    keeps.temps = {{"input", f32}};
+    Kernel scales = writes("x");
+    scales.name = "scales";
+    scales.params = {{"filter", f32}};
+
+    // When
+    const std::string read = refusal(reads), written = refusal(sampled), kept = refusal(keeps), taken = refusal(scales);
+    const Plan overTextures = glcb::kernel::plan({{&sampled}}, {});
+
+    // Then
+    EXPECT_EQ(read, "array 'flat' of kernel reads is a word GLSL ES 3.00 keeps for itself");
+    EXPECT_EQ(written, "array 'sample' of kernel k is a word GLSL ES 3.00 keeps for itself");
+    EXPECT_EQ(kept, "temporary 'input' of kernel k is a word GLSL ES 3.00 keeps for itself");
+    EXPECT_EQ(taken, "parameter 'filter' of kernel scales is a word GLSL ES 3.00 keeps for itself");
+    EXPECT_EQ(overTextures.backend, Backend::None);
+    EXPECT_EQ(overTextures.why, written);
+}
+
+// Scenario: every word in the table of GLSL's words is refused as the name of an array
+//   Given the keywords and reserved words of GLSL ES 3.00 the planner knows
+//   When a kernel that writes an array called by each is planned
+//   Then each is refused as a word GLSL keeps
+//   And the table holds the ones a kernel is most likely to meet, each word once
+TEST(KernelNames, EveryWordOfGlslIsRefusedAsAnArray) {
+    // Given
+    std::vector<std::string> words;
+    for (const char* word : glcb::kernel::kReservedWords) words.emplace_back(word);
+
+    // When
+    std::vector<std::string> planned;
+    for (const std::string& word : words)
+        if (refusal(writes(word)) != "array '" + word + "' of kernel k is a word GLSL ES 3.00 keeps for itself")
+            planned.push_back(word);
+
+    // Then
+    EXPECT_THAT(planned, IsEmpty());
+    for (const char* likely : {"flat", "sample", "input", "output", "filter", "active", "common", "smooth", "float", "vec3",
+                               "uint", "sampler2D", "struct", "in", "out", "true", "discard", "double", "patch", "resource"})
+        EXPECT_EQ(std::count(words.begin(), words.end(), likely), 1) << likely;
+    std::sort(words.begin(), words.end());
+    EXPECT_EQ(std::adjacent_find(words.begin(), words.end()), words.end());
+}
+
+// Scenario: a name with a prefix kept for GL is refused
+//   Given kernels that write an array called gl_x, keep a temporary called webgl_x
+//     and take a parameter called _webgl_x
+//   When each is planned
+//   Then each is refused with the prefix it starts with: a WebGL2 shader may not declare such a name
+TEST(KernelNames, ANameWithAPrefixKeptForGlIsRefused) {
+    // Given
+    const Kernel gl = writes("gl_x");
+    Kernel webgl = writes("x");
+    webgl.temps = {{"webgl_x", f32}};
+    Kernel underscored = writes("x");
+    underscored.params = {{"_webgl_x", f32}};
+
+    // When
+    const std::string a = refusal(gl), b = refusal(webgl), c = refusal(underscored);
+
+    // Then
+    EXPECT_EQ(a, "array 'gl_x' of kernel k starts with gl_, which a WebGL2 shader may not start a name with");
+    EXPECT_EQ(b, "temporary 'webgl_x' of kernel k starts with webgl_, which a WebGL2 shader may not start a name with");
+    EXPECT_EQ(c, "parameter '_webgl_x' of kernel k starts with _webgl_, which a WebGL2 shader may not start a name with");
+}
+
+// Scenario: two underscores in a row in a name of the shader are refused
+//   Given a kernel that writes an array called a__b
+//   And a second kernel of a program called _tail, and one that gathers an array called _far:
+//     their names follow a prefix and an underscore in the shader
+//   When each is planned
+//   Then each is refused, the last two with the name of the shader that would hold the two underscores
+TEST(KernelNames, TwoUnderscoresInARowAreRefused) {
+    // Given
+    const Kernel member = writes("a__b");
+    const Kernel first = writes("x");
+    Kernel second = writes("x");
+    second.name = "_tail";
+    Kernel inside = writes("x");
+    inside.name = "a__b";
+    Kernel gathers = writes("x");
+    gathers.gather = {{"_far", f32}};
+    const glcb::kernel::Program fused{{&first, &second}};
+
+    // When
+    const std::string inAMember = refusal(member), inAGather = refusal(gathers), inAName = refusal(inside);
+    const Plan inAKernel = glcb::kernel::plan(fused, buffers(first));
+
+    // Then
+    EXPECT_EQ(inAMember, "array 'a__b' of kernel k has two underscores in a row, which GLSL keeps for itself");
+    EXPECT_EQ(inAKernel.backend, Backend::None);
+    EXPECT_EQ(inAKernel.why, "kernel '_tail' puts two underscores in a row into k1__tail, which GLSL keeps for itself");
+    EXPECT_EQ(inAName, "kernel 'a__b' puts two underscores in a row into k0_a__b, which GLSL keeps for itself");
+    EXPECT_EQ(inAGather,
+              "gathered array '_far' of kernel k puts two underscores in a row into load__far, which GLSL keeps for itself");
+}
+
+// Scenario: a name that is not an identifier is refused
+//   Given kernels that write an array with no name, one called 2x, one called "a b",
+//     and ones called pos[0], a|b and by a word that is not ASCII
+//   And a kernel called a-b, and one that gathers an array called "a b"
+//   When each is planned
+//   Then each is refused with what a name is made of
+TEST(KernelNames, ANameThatIsNotAnIdentifierIsRefused) {
+    // Given
+    Kernel dashed = writes("x");
+    dashed.name = "a-b";
+    Kernel gathers = writes("x");
+    gathers.gather = {{"a b", f32}};
+    Kernel taken = writes("x");
+    taken.params = {{"dt!", f32}};
+
+    // When
+    const std::string none = refusal(writes("")), digit = refusal(writes("2x")), spaced = refusal(writes("a b"));
+    const std::string kernel = refusal(dashed), gathered = refusal(gathers), parameter = refusal(taken);
+    const std::string indexed = refusal(writes("pos[0]")), piped = refusal(writes("a|b"));
+    const std::string korean = refusal(writes("\xEC\x9C\x84\xEC\xB9\x98"));
+
+    // Then
+    const std::string identifier = " is not an identifier: letters, digits and underscores, the first not a digit";
+    EXPECT_EQ(none, "array '' of kernel k" + identifier);
+    EXPECT_EQ(digit, "array '2x' of kernel k" + identifier);
+    EXPECT_EQ(spaced, "array 'a b' of kernel k" + identifier);
+    EXPECT_EQ(parameter, "parameter 'dt!' of kernel k" + identifier);
+    EXPECT_EQ(indexed, "array 'pos[0]' of kernel k" + identifier);
+    EXPECT_EQ(piped, "array 'a|b' of kernel k" + identifier);
+    EXPECT_EQ(korean, "array '\xEC\x9C\x84\xEC\xB9\x98' of kernel k" + identifier);
+    EXPECT_EQ(kernel, "kernel 'a-b' is not named with letters, digits and underscores alone");
+    EXPECT_EQ(gathered, "gathered array 'a b' of kernel k is not named with letters, digits and underscores alone");
+}
+
+// Scenario: a name that only follows a prefix in the shader may be a word of GLSL
+//   Given a kernel called flat that takes a parameter and gathers an array called sample,
+//     and a kernel called 2x fused after it
+//   When the program is planned
+//   Then it is planned: the shader spells them k0_flat, P0_flat, load_sample and k1_2x
+TEST(KernelNames, ANameThatFollowsAPrefixMayBeAWordOfGlsl) {
+    // Given
+    Kernel flat = writes("x");
+    flat.name = "flat";
+    flat.params = {{"k", f32}};
+    flat.gather = {{"sample", f32}};
+    flat.body = "s.x = load_sample(gid) * P.k;";
+    Kernel digits = writes("x");
+    digits.name = "2x";
+    digits.body = "s.x *= 2.0;";
+    const glcb::kernel::Program fused{{&flat, &digits}};
+
+    // When
+    const Plan p = glcb::kernel::plan(fused, buffers(fused));
+
+    // Then
+    ASSERT_EQ(p.backend, Backend::Feedback) << p.why;
+    EXPECT_TRUE(inOrder(p.desc.vertex, {"struct P0_flat {", "float load_sample(int i)", "void k0_flat(", "void k1_2x("}));
+}
+
+// Scenario: names next to the rules are planned
+//   Given a kernel whose arrays, temporary and parameters are called flatten, Flat, _a, a_,
+//     gl, glx, webgl, x_1 and main: none a word of GLSL, none with a kept prefix or two underscores
+//   When it is planned
+//   Then it is planned
+TEST(KernelNames, NamesNextToTheRulesArePlanned) {
+    // Given
+    Kernel k;
+    k.name = "a_";
+    k.in = {{"flatten", f32}, {"Flat", f32}, {"_a", f32}};
+    k.out = {{"a_", f32}, {"gl", f32}, {"x_1", f32}};
+    k.temps = {{"main", f32}, {"webgl", f32}};
+    k.params = {{"glx", f32}, {"_", f32}};
+    k.gather = {{"a_", f32}, {"", f32}};
+
+    // When
+    const Plan p = glcb::kernel::plan({{&k}}, buffers(k));
+
+    // Then
+    EXPECT_EQ(p.backend, Backend::Feedback) << p.why;
+    EXPECT_EQ(p.why, "");
+}
+
+// Scenario: a kernel with parameters names nothing P
+//   Given a kernel that takes a parameter called P, and one with a parameter dt that writes an array called P:
+//     in the body of a kernel with parameters P stands for them, so s.P and P.P would not compile
+//   And a kernel without parameters that writes an array called P, alone and fused before a kernel
+//     with parameters that does not name it
+//   When each is planned
+//   Then the first two are refused with that reason and the other two are planned
+TEST(KernelNames, AKernelWithParametersNamesNothingP) {
+    // Given
+    Kernel parameter = writes("x");
+    parameter.params = {{"P", f32}};
+    Kernel member = writes("P");
+    member.params = {{"dt", f32}};
+    const Kernel free = writes("P");
+    Kernel scales = writes("x");
+    scales.name = "scales";
+    scales.params = {{"dt", f32}};
+    const glcb::kernel::Program fused{{&free, &scales}};
+
+    // When
+    const std::string asParameter = refusal(parameter), asMember = refusal(member);
+    const Plan alone = glcb::kernel::plan({{&free}}, buffers(free));
+    const Plan together = glcb::kernel::plan(fused, buffers(fused));
+
+    // Then
+    EXPECT_EQ(asParameter, "parameter 'P' of kernel k is what the body of a kernel with parameters calls its parameters");
+    EXPECT_EQ(asMember, "array 'P' of kernel k is what the body of a kernel with parameters calls its parameters");
+    EXPECT_EQ(alone.backend, Backend::Feedback) << alone.why;
+    EXPECT_EQ(together.backend, Backend::Feedback) << together.why;
+}
+
+// Scenario: the first name that cannot be is the one reported
+//   Given a program whose first kernel reads an array called flat, writes one called sample
+//     and takes a parameter called filter, and whose second kernel is called a-b
+//   When it is planned, and again with the first kernel's names put right one at a time
+//   Then the reasons come in the order a reader meets the names: kernel by kernel, the kernel's
+//     own name, what it reads, gathers, writes, keeps and takes
+TEST(KernelNames, TheFirstNameThatCannotBeIsTheOneReported) {
+    // Given
+    Kernel first;
+    first.name = "first";
+    first.in = {{"flat", f32}};
+    first.gather = {{"a b", f32}};
+    first.out = {{"sample", f32}};
+    first.temps = {{"gl_t", f32}};
+    first.params = {{"filter", f32}};
+    Kernel second = writes("x");
+    second.name = "a-b";
+    const glcb::kernel::Program fused{{&first, &second}};
+    const auto why = [&] { return glcb::kernel::plan(fused, {}).why; };
+
+    // When
+    std::vector<std::string> reasons;
+    reasons.push_back(why());
+    first.in = {{"x", f32}};
+    reasons.push_back(why());
+    first.gather = {};
+    reasons.push_back(why());
+    first.out = {{"x", f32}};
+    reasons.push_back(why());
+    first.temps = {};
+    reasons.push_back(why());
+    first.params = {};
+    reasons.push_back(why());
+
+    // Then
+    EXPECT_THAT(reasons, ElementsAre(HasSubstr("array 'flat' of kernel first"), HasSubstr("gathered array 'a b' of kernel first"),
+                                     HasSubstr("array 'sample' of kernel first"), HasSubstr("temporary 'gl_t' of kernel first"),
+                                     HasSubstr("parameter 'filter' of kernel first"), HasSubstr("kernel 'a-b' is not named")));
 }

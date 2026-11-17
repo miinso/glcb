@@ -938,3 +938,92 @@ TEST_F(ComputeTest, ARepeatOverBuffersIsItsStepsOneAfterAnother) {
     EXPECT_EQ(wrongA, 0u);
     EXPECT_EQ(wrongB, 0u);
 }
+
+namespace {
+
+// Whether the driver compiles a vertex shader that declares `declaration` before an empty main.
+bool compiles(const std::string& declaration) {
+    const std::string source = "#version 300 es\n" + declaration + "\nvoid main() { gl_Position = vec4(0.0); }\n";
+    const char* text = source.c_str();
+    const GLuint shader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(shader, 1, &text, nullptr);
+    glCompileShader(shader);
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    glDeleteShader(shader);
+    return ok == GL_TRUE;
+}
+
+}  // namespace
+
+// Scenario: every name the planner refuses is one the driver would not compile
+//   Given the planner's table of the words GLSL keeps, and one name for each of its other rules:
+//     the three kept prefixes, two underscores in a row, and a name that starts with a digit
+//   When a shader that declares a struct with a member of each name is compiled, and
+//     functions spelled like those of a kernel and a gather with a leading underscore
+//     and a function that reads a parameter called P through the macro P of a kernel's body
+//   Then the driver refuses every one of them: the planner refuses nothing that would have worked
+//   And it compiles the same shader with the member called flatten, the function k0_flat,
+//     and the parameter read under another name
+TEST_F(ComputeTest, EveryNameThePlannerRefusesIsOneTheDriverWouldNotCompile) {
+    // Given
+    std::vector<std::string> members;
+    for (const char* word : glcb::kernel::kReservedWords) members.emplace_back(word);
+    for (const char* other : {"gl_x", "webgl_x", "_webgl_x", "a__b", "2x"}) members.emplace_back(other);
+    const auto member = [](const std::string& name) { return "struct State { float " + name + "; };"; };
+
+    // When
+    std::vector<std::string> compiled;
+    for (const std::string& name : members)
+        if (compiles(member(name))) compiled.push_back(name);
+    const bool kernelName = compiles("void k0__tail() {}"), gatherName = compiles("int size__far() { return 0; }");
+    const auto body = [](const std::string& name) {
+        return "struct P0 { float " + name + "; };\nuniform P0 D;\n#define P D\nfloat k0() { return P." + name + "; }";
+    };
+    const bool calledP = compiles(body("P"));
+    const bool control = compiles(member("flatten")), prefixed = compiles("void k0_flat() {}"), calledDt = compiles(body("dt"));
+
+    // Then
+    EXPECT_TRUE(compiled.empty()) << "the driver takes: " << ::testing::PrintToString(compiled);
+    EXPECT_FALSE(kernelName);
+    EXPECT_FALSE(gatherName);
+    EXPECT_FALSE(calledP);
+    EXPECT_TRUE(control);
+    EXPECT_TRUE(prefixed);
+    EXPECT_TRUE(calledDt);
+}
+
+// Scenario: the names the planner lets through next to its rules build on the driver
+//   Given a kernel called flat that gathers an array called sample and takes a parameter,
+//     fused with a kernel called 2x, over arrays, a temporary and parameters called
+//     flatten, _a, a_, gl, main and texture
+//   When a compute pipeline is asked for, over buffers and over textures
+//   Then both are built and the context reports no error
+TEST_F(ComputeTest, TheNamesThePlannerLetsThroughBuildOnTheDriver) {
+    // Given
+    Kernel flat;
+    flat.name = "flat";
+    flat.in = {{"flatten", u32}, {"_a", u32}};
+    flat.gather = {{"sample", u32}, {"a_", u32}};
+    flat.out = {{"a_", u32}, {"gl", u32}};
+    flat.temps = {{"main", u32}};
+    flat.params = {{"texture", u32}};
+    flat.body = "s.main = load_sample(gid) + load_a_(gid) + P.texture;\ns.a_ = s.flatten + s.main;\ns.gl = s._a;";
+    Kernel digits;
+    digits.name = "2x";
+    digits.out = {{"gl", u32}};
+    digits.body = "s.gl *= 2u;";
+    const Program program{{&flat, &digits}};
+    glcb::Device dev;
+    std::string overBuffers, overTextures;
+
+    // When
+    const glcb::ComputePipelineId a = dev.createComputePipeline(program, buffers(program), &overBuffers);
+    const glcb::ComputePipelineId b = dev.createComputePipeline(program, Layout{}, &overTextures);
+    const GLenum built = glGetError();
+
+    // Then
+    EXPECT_NE(a, 0u) << overBuffers;
+    EXPECT_NE(b, 0u) << overTextures;
+    EXPECT_EQ(built, GLenum(GL_NO_ERROR));
+}

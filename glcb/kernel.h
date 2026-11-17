@@ -68,6 +68,14 @@
 // A fused program is not bit-identical to its kernels run one by one: the
 // compiler rearranges arithmetic across their bodies.
 //
+// The names go into the shader. Those of arrays, temporaries and parameters
+// are members of a struct there, so each is a GLSL identifier that is not a
+// word of the language (kReservedWords: flat, sample, input, ...), does not
+// start with gl_, webgl_ or _webgl_ and has no two underscores in a row. The
+// names of kernels and of gathered arrays only follow a prefix (k0_<kernel>,
+// load_<name>): any letters, digits and underscores that put no two
+// underscores in a row there. And a kernel with parameters names nothing P.
+//
 // What cannot be planned comes back as Backend::None with the reason in
 // Plan::why. That includes a program too large for the context: pass the
 // device's Profile (Device::profile()) so plan() knows its limits.
@@ -77,6 +85,7 @@
 #include "shader.h"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -111,6 +120,32 @@ struct Kernel {
 
 struct Program {
     std::vector<const Kernel*> kernels;
+};
+
+// The words GLSL ES 3.00 keeps for itself (section 3.8 of its specification):
+// its keywords, then the words it reserves for later. None can name a member
+// of a struct, so none can name an array, a temporary or a parameter.
+inline constexpr std::array kReservedWords = {
+    "const", "uniform", "layout", "centroid", "flat", "smooth", "break", "continue", "do", "for", "while", "switch", "case", "default", "if", "else",
+    "in", "out", "inout", "float", "int", "void", "bool", "true", "false", "invariant", "discard", "return",
+    "mat2", "mat3", "mat4", "mat2x2", "mat2x3", "mat2x4", "mat3x2", "mat3x3", "mat3x4", "mat4x2", "mat4x3", "mat4x4",
+    "vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4", "bvec2", "bvec3", "bvec4", "uint", "uvec2", "uvec3", "uvec4",
+    "lowp", "mediump", "highp", "precision",
+    "sampler2D", "sampler3D", "samplerCube", "sampler2DShadow", "samplerCubeShadow", "sampler2DArray", "sampler2DArrayShadow",
+    "isampler2D", "isampler3D", "isamplerCube", "isampler2DArray", "usampler2D", "usampler3D", "usamplerCube", "usampler2DArray",
+    "struct",
+    // reserved
+    "attribute", "varying", "coherent", "volatile", "restrict", "readonly", "writeonly", "resource", "atomic_uint", "noperspective",
+    "patch", "sample", "subroutine", "common", "partition", "active", "asm", "class", "union", "enum", "typedef", "template", "this",
+    "goto", "inline", "noinline", "public", "static", "extern", "external", "interface", "long", "short", "double", "half", "fixed", "unsigned", "superp",
+    "input", "output", "hvec2", "hvec3", "hvec4", "dvec2", "dvec3", "dvec4", "fvec2", "fvec3", "fvec4", "sampler3DRect", "filter",
+    "image1D", "image2D", "image3D", "imageCube", "iimage1D", "iimage2D", "iimage3D", "iimageCube", "uimage1D", "uimage2D", "uimage3D", "uimageCube",
+    "image1DArray", "image2DArray", "iimage1DArray", "iimage2DArray", "uimage1DArray", "uimage2DArray",
+    "imageBuffer", "iimageBuffer", "uimageBuffer",
+    "sampler1D", "sampler1DShadow", "sampler1DArray", "sampler1DArrayShadow", "isampler1D", "isampler1DArray", "usampler1D", "usampler1DArray",
+    "sampler2DRect", "sampler2DRectShadow", "isampler2DRect", "usampler2DRect", "samplerBuffer", "isamplerBuffer", "usamplerBuffer",
+    "sampler2DMS", "isampler2DMS", "usampler2DMS", "sampler2DMSArray", "isampler2DMSArray", "usampler2DMSArray",
+    "sizeof", "cast", "namespace", "using",
 };
 
 enum class Home : uint8_t { Buffer, Texture };
@@ -408,6 +443,69 @@ inline std::string gatherSource(const std::vector<Var>& gathers, bool own = fals
 
 inline std::string place(size_t k) { return "k" + std::to_string(k); }
 
+// True when `name` is letters, digits and underscores alone.
+inline bool wordCharacters(const std::string& name) {
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    });
+}
+
+// What is wrong with `name` as a member of a struct of the shader, where it
+// is spelled as it is. Empty if nothing is. The rules are those of GLSL ES
+// 3.00 as a WebGL2 context compiles it.
+inline std::string memberFault(const std::string& name) {
+    // Of the characters a name is made of, those up to '9' are the digits.
+    if (name.empty() || !wordCharacters(name) || name[0] <= '9')
+        return "is not an identifier: letters, digits and underscores, the first not a digit";
+    if (std::any_of(kReservedWords.begin(), kReservedWords.end(), [&name](const char* word) { return name == word; }))
+        return "is a word GLSL ES 3.00 keeps for itself";
+    for (const char* prefix : {"gl_", "webgl_", "_webgl_"})
+        if (name.rfind(prefix, 0) == 0)
+            return std::string("starts with ") + prefix + ", which a WebGL2 shader may not start a name with";
+    if (name.find("__") != std::string::npos) return "has two underscores in a row, which GLSL keeps for itself";
+    return "";
+}
+
+// The same for a name the shader only spells after a prefix, as `spelled`.
+inline std::string suffixFault(const std::string& name, const std::string& spelled) {
+    if (!wordCharacters(name)) return "is not named with letters, digits and underscores alone";
+    if (spelled.find("__") != std::string::npos)
+        return "puts two underscores in a row into " + spelled + ", which GLSL keeps for itself";
+    return "";
+}
+
+// The first name of the program its shader could not hold, with what is
+// wrong with it. Empty if there is none.
+inline std::string nameFault(const Program& program) {
+    for (size_t k = 0; k < program.kernels.size(); ++k) {
+        assert(program.kernels[k] && "a program holds no null kernel");
+        const Kernel& kernel = *program.kernels[k];
+        const std::string own = suffixFault(kernel.name, place(k) + "_" + kernel.name);
+        if (!own.empty()) return "kernel '" + kernel.name + "' " + own;
+        std::string why;
+        const auto check = [&](const char* what, const std::string& name, const std::string& fault) {
+            if (!fault.empty()) why = std::string(what) + " '" + name + "' of kernel " + kernel.name + " " + fault;
+        };
+        // Inside the body of a kernel with parameters P is a macro for them: s.P and P.P would not survive it.
+        const auto fault = [&](const std::string& name) {
+            if (!kernel.params.empty() && name == "P")
+                return std::string("is what the body of a kernel with parameters calls its parameters");
+            return memberFault(name);
+        };
+        const auto members = [&](const char* what, const std::vector<Var>& vars) {
+            for (size_t i = 0; i < vars.size() && why.empty(); ++i) check(what, vars[i].name, fault(vars[i].name));
+        };
+        members("array", kernel.in);
+        for (size_t g = 0; g < kernel.gather.size() && why.empty(); ++g)
+            check("gathered array", kernel.gather[g].name, suffixFault(kernel.gather[g].name, "load_" + kernel.gather[g].name));
+        members("array", kernel.out);
+        members("temporary", kernel.temps);
+        members("parameter", kernel.params);
+        if (!why.empty()) return why;
+    }
+    return "";
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+
 // What both backends' shaders start with: precisions, the parameter structs,
 // glcb_Params and the gathers. `fetched` are the arrays read through samplers
 // besides; `own` asks for the shape entry of the program's own arrays.
@@ -546,6 +644,8 @@ inline Plan plan(const Program& program, const Layout& layout, const Profile& pr
         p.why = "the program has no kernels";
         return p;
     }
+    p.why = detail::nameFault(program);
+    if (!p.why.empty()) return p;
     const detail::Element e = detail::element(program);
     if (!e.why.empty()) {
         p.why = e.why;
