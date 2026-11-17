@@ -60,7 +60,7 @@ struct Stage {
     glcb::BindGroupId there = 0, back = 0;
     std::string why;  // why there is none, when ok() is false
 
-    bool ok() const { return why.empty(); }
+    [[nodiscard]] bool ok() const { return why.empty(); }
 };
 
 inline Stage stage(glcb::Device& dev, Story story, uint32_t n) {

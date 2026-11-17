@@ -33,9 +33,12 @@ inline Summary summarize(const std::vector<double>& samples) {
     Summary s;
     s.count = samples.size();
     if (samples.empty()) return s;
-    s.min = *std::min_element(samples.begin(), samples.end());
+    s.min = samples.front();
     double sum = 0.0;
-    for (const double sample : samples) sum += sample;
+    for (const double sample : samples) {
+        s.min = std::min(s.min, sample);
+        sum += sample;
+    }
     s.mean = sum / double(samples.size());
     return s;
 }
