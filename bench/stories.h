@@ -3,9 +3,10 @@
 // workload on both, so that their numbers can be read side by side.
 //
 // A story is a kernel stepped back and forth between two arrays of n
-// elements, where element i starts at kStart + i. Every step adds 1 to every
-// element, so afterwards the arrays say how many steps were run, and every
-// element of both is compared with what the CPU expects (wrong(), story.h).
+// elements, where element i starts at a number of its own (countStart(),
+// story.h, which says why it is not i). Every step adds 1 to every element,
+// so afterwards the arrays say how many steps were run, and every element of
+// both is compared with what the CPU expects (wrong(), story.h).
 //
 //   step     adds 1 to its element
 //   blend    floats: keeps 0.999 of its element and adds the element's share
@@ -92,7 +93,7 @@ inline Stage stage(glcb::Device& dev, Story story, uint32_t n) {
         s.a = dev.createArray(type, n, start.data(), home, &why);
     } else {
         std::vector<uint32_t> start(n);
-        for (uint32_t i = 0; i < n; ++i) start[i] = kStart + i;
+        for (uint32_t i = 0; i < n; ++i) start[i] = countStart(i);
         s.a = dev.createArray(type, n, start.data(), home, &why);
     }
     s.b = dev.createArray(type, n, nullptr, home, &why);

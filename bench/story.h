@@ -13,7 +13,23 @@
 
 namespace bench {
 
-constexpr uint32_t kStart = 7;  // what element 0 holds before the first step; element i holds i more
+// What element i of a counted story holds before the first step: a number of
+// its own, in no pattern. Not a ramp: a graphics card stores and moves a
+// texture of neighbours a step apart, or of one value, faster than arbitrary
+// numbers (on the Radeon of CI's gpu job a step over a million of them took
+// 122 us from a ramp, 97 us from one value and 214 us from these, the same
+// for uints and floats and whatever the kernel computed), and a computation
+// worth a GPU has arbitrary numbers. Adding 1 keeps them that. The steps are
+// one-to-one, so one element only starts from 0, which is what an element
+// nothing was uploaded to holds: element 1640531527, past what a texture of
+// 32768 by 32768 holds.
+inline uint32_t countStart(uint32_t i) {
+    uint32_t h = (i + 0x9e3779b9u) * 2654435761u;
+    h ^= h >> 15;
+    h *= 2246822519u;
+    h ^= h >> 13;
+    return h;
+}
 
 struct Story {
     bool grid;            // arrays in textures
@@ -27,9 +43,9 @@ inline std::string name(Story story) {
 }
 
 // The arrays after `steps` steps, an even number of at least 2. The last step
-// wrote a, where every element is `steps` up. The step before wrote b, one
-// step behind, and a gather wrote it back to front. Counts wrap as a uint in
-// a shader does.
+// wrote a, where every element is `steps` above its start. The step before
+// wrote b, one step behind, and a gather wrote it back to front. Counts wrap
+// as a uint in a shader does.
 struct Expected {
     std::vector<uint32_t> a, b;
 };
@@ -38,8 +54,8 @@ inline Expected expected(Story story, uint32_t n, uint64_t steps) {
     const uint32_t ran = uint32_t(steps);
     Expected e{std::vector<uint32_t>(n), std::vector<uint32_t>(n)};
     for (uint32_t i = 0; i < n; ++i) {
-        e.a[i] = kStart + i + ran;
-        e.b[i] = kStart + (story.gathers ? n - 1 - i : i) + ran - 1;
+        e.a[i] = countStart(i) + ran;
+        e.b[i] = countStart(story.gathers ? n - 1 - i : i) + ran - 1;
     }
     return e;
 }
