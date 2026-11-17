@@ -81,6 +81,24 @@ inline std::string wrong(Story story, uint32_t n, uint64_t steps, const std::vec
     return first.empty() ? differs("b", b, want.b) : first;
 }
 
+// How many times the device copies an array's buffer into the texture a
+// gather reads over `steps` steps from a new stage: once before every step
+// that gathers an array in a buffer, because the step before wrote it (and
+// before the first nothing had been copied). An array in a texture is
+// gathered as it is, and a kernel that gathers nothing has nothing copied.
+// It is what makes the gather story over buffers the expensive one.
+inline uint64_t copies(Story story, uint64_t steps) { return story.gathers && !story.grid ? steps : 0; }
+
+// Empty if the copies the device says it made (Device::gatherCopies) are the
+// ones the steps call for; else both numbers. `extra` makes the story expect
+// that many more, for the run that has to fail.
+inline std::string miscopied(Story story, uint64_t steps, uint64_t made, uint64_t extra) {
+    const uint64_t want = copies(story, steps) + extra;
+    if (made == want) return std::string();
+    return "over " + std::to_string(steps) + " steps the device copied a gathered array into its texture " +
+           std::to_string(made) + " times, not " + std::to_string(want);
+}
+
 // The blend story: floats. A step keeps 0.999 of an element and adds the
 // element's own share:
 //

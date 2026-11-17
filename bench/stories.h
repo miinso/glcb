@@ -12,7 +12,8 @@
 //   blend    floats: keeps 0.999 of its element and adds the element's share
 //            (story.h); judged in ulps from the CPU's result, not counted
 //   gather   reads the other array back to front and adds 1; over buffers the
-//            device copies the array into a texture before every step
+//            device copies the array into a texture before every step, and
+//            the copies it counts are compared with that (copies(), story.h)
 //   feedback | grid   arrays in buffers (transform feedback) or in textures (a triangle)
 #pragma once
 
@@ -177,6 +178,14 @@ T first(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
 // even number of at least 2; else what story.h's wrong() says of them.
 inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps) {
     return wrong(s.story, s.n, steps, all<uint32_t>(dev, s.a, s.n), all<uint32_t>(dev, s.b, s.n));
+}
+
+// Empty if the device has copied a gathered array into its texture as often
+// as `steps` steps of the story call for, all the steps of a story that
+// gathers that the stage has run on its device; else what story.h's
+// miscopied() says.
+inline std::string miscopied(const glcb::Device& dev, const Stage& s, uint64_t steps, uint64_t extraCopies) {
+    return miscopied(s.story, steps, dev.gatherCopies(), extraCopies);
 }
 
 // The accuracy run of the blend story (story.h): kAccuracySteps steps, then

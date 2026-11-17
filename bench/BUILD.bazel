@@ -66,6 +66,22 @@ cc_library(
     ],
 )
 
+# The stories on the real driver: what they are held to is the device's count.
+cc_test(
+    name = "stories_test",
+    size = "small",
+    srcs = ["stories_test.cc"],
+    copts = WARNINGS,
+    tags = ["real_gl"],
+    target_compatible_with = LINUX,
+    deps = [
+        ":stories",
+        "//glcb:angle",
+        "//test/real_gl:headless",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_binary(
     name = "dispatch_bench",
     testonly = True,

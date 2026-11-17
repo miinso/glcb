@@ -617,6 +617,12 @@ public:
     // that gathers the array copies it into its texture again; what the
     // device's own dispatches write it knows.
     void wrote(ArrayId id) { arrays_[id].written = ++clock_; }
+    // How many times a dispatch has copied a gathered array's buffer into its
+    // texture since the device was made. A program that gathers an array in a
+    // buffer after every write to it pays one a step, which on some drivers is
+    // several times the step (README has the numbers): a count that grows with
+    // the steps says that array belongs in a texture (Home::Texture).
+    uint64_t gatherCopies() const { return gatherCopies_; }
 
     // Plans the program for this context and builds it. Returns 0, with the
     // reason in `why`, when the program cannot be planned (kernel::plan) or
@@ -1361,6 +1367,7 @@ private:
             if (s_.activeUnit.set(u)) glActiveTexture(GL_TEXTURE0 + u);
             copyToTexture(a);
             a.copied = a.written;
+            ++gatherCopies_;
         }
         if (g.shapes) on(ctx, cmd::BindUniforms{kernel::kShapeSlot, g.shape, 0, g.shapes * uint32_t(sizeof(kernel::Shape))});
         if (p.grid) drawGrid(ctx, p, g, c);
@@ -1419,6 +1426,7 @@ private:
     std::vector<ComputePipeline> computePipelines_ = std::vector<ComputePipeline>(1);
     std::vector<BindGroup> bindGroups_ = std::vector<BindGroup>(1);
     uint64_t clock_ = 1;  // counts writes to arrays: Array::written, Array::copied
+    uint64_t gatherCopies_ = 0;
     KeyedCache<GLuint> programs_;
     GLuint frameUbo_ = 0;
     std::vector<uint8_t> scratch_;

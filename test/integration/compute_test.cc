@@ -847,6 +847,164 @@ TEST_F(ComputeTest, AKernelMayGatherTheArrayItWrites) {
     EXPECT_TRUE(inOrder({copy, draw, copy, draw})) << trace(from);
 }
 
+// Scenario: the device counts the copies a ping-pong over buffers costs
+//   Given a new device, which has copied nothing
+//   And two bind groups that ping-pong an array: each gathers what it reads and writes the other
+//   When three dispatches run there, back and there in one submit, and then four more steps as one repeat
+//   Then the device has made three copies after the first submit, and seven after the second:
+//     one for every step, because the step before wrote what it gathers
+TEST_F(ComputeTest, TheDeviceCountsACopyForEveryStepThatGathersWhatTheLastWrote) {
+    // Given
+    glcb::Device dev;
+    const uint64_t atFirst = dev.gatherCopies();
+    const Kernel k = attract();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(vec4, 5), b = dev.createArray(vec4, 5);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"pos", a}}, {{"pos", b}}, {{"bodies", a}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"pos", b}}, {{"pos", a}}, {{"bodies", b}});
+    ASSERT_NE(there, 0u);
+    ASSERT_NE(back, 0u);
+    glcb::CommandBuffer dispatches(dev.caps().uboAlign), repeat(dev.caps().uboAlign);
+    dispatches.setComputePipeline(pipeline);
+    for (const glcb::BindGroupId group : {there, back, there}) {
+        dispatches.setBindGroup(group);
+        dispatches.dispatch(5, 1);
+    }
+    repeat.setComputePipeline(pipeline);
+    repeat.repeat(4, {back, there}, 5, 1);
+    const uint64_t beforeAnyDispatch = dev.gatherCopies();
+
+    // When
+    dev.submit(compute(), dispatches);
+    const uint64_t afterDispatches = dev.gatherCopies();
+    dev.submit(compute(), repeat);
+
+    // Then
+    EXPECT_EQ(atFirst, 0u);
+    EXPECT_EQ(beforeAnyDispatch, 0u);  // making arrays and groups copies nothing
+    EXPECT_EQ(afterDispatches, 3u);
+    EXPECT_EQ(dev.gatherCopies(), 7u);
+}
+
+// Scenario: an array nothing writes costs one copy, however often it is gathered
+//   Given a bind group that gathers an array nothing writes
+//   When its dispatch is submitted twice, the array is then said to have been written by other code,
+//     and the dispatch is submitted twice more
+//   Then the device has made one copy after the first two submits, and two after all four
+TEST_F(ComputeTest, AnArrayNothingWritesIsCountedOnceUntilItIsWritten) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = pull();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId pos = dev.createArray(vec4, 5), acc = dev.createArray(vec3, 5);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {{"pos", pos}}, {{"acc", acc}}, {{"bodies", pos}});
+    ASSERT_NE(group, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(5, 1);
+
+    // When
+    dev.submit(compute(), cb);
+    dev.submit(compute(), cb);
+    const uint64_t unwritten = dev.gatherCopies();
+    dev.wrote(pos);
+    dev.submit(compute(), cb);
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(unwritten, 1u);
+    EXPECT_EQ(dev.gatherCopies(), 2u);
+}
+
+// Scenario: a copy is counted by the array, not by the pieces it is copied in
+//   Given a context whose textures may be 2048 a side, and a dispatch that gathers two arrays:
+//     one of 10000 floats, copied as its full rows and then the rest, and one of 100
+//   When it is submitted
+//   Then the device has made two copies
+TEST_F(ComputeTest, ACopyIsCountedByTheArrayNotByItsPieces) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = mix();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId left = dev.createArray(f32, 100), right = dev.createArray(f32, 10000);
+    const glcb::ArrayId y = dev.createArray(f32, 100);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"y", y}}, {{"left", left}, {"right", right}});
+    ASSERT_NE(group, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(100, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 3) << trace(from);
+    EXPECT_EQ(dev.gatherCopies(), 2u);
+}
+
+// Scenario: gathering an array that lives in a texture is never counted
+//   Given a bind group that gathers an array in a texture and writes one in a buffer
+//   When its dispatch is submitted, the array is said to have been written, and it is submitted again
+//   Then the device has made no copy
+TEST_F(ComputeTest, GatheringAnArrayInATextureIsNeverCounted) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const uint32_t data[6] = {1, 2, 3, 4, 5, 6};
+    const glcb::ArrayId table = dev.createArray(u32, 6, data, Home::Texture);
+    const glcb::ArrayId out = dev.createArray(u32, 6);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", out}}, {{"x", table}});
+    ASSERT_NE(group, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(6, 1);
+
+    // When
+    dev.submit(compute(), cb);
+    dev.wrote(table);
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(dev.gatherCopies(), 0u);
+}
+
+// Scenario: a program over textures that gathers an array in a buffer pays for the copy too
+//   Given a kernel planned over textures, and a bind group that gathers an array in a buffer
+//   When its dispatch is submitted twice
+//   Then the device has made one copy: the triangle wrote a texture, not the buffer
+TEST_F(ComputeTest, AProgramOverTexturesThatGathersABufferIsCountedToo) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = reverse();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const uint32_t data[6] = {1, 2, 3, 4, 5, 6};
+    const glcb::ArrayId table = dev.createArray(u32, 6, data);
+    const glcb::ArrayId out = dev.createArray(u32, 6, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"x", out}}, {{"x", table}});
+    ASSERT_NE(group, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(group);
+    cb.dispatch(6, 1);
+
+    // When
+    dev.submit(compute(), cb);
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(dev.gatherCopies(), 1u);
+}
+
 // Scenario: an array longer than a row is copied as its full rows and then the rest
 //   Given a context whose textures may be 2048 a side, and arrays of 10000, 4096 and 100 uint
 //   When each is gathered by a dispatch
