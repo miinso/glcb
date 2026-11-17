@@ -85,11 +85,33 @@ echo "bench/dispatch_page.html?quick: $report"
 #   Given the page told to expect one step more than each case runs
 #   When it runs
 #   Then it reports FAIL
-wrong="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_step' || true)"
+#   And every story is among the failures: counted steps and floats alike
+wrong="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_step' | head -n 1 || true)"
 case "$wrong" in
-    FAIL*) echo "bench/dispatch_page.html?quick&expect_extra_step: FAIL, as it must" ;;
+    FAIL*step/feedback\ over*gather/feedback\ over*step/grid\ over*gather/grid\ over*blend/feedback\ over*blend/grid\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_step: FAIL in every story, as it must"
+        ;;
     *)
-        echo "bench/dispatch_page.html?quick&expect_extra_step: expected FAIL, got: $wrong"
+        echo "bench/dispatch_page.html?quick&expect_extra_step: expected FAIL in every story, got: $wrong"
+        status=1
+        ;;
+esac
+
+# Scenario: floats whose last step is not what the CPU computes fail the page by themselves
+#   Given the page told that the CPU takes one step more in the blend story's step after the timing
+#   When it runs
+#   Then it reports FAIL, for the blend story over buffers and over textures and for nothing else
+last="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_last_step' | head -n 1 || true)"
+case "$last" in
+    *step/*\ over* | *gather/*\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_last_step: a counted story failed: $last"
+        status=1
+        ;;
+    FAIL*blend/feedback\ over*blend/grid\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_last_step: FAIL in the blend story alone, as it must"
+        ;;
+    *)
+        echo "bench/dispatch_page.html?quick&expect_extra_last_step: expected FAIL in the blend story, got: $last"
         status=1
         ;;
 esac

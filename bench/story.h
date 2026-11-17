@@ -149,9 +149,11 @@ inline Drift driftAfterRun(const std::vector<float>& a, uint32_t n, uint32_t ext
 // And after the timing, in one more step from wherever the timed runs left
 // the elements, against that one step by the reference: however many steps
 // were timed, the device still computes every element to within kUlpsAStep.
-inline Drift driftOfStep(const std::vector<float>& before, const std::vector<float>& after) {
-    std::vector<float> want(before.size());
-    for (size_t i = 0; i < before.size(); ++i) want[i] = blendStep(before[i], uint32_t(i));
+// `extraSteps` is for a run that has to fail on this check alone.
+inline Drift driftOfStep(const std::vector<float>& before, const std::vector<float>& after, uint32_t extraSteps) {
+    std::vector<float> want(before);
+    for (size_t i = 0; i < want.size(); ++i)
+        for (uint32_t step = 0; step <= extraSteps; ++step) want[i] = blendStep(want[i], uint32_t(i));
     return judge("b", after, want, kUlpsAStep);
 }
 

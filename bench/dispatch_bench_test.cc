@@ -55,6 +55,30 @@ TEST(DispatchBench, FloatsFarFromTheCpusFailTheRun) {
     EXPECT_EQ(status, 1);
 }
 
+// Scenario: a last step that is not what the CPU computes fails the run by itself
+//   Given the benchmarks of the blend kernel over 1024 elements
+//   When they run with a CPU that takes one step more only in the step after the timing
+//   Then the program exits with 1: the accuracy run before the timing passed, the last step did not
+TEST(DispatchBench, ALastStepFarFromTheCpusFailsTheRun) {
+    // Given / When
+    const int status = run("--benchmark_filter=blend/.*/n:1024/ --expect_extra_last_step");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}
+
+// Scenario: the run that fails the blend story's last step leaves counted steps alone
+//   Given the benchmarks of the step kernel over 1024 elements
+//   When they run with that flag
+//   Then the program exits with 0
+TEST(DispatchBench, TheLastStepFlagLeavesCountedStepsAlone) {
+    // Given / When
+    const int status = run("--benchmark_filter=step/.*/n:1024/ --expect_extra_last_step");
+
+    // Then
+    EXPECT_EQ(status, 0);
+}
+
 // Scenario: a flag the program does not know is refused
 //   Given a flag that neither the program nor the benchmark library has
 //   When the program is run with it

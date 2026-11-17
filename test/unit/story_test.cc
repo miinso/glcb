@@ -298,11 +298,11 @@ TEST(Blend, AStepMayLandOneUlpFromTheCpus) {
     const std::vector<float> before = bench::blend(n, 7);
     std::vector<float> after = bench::blend(n, 8);
     // When
-    const bench::Drift exact = bench::driftOfStep(before, after);
+    const bench::Drift exact = bench::driftOfStep(before, after, 0);
     after[3] = std::nextafter(after[3], 4.0f);
-    const bench::Drift oneUlp = bench::driftOfStep(before, after);
+    const bench::Drift oneUlp = bench::driftOfStep(before, after, 0);
     after[3] = std::nextafter(after[3], 4.0f);
-    const bench::Drift twoUlps = bench::driftOfStep(before, after);
+    const bench::Drift twoUlps = bench::driftOfStep(before, after, 0);
     // Then
     EXPECT_EQ(bench::kUlpsAStep, 1u);
     EXPECT_EQ(exact.wrong, "");
@@ -311,6 +311,22 @@ TEST(Blend, AStepMayLandOneUlpFromTheCpus) {
     EXPECT_EQ(oneUlp.worst, 1u);
     EXPECT_EQ(oneUlp.off, 1u);
     EXPECT_NE(twoUlps.wrong, "");
+}
+
+// Scenario: a CPU told to take one step more makes a right step wrong
+//   Given 50 elements along their way and the same after one step
+//   When the drift of that step is asked for with a CPU that takes one step more
+//   Then every element is wrong: the run that has to fail can fail on this check alone
+TEST(Blend, ACpuToldToTakeOneStepMoreMakesARightStepWrong) {
+    // Given
+    const uint32_t n = 50;
+    const std::vector<float> before = bench::blend(n, 7), after = bench::blend(n, 8);
+    // When
+    const bench::Drift d = bench::driftOfStep(before, after, 1);
+    // Then
+    EXPECT_NE(d.wrong, "");
+    EXPECT_EQ(d.off, n);
+    EXPECT_EQ(bench::driftOfStep(before, bench::blend(n, 9), 1).wrong, "");
 }
 
 // Scenario: a step that did not happen is wrong
@@ -322,7 +338,7 @@ TEST(Blend, AStepThatDidNotHappenIsWrong) {
     const uint32_t n = 50;
     const std::vector<float> before = bench::blend(n, 0);
     // When
-    const bench::Drift d = bench::driftOfStep(before, before);
+    const bench::Drift d = bench::driftOfStep(before, before, 0);
     // Then
     EXPECT_NE(d.wrong, "");
     EXPECT_EQ(d.off, n);

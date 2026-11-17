@@ -27,8 +27,9 @@
 // Every benchmark checks the numbers it produced and the GL error flag, and
 // the program exits with 1 if one of them is wrong: a benchmark of a
 // computation that did not happen measures nothing. --expect_extra_step makes
-// every benchmark expect one step more than it runs; dispatch_bench_test uses
-// it to see that exit status.
+// every benchmark expect one step more than it runs, and
+// --expect_extra_last_step does the same to the blend story's step after the
+// timing alone; dispatch_bench_test uses them to see that exit status.
 //
 // The driver decides what the numbers mean. On Mesa llvmpipe (this
 // repository's CI, any machine without a graphics card) they time a CPU
@@ -48,6 +49,7 @@ namespace {
 
 int g_wrong = 0;            // benchmarks whose result was not what was computed
 uint32_t g_extraSteps = 0;  // steps expected beyond the ones run: --expect_extra_step
+uint32_t g_extraLastSteps = 0;  // and in the blend story's step after the timing: --expect_extra_last_step
 
 void fail(benchmark::State& state, const std::string& why) {
     ++g_wrong;
@@ -82,7 +84,7 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
 
     const uint64_t frames = uint64_t(state.iterations()) + 1;
     bench::Drift last;  // and in the one step after the timed ones
-    if (story.floats) last = bench::oneMoreStep(dev, stage);
+    if (story.floats) last = bench::oneMoreStep(dev, stage, g_extraLastSteps);
     const std::string wrong = story.floats ? last.wrong : bench::wrong(dev, stage, frames * steps + g_extraSteps);
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) return fail(state, "GL error " + std::to_string(error));
@@ -127,6 +129,7 @@ int main(int argc, char** argv) {
     int kept = 1;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
         else argv[kept++] = argv[i];
     }
     argc = kept;

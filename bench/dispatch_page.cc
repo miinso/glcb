@@ -93,7 +93,7 @@ struct Run {
 
 struct App {
     Settings settings;
-    uint32_t extraSteps = 0;
+    uint32_t extraSteps = 0, extraLastSteps = 0;
     std::vector<Case> cases;
     size_t at = 0;
     std::unique_ptr<Run> run;
@@ -151,7 +151,7 @@ void finish(App& app) {
     row.error = r.error;
     row.drift = r.drift;
     if (row.error.empty()) {
-        if (r.c.story.floats) row.last = bench::oneMoreStep(r.dev, r.stage);
+        if (r.c.story.floats) row.last = bench::oneMoreStep(r.dev, r.stage, app.extraLastSteps);
         const std::string wrong =
             r.c.story.floats ? row.last.wrong : bench::wrong(r.dev, r.stage, r.done + app.extraSteps);
         const GLenum error = glGetError();
@@ -253,6 +253,7 @@ int main() {
     App& app = *new App;
     app.settings = asked("quick") ? kQuick : kFull;
     app.extraSteps = asked("expect_extra_step") ? 1 : 0;
+    app.extraLastSteps = asked("expect_extra_last_step") ? 1 : 0;
     for (const bool grid : {false, true})
         for (const bool gathers : {false, true})
             for (const uint32_t n : app.settings.sizes) app.cases.push_back({{grid, gathers}, n});

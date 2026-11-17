@@ -195,7 +195,7 @@ inline Drift accuracyRun(glcb::Device& dev, const Stage& s, uint32_t extraSteps)
 
 // One more step of the blend story from where a is, into b, and every
 // element of it against the CPU's step.
-inline Drift oneMoreStep(glcb::Device& dev, const Stage& s) {
+inline Drift oneMoreStep(glcb::Device& dev, const Stage& s, uint32_t extraSteps) {
     const std::vector<float> before = all<float>(dev, s.a, s.n);
     dev.invalidate();
     glcb::PassDesc pass;
@@ -205,7 +205,7 @@ inline Drift oneMoreStep(glcb::Device& dev, const Stage& s) {
     cb.setBindGroup(s.there);
     cb.dispatch(s.n, 1);
     dev.submit(pass, cb);
-    const Drift drift = driftOfStep(before, all<float>(dev, s.b, s.n));
+    const Drift drift = driftOfStep(before, all<float>(dev, s.b, s.n), extraSteps);
     dev.invalidate();
     return drift;
 }
