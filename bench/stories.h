@@ -8,6 +8,8 @@
 // element of both is compared with what the CPU expects (wrong(), story.h).
 //
 //   step     adds 1 to its element
+//   blend    floats: keeps 0.999 of its element and adds the element's share
+//            (story.h); judged in ulps from the CPU's result, not counted
 //   gather   reads the other array back to front and adds 1; over buffers the
 //            device copies the array into a texture before every step
 //   feedback | grid   arrays in buffers (transform feedback) or in textures (a triangle)
@@ -19,6 +21,7 @@
 
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 namespace bench {
@@ -29,6 +32,16 @@ inline glcb::kernel::Kernel stepKernel() {
     k.name = "step";
     k.in = k.out = {{"x", {glcb::kernel::Scalar::U32, 1}}};
     k.body = "s.x = s.x + 1u;";
+    return k;
+}
+
+// Keeps 0.999 of its element and adds the element's share: story.h's
+// blendStep(), which is what the CPU expects of it.
+inline glcb::kernel::Kernel blendKernel() {
+    glcb::kernel::Kernel k;
+    k.name = "blend";
+    k.in = k.out = {{"x", {glcb::kernel::Scalar::F32, 1}}};
+    k.body = "s.x = s.x * 0.999 + float(gid % 1021) * 4.76837158203125e-07;";  // 2 to the minus 21
     return k;
 }
 
@@ -57,8 +70,8 @@ struct Stage {
 
 inline Stage stage(glcb::Device& dev, Story story, uint32_t n) {
     using glcb::kernel::Home;
-    const glcb::kernel::Type u32{glcb::kernel::Scalar::U32, 1};
-    const glcb::kernel::Kernel kernel = story.gathers ? gatherKernel() : stepKernel();
+    const glcb::kernel::Type type{story.floats ? glcb::kernel::Scalar::F32 : glcb::kernel::Scalar::U32, 1};
+    const glcb::kernel::Kernel kernel = story.floats ? blendKernel() : story.gathers ? gatherKernel() : stepKernel();
     const glcb::kernel::Program program{{&kernel}};
     const Home home = story.grid ? Home::Texture : Home::Buffer;
     glcb::kernel::Layout layout;
@@ -74,10 +87,15 @@ inline Stage stage(glcb::Device& dev, Story story, uint32_t n) {
         s.why = "no pipeline: " + why;
         return s;
     }
-    std::vector<uint32_t> start(n);
-    for (uint32_t i = 0; i < n; ++i) start[i] = kStart + i;
-    s.a = dev.createArray(u32, n, start.data(), home, &why);
-    s.b = dev.createArray(u32, n, nullptr, home, &why);
+    if (story.floats) {
+        const std::vector<float> start = blend(n, 0);
+        s.a = dev.createArray(type, n, start.data(), home, &why);
+    } else {
+        std::vector<uint32_t> start(n);
+        for (uint32_t i = 0; i < n; ++i) start[i] = kStart + i;
+        s.a = dev.createArray(type, n, start.data(), home, &why);
+    }
+    s.b = dev.createArray(type, n, nullptr, home, &why);
     if (!s.a || !s.b) {
         s.why = "no array: " + why;
         return s;
@@ -105,16 +123,24 @@ inline void record(glcb::CommandBuffer& cb, const Stage& s, uint32_t steps, bool
     }
 }
 
-// Every element of an array, read from where it lives. The call comes back
-// when the GPU has computed them. A texture is read a row at a time: a
-// framebuffer hands an integer texel back as four lanes, and a row of those
-// is a buffer of a sensible size where the whole array is not. Leaves
-// GL_COPY_READ_BUFFER and the framebuffer unbound.
-inline std::vector<uint32_t> all(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
-    std::vector<uint32_t> x(n);
+// How a framebuffer hands back a texel of T: always four lanes.
+template <class T>
+void readTexels(GLint row, GLsizei count, T* lanes) {
+    const bool floats = std::is_floating_point<T>::value;
+    glReadPixels(0, row, count, 1, floats ? GL_RGBA : GL_RGBA_INTEGER, floats ? GL_FLOAT : GL_UNSIGNED_INT, lanes);
+}
+
+// The first `count` elements of an array of T (uint32_t or float), read from
+// where it lives. The call comes back when the GPU has computed them: a page
+// has no other way to wait for that. A texture is read a row at a time: a
+// row of four-lane texels is a buffer of a sensible size where the whole
+// array is not. Leaves GL_COPY_READ_BUFFER and the framebuffer unbound.
+template <class T>
+std::vector<T> some(const glcb::Device& dev, glcb::ArrayId array, uint32_t n, uint32_t count) {
+    std::vector<T> x(count);
     if (dev.home(array) == glcb::kernel::Home::Buffer) {
         glBindBuffer(GL_COPY_READ_BUFFER, dev.buffer(array));
-        glcb::readBoundBuffer(GL_COPY_READ_BUFFER, n * 4, reinterpret_cast<uint8_t*>(x.data()));
+        glcb::readBoundBuffer(GL_COPY_READ_BUFFER, count * 4, reinterpret_cast<uint8_t*>(x.data()));
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
         return x;
     }
@@ -123,41 +149,65 @@ inline std::vector<uint32_t> all(const glcb::Device& dev, glcb::ArrayId array, u
     glGenFramebuffers(1, &f);
     glBindFramebuffer(GL_FRAMEBUFFER, f);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dev.texture(array), 0);
-    std::vector<uint32_t> row(size_t(fold.width) * 4);
-    for (uint32_t done = 0; done < n; done += fold.width) {
-        const uint32_t count = n - done < fold.width ? n - done : fold.width;
-        glReadPixels(0, GLint(done / fold.width), GLsizei(count), 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, row.data());
-        for (uint32_t i = 0; i < count; ++i) x[done + i] = row[size_t(i) * 4];
+    std::vector<T> row(size_t(fold.width) * 4);
+    for (uint32_t done = 0; done < count; done += fold.width) {
+        const uint32_t width = count - done < fold.width ? count - done : fold.width;
+        readTexels(GLint(done / fold.width), GLsizei(width), row.data());
+        for (uint32_t i = 0; i < width; ++i) x[done + i] = row[size_t(i) * 4];
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &f);
     return x;
 }
 
+// Every element.
+template <class T>
+std::vector<T> all(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
+    return some<T>(dev, array, n, n);
+}
+
 // The first element only: the cheapest read that waits for a run.
-inline uint32_t first(const glcb::Device& dev, glcb::ArrayId array) {
-    uint32_t x = 0;
-    if (dev.home(array) == glcb::kernel::Home::Buffer) {
-        glBindBuffer(GL_COPY_READ_BUFFER, dev.buffer(array));
-        glcb::readBoundBuffer(GL_COPY_READ_BUFFER, 4, reinterpret_cast<uint8_t*>(&x));
-        glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        return x;
-    }
-    GLuint f = 0;
-    glGenFramebuffers(1, &f);
-    glBindFramebuffer(GL_FRAMEBUFFER, f);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dev.texture(array), 0);
-    uint32_t texel[4] = {};
-    glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texel);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glDeleteFramebuffers(1, &f);
-    return texel[0];
+template <class T>
+T first(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
+    return some<T>(dev, array, n, 1).front();
 }
 
 // Empty if every element of both arrays is what `steps` steps leave there, an
 // even number of at least 2; else what story.h's wrong() says of them.
 inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps) {
-    return wrong(s.story, s.n, steps, all(dev, s.a, s.n), all(dev, s.b, s.n));
+    return wrong(s.story, s.n, steps, all<uint32_t>(dev, s.a, s.n), all<uint32_t>(dev, s.b, s.n));
+}
+
+// The accuracy run of the blend story (story.h): kAccuracySteps steps, then
+// every element against the CPU's. Call it on a stage nothing has stepped
+// yet; the arrays are left kAccuracySteps on, which is as good a place to
+// start timing from as any.
+inline Drift accuracyRun(glcb::Device& dev, const Stage& s, uint32_t extraSteps) {
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    record(cb, s, kAccuracySteps, /*oneRepeat=*/true);
+    dev.submit(pass, cb);
+    const Drift drift = driftAfterRun(all<float>(dev, s.a, s.n), s.n, extraSteps);
+    dev.invalidate();  // the read bound things of its own
+    return drift;
+}
+
+// One more step of the blend story from where a is, into b, and every
+// element of it against the CPU's step.
+inline Drift oneMoreStep(glcb::Device& dev, const Stage& s, uint32_t extraSteps) {
+    const std::vector<float> before = all<float>(dev, s.a, s.n);
+    dev.invalidate();
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(s.pipeline);
+    cb.setBindGroup(s.there);
+    cb.dispatch(s.n, 1);
+    dev.submit(pass, cb);
+    const Drift drift = driftOfStep(before, all<float>(dev, s.b, s.n), extraSteps);
+    dev.invalidate();
+    return drift;
 }
 
 }  // namespace bench

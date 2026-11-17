@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -147,6 +148,247 @@ TEST(Story, AnArrayOfAnotherSizeIsWrong) {
     const std::string said = bench::wrong(story, 4, 2, shorter, e.b);
     // Then
     EXPECT_EQ(said, "a holds 3 elements, not 4");
+}
+
+// Scenario: the float story is named blend
+//   Given the float story over buffers and over textures
+//   When their names are asked for
+//   Then they are blend/feedback and blend/grid
+TEST(Blend, IsNamedBlend) {
+    // Given
+    Story buffers{}, textures{};
+    buffers.floats = textures.floats = true;
+    textures.grid = true;
+    // When / Then
+    EXPECT_EQ(bench::name(buffers), "blend/feedback");
+    EXPECT_EQ(bench::name(textures), "blend/grid");
+}
+
+// Scenario: every element starts between 1 and 2, and neighbours start apart
+//   Given the elements 0, 1, 4092 and 4093
+//   When what they start at is asked for
+//   Then element 0 starts at 1, element 1 at 1 and a 4096th, element 4092 just below 2
+//   And element 4093 starts at 1 again
+TEST(Blend, EveryElementStartsBetweenOneAndTwo) {
+    // Given / When
+    const float first = bench::blendStart(0), second = bench::blendStart(1);
+    const float last = bench::blendStart(4092), again = bench::blendStart(4093);
+    // Then
+    EXPECT_EQ(first, 1.0f);
+    EXPECT_EQ(second, 1.0f + 1.0f / 4096.0f);
+    EXPECT_EQ(last, 1.0f + 4092.0f / 4096.0f);
+    EXPECT_LT(last, 2.0f);
+    EXPECT_EQ(again, 1.0f);
+}
+
+// Scenario: what a step adds to an element is its own, never negative, and exact
+//   Given the elements 0, 1, 1020 and 1021
+//   When what a step adds to each is asked for
+//   Then element 0 gets nothing, element 1 two to the minus 21, element 1020 a thousand and twenty times that
+//   And element 1021 gets nothing again
+TEST(Blend, WhatAStepAddsIsTheElementsOwnAndExact) {
+    // Given
+    const float unit = 1.0f / 2097152.0f;
+    // When / Then
+    EXPECT_EQ(bench::blendShare(0), 0.0f);
+    EXPECT_EQ(bench::blendShare(1), unit);
+    EXPECT_EQ(bench::blendShare(1020), 1020.0f * unit);
+    EXPECT_EQ(bench::blendShare(1021), 0.0f);
+}
+
+// Scenario: a step keeps 0.999 of an element and adds its share, each rounded
+//   Given element 7 holding 1.25
+//   When one step is taken on the CPU
+//   Then it holds the float 1.25 * 0.999 rounds to, plus its share, rounded again
+TEST(Blend, AStepKeepsMostOfAnElementAndAddsItsShare) {
+    // Given
+    const float x = 1.25f;
+    // When
+    const float stepped = bench::blendStep(x, 7);
+    // Then
+    volatile float kept = x * 0.999f;
+    volatile float sum = kept + bench::blendShare(7);
+    EXPECT_EQ(stepped, sum);
+}
+
+// Scenario: the array after some steps is every element stepped that often from its start
+//   Given 5 elements
+//   When what 0 steps and what 3 steps leave is asked for
+//   Then 0 steps leave every element at its start
+//   And 3 steps leave element i where three steps take it from its start
+TEST(Blend, TheArrayIsEveryElementSteppedFromItsStart) {
+    // Given
+    const uint32_t n = 5;
+    // When
+    const std::vector<float> start = bench::blend(n, 0), after = bench::blend(n, 3);
+    // Then
+    ASSERT_EQ(start.size(), n);
+    ASSERT_EQ(after.size(), n);
+    for (uint32_t i = 0; i < n; ++i) {
+        EXPECT_EQ(start[i], bench::blendStart(i)) << i;
+        const float once = bench::blendStep(bench::blendStart(i), i);
+        EXPECT_EQ(after[i], bench::blendStep(bench::blendStep(once, i), i)) << i;
+    }
+}
+
+// Scenario: a step more or less is far outside what a run of 64 steps is allowed
+//   Given 20000 elements, which covers every start and every share
+//   When what 64 steps and what 65 steps leave is compared, with the ulps allowed after 64 steps
+//   Then every element is wrong: the bound cannot hide a missing step
+TEST(Blend, AStepMoreIsFarOutsideWhatIsAllowed) {
+    // Given
+    const uint32_t n = 20000;
+    const std::vector<float> ran = bench::blend(n, 64), oneMore = bench::blend(n, 65);
+    // When
+    const bench::Accuracy a = bench::compare(oneMore.data(), ran.data(), n, bench::ulpsAllowedAfter(64));
+    // Then
+    EXPECT_EQ(a.wrong, n);
+    EXPECT_EQ(bench::ulpsAllowedAfter(64), 256u);
+    EXPECT_EQ(bench::ulpsAllowedAfter(1), 4u);
+}
+
+// Scenario: an array the device stepped as the CPU does has not drifted
+//   Given 3000 elements as 64 steps on the CPU leave them
+//   When the drift after the accuracy run is asked for
+//   Then nothing is wrong and the worst is 0 ulps
+//   And with a CPU told to take one step more, every element is wrong
+TEST(Blend, AnArraySteppedAsTheCpuDoesHasNotDrifted) {
+    // Given
+    const uint32_t n = 3000;
+    const std::vector<float> ran = bench::blend(n, bench::kAccuracySteps);
+    // When
+    const bench::Drift same = bench::driftAfterRun(ran, n, 0), oneMore = bench::driftAfterRun(ran, n, 1);
+    // Then
+    EXPECT_EQ(bench::kAccuracySteps, 64u);
+    EXPECT_EQ(same.wrong, "");
+    EXPECT_EQ(same.worst, 0u);
+    EXPECT_NE(oneMore.wrong, "");
+    EXPECT_EQ(oneMore.off, n);
+}
+
+// Scenario: a run may drift by what 64 steps are allowed, and no further
+//   Given the elements 64 steps leave, with element 10 moved 256 ulps up
+//   When the drift after the accuracy run is asked for
+//   Then nothing is wrong, and the worst is 256 ulps
+//   And with element 10 one ulp further, it is wrong
+TEST(Blend, ARunMayDriftByWhatItsStepsAreAllowed) {
+    // Given
+    const uint32_t n = 100;
+    std::vector<float> ran = bench::blend(n, bench::kAccuracySteps);
+    for (int i = 0; i < 256; ++i) ran[10] = std::nextafter(ran[10], 4.0f);
+    // When
+    const bench::Drift atTheBound = bench::driftAfterRun(ran, n, 0);
+    ran[10] = std::nextafter(ran[10], 4.0f);
+    const bench::Drift past = bench::driftAfterRun(ran, n, 0);
+    // Then
+    EXPECT_EQ(atTheBound.wrong, "");
+    EXPECT_EQ(atTheBound.worst, 256u);
+    EXPECT_NE(past.wrong, "");
+    EXPECT_EQ(past.worst, 257u);
+}
+
+// Scenario: a step may land one ulp from the CPU's, and no further
+//   Given 50 elements somewhere along their way, and the same after one step on the CPU
+//   When the drift of that step is asked for, then with element 3 one ulp up, then two
+//   Then the CPU's own step has no drift
+//   And one ulp is fine and told, two ulps are wrong
+TEST(Blend, AStepMayLandOneUlpFromTheCpus) {
+    // Given
+    const uint32_t n = 50;
+    const std::vector<float> before = bench::blend(n, 7);
+    std::vector<float> after = bench::blend(n, 8);
+    // When
+    const bench::Drift exact = bench::driftOfStep(before, after, 0);
+    after[3] = std::nextafter(after[3], 4.0f);
+    const bench::Drift oneUlp = bench::driftOfStep(before, after, 0);
+    after[3] = std::nextafter(after[3], 4.0f);
+    const bench::Drift twoUlps = bench::driftOfStep(before, after, 0);
+    // Then
+    EXPECT_EQ(bench::kUlpsAStep, 1u);
+    EXPECT_EQ(exact.wrong, "");
+    EXPECT_EQ(exact.worst, 0u);
+    EXPECT_EQ(oneUlp.wrong, "");
+    EXPECT_EQ(oneUlp.worst, 1u);
+    EXPECT_EQ(oneUlp.off, 1u);
+    EXPECT_NE(twoUlps.wrong, "");
+}
+
+// Scenario: a CPU told to take one step more makes a right step wrong
+//   Given 50 elements along their way and the same after one step
+//   When the drift of that step is asked for with a CPU that takes one step more
+//   Then every element is wrong: the run that has to fail can fail on this check alone
+TEST(Blend, ACpuToldToTakeOneStepMoreMakesARightStepWrong) {
+    // Given
+    const uint32_t n = 50;
+    const std::vector<float> before = bench::blend(n, 7), after = bench::blend(n, 8);
+    // When
+    const bench::Drift d = bench::driftOfStep(before, after, 1);
+    // Then
+    EXPECT_NE(d.wrong, "");
+    EXPECT_EQ(d.off, n);
+    EXPECT_EQ(bench::driftOfStep(before, bench::blend(n, 9), 1).wrong, "");
+}
+
+// Scenario: a step that did not happen is wrong
+//   Given 50 elements at their start
+//   When the drift of a step is asked for with the same elements as its result
+//   Then every element but the one a step leaves in place is wrong
+TEST(Blend, AStepThatDidNotHappenIsWrong) {
+    // Given
+    const uint32_t n = 50;
+    const std::vector<float> before = bench::blend(n, 0);
+    // When
+    const bench::Drift d = bench::driftOfStep(before, before, 0);
+    // Then
+    EXPECT_NE(d.wrong, "");
+    EXPECT_EQ(d.off, n);
+}
+
+// Scenario: floats within what is allowed are fine, and how far off they are is still told
+//   Given three expected floats and results where the second is one ulp off
+//   When they are judged with 1 ulp allowed
+//   Then nothing is wrong
+//   And the worst is 1 ulp, with 1 element off
+TEST(Blend, FloatsWithinWhatIsAllowedAreFine) {
+    // Given
+    const std::vector<float> want = {1.0f, 1.5f, 1.75f};
+    const std::vector<float> got = {1.0f, std::nextafter(1.5f, 2.0f), 1.75f};
+    // When
+    const bench::Drift d = bench::judge("a", got, want, 1);
+    // Then
+    EXPECT_EQ(d.wrong, "");
+    EXPECT_EQ(d.worst, 1u);
+    EXPECT_EQ(d.off, 1u);
+}
+
+// Scenario: a float further off than allowed is named
+//   Given four expected floats and results where element 2 is 0.5 too high
+//   When they are judged with 1 ulp allowed
+//   Then it says that 1 of 4 elements of b is too far from the CPU's, how far, where, and both values
+TEST(Blend, AFloatFurtherOffThanAllowedIsNamed) {
+    // Given
+    const std::vector<float> want = {1.0f, 1.25f, 1.5f, 1.75f};
+    const std::vector<float> got = {1.0f, 1.25f, 2.0f, 1.75f};
+    // When
+    const bench::Drift d = bench::judge("b", got, want, 1);
+    // Then
+    EXPECT_EQ(d.wrong, "1 of 4 elements of b are more than 1 ulp from the CPU's, the worst 4194304 ulps at 2: 2, not 1.5");
+    EXPECT_EQ(d.worst, 4194304u);
+    EXPECT_EQ(d.off, 1u);
+}
+
+// Scenario: floats read only in part are wrong
+//   Given three expected floats and two read back
+//   When they are judged
+//   Then it says how many elements the array holds and how many it should
+TEST(Blend, FloatsOfAnotherSizeAreWrong) {
+    // Given
+    const std::vector<float> want = {1.0f, 1.25f, 1.5f};
+    const std::vector<float> got = {1.0f, 1.25f};
+    // When
+    const bench::Drift d = bench::judge("a", got, want, 1);
+    // Then
+    EXPECT_EQ(d.wrong, "a holds 2 elements, not 3");
 }
 
 }  // namespace

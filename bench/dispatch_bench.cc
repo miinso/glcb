@@ -20,16 +20,22 @@
 // feedback | grid), then
 //   repeat | dispatches     the steps as one repeat command, or as a bind group and a dispatch each
 //
+// The blend story steps floats, and reports how far the device is from the
+// CPU's result: ulp/64 after 64 steps from the start, ulp/step in the one step
+// after the timed ones (bench/story.h has what is allowed and why).
+//
 // Every benchmark checks the numbers it produced and the GL error flag, and
 // the program exits with 1 if one of them is wrong: a benchmark of a
 // computation that did not happen measures nothing. --expect_extra_step makes
-// every benchmark expect one step more than it runs; dispatch_bench_test uses
-// it to see that exit status.
+// every benchmark expect one step more than it runs, and
+// --expect_extra_last_step does the same to the blend story's step after the
+// timing alone; dispatch_bench_test uses them to see that exit status.
 //
 // The driver decides what the numbers mean. On Mesa llvmpipe (this
 // repository's CI, any machine without a graphics card) they time a CPU
 // rasterizer.
 #include "bench/stories.h"
+#include "glcb/angle.h"
 #include "test/real_gl/headless.h"
 
 #include <benchmark/benchmark.h>
@@ -43,6 +49,7 @@ namespace {
 
 int g_wrong = 0;            // benchmarks whose result was not what was computed
 uint32_t g_extraSteps = 0;  // steps expected beyond the ones run: --expect_extra_step
+uint32_t g_extraLastSteps = 0;  // and in the blend story's step after the timing: --expect_extra_last_step
 
 void fail(benchmark::State& state, const std::string& why) {
     ++g_wrong;
@@ -51,7 +58,9 @@ void fail(benchmark::State& state, const std::string& why) {
 
 void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
     const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
-    glcb::Device dev;
+    // A WebGL-compatible context has its extensions off until the device asks:
+    // the blend story over textures draws into float textures.
+    glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }));
     const bench::Stage stage = bench::stage(dev, story, n);
     if (!stage.ok()) return fail(state, stage.why);
 
@@ -65,14 +74,25 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
         glFinish();
     };
 
+    bench::Drift drift;  // the blend story: how far the device is from the CPU after a run of steps
+    if (story.floats) {
+        drift = bench::accuracyRun(dev, stage, g_extraSteps);
+        if (!drift.wrong.empty()) return fail(state, drift.wrong);
+    }
     frame();  // not timed
     for (auto _ : state) frame();
 
     const uint64_t frames = uint64_t(state.iterations()) + 1;
-    const std::string wrong = bench::wrong(dev, stage, frames * steps + g_extraSteps);
+    bench::Drift last;  // and in the one step after the timed ones
+    if (story.floats) last = bench::oneMoreStep(dev, stage, g_extraLastSteps);
+    const std::string wrong = story.floats ? last.wrong : bench::wrong(dev, stage, frames * steps + g_extraSteps);
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) return fail(state, "GL error " + std::to_string(error));
     if (!wrong.empty()) return fail(state, wrong);
+    if (story.floats) {
+        state.counters["ulp/" + std::to_string(bench::kAccuracySteps)] = double(drift.worst);
+        state.counters["ulp/step"] = double(last.worst);
+    }
     state.SetItemsProcessed(int64_t(state.iterations()) * n * steps);
     state.counters["s/step"] = benchmark::Counter(double(state.iterations()) * steps,
                                                   benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
@@ -103,11 +123,13 @@ int main(int argc, char** argv) {
         add({grid, /*gathers=*/false}, /*oneRepeat=*/true);
         add({grid, /*gathers=*/false}, /*oneRepeat=*/false);
         add({grid, /*gathers=*/true}, /*oneRepeat=*/true);
+        add({grid, /*gathers=*/false, /*floats=*/true}, /*oneRepeat=*/true);
     }
     // The program's own flag, taken out before the library reads the rest.
     int kept = 1;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
         else argv[kept++] = argv[i];
     }
     argc = kept;
