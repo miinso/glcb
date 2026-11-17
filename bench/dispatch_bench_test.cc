@@ -130,3 +130,39 @@ TEST(DispatchBench, ABackendThatCannotStartFailsTheRun) {
     // Then
     EXPECT_EQ(status, 1);
 }
+
+// Scenario: a count of copies that is not the story's fails the run
+//   Given the gather benchmark over 1024 elements in buffers, which has an array copied before every step
+//   When it runs expecting one copy more than its steps call for
+//   Then the program exits with 1: every element was right, the copies were not
+TEST(DispatchBench, ACountOfCopiesThatIsNotTheStorysFailsTheRun) {
+    // Given / When
+    const int status = run("--benchmark_filter=gather/feedback/repeat/n:1024/ --expect_extra_copy");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}
+
+// Scenario: a story that copies nothing is held to that
+//   Given the step benchmark over 1024 elements in textures, where nothing is gathered
+//   When it runs expecting one copy
+//   Then the program exits with 1
+TEST(DispatchBench, AStoryThatCopiesNothingIsHeldToThat) {
+    // Given / When
+    const int status = run("--benchmark_filter=step/grid/repeat/n:1024/ --expect_extra_copy");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}
+
+// Scenario: the float story is held to its copies as well
+//   Given the blend benchmark over 1024 elements in buffers, whose floats are within what is allowed
+//   When it runs expecting one copy
+//   Then the program exits with 1
+TEST(DispatchBench, TheFloatStoryIsHeldToItsCopiesAsWell) {
+    // Given / When
+    const int status = run("--benchmark_filter=blend/feedback/repeat/n:1024/ --expect_extra_copy");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}

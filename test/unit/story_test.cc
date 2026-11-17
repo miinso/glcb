@@ -212,6 +212,99 @@ TEST(Story, AnArrayOfAnotherSizeIsWrong) {
     EXPECT_EQ(said, "a holds 3 elements, not 4");
 }
 
+// Scenario: a story that gathers an array in a buffer has it copied before every step
+//   Given the gather story over buffers
+//   When the copies its steps call for are counted
+//   Then there is one a step: the step before wrote the array that is gathered,
+//     and before the first nothing had been copied yet
+TEST(Copies, AStoryThatGathersABufferCopiesItEveryStep) {
+    // Given
+    const Story gatherBuffers{false, true};
+    // When / Then
+    EXPECT_EQ(bench::copies(gatherBuffers, 2), 2u);
+    EXPECT_EQ(bench::copies(gatherBuffers, 4096), 4096u);
+    EXPECT_EQ(bench::copies(gatherBuffers, uint64_t(1) << 33), uint64_t(1) << 33);
+}
+
+// Scenario: an array in a texture is gathered as it is
+//   Given the gather story over textures
+//   When the copies its steps call for are counted
+//   Then there are none
+TEST(Copies, AStoryThatGathersATextureCopiesNothing) {
+    // Given
+    const Story gatherTextures{true, true};
+    // When / Then
+    EXPECT_EQ(bench::copies(gatherTextures, 64), 0u);
+}
+
+// Scenario: a story that gathers nothing has nothing copied
+//   Given the step and blend stories, over buffers and over textures
+//   When the copies their steps call for are counted
+//   Then there are none
+TEST(Copies, AStoryThatGathersNothingCopiesNothing) {
+    // Given
+    const Story stepBuffers{false, false}, stepTextures{true, false};
+    const Story blendBuffers{false, false, true}, blendTextures{true, false, true};
+    // When / Then
+    for (const Story story : {stepBuffers, stepTextures, blendBuffers, blendTextures})
+        EXPECT_EQ(bench::copies(story, 64), 0u) << bench::name(story);
+}
+
+// Scenario: a device that made the copies the steps call for is not wrong
+//   Given the gather story over buffers after 8 steps, and the step story after 8
+//   When a device reports 8 copies for the first and none for the second
+//   Then nothing is said of either
+TEST(Copies, TheCopiesTheStepsCallForAreNotWrong) {
+    // Given
+    const Story gatherBuffers{false, true}, stepBuffers{false, false};
+    // When / Then
+    EXPECT_EQ(bench::miscopied(gatherBuffers, 8, 8, 0), "");
+    EXPECT_EQ(bench::miscopied(stepBuffers, 8, 0, 0), "");
+}
+
+// Scenario: a copy too many or too few is named
+//   Given the gather story over buffers after 8 steps
+//   When a device reports 9 copies, or 7
+//   Then what is said has the steps, the copies made and the copies called for
+TEST(Copies, ACopyTooManyOrTooFewIsNamed) {
+    // Given
+    const Story gatherBuffers{false, true};
+    // When
+    const std::string more = bench::miscopied(gatherBuffers, 8, 9, 0);
+    const std::string fewer = bench::miscopied(gatherBuffers, 8, 7, 0);
+    // Then
+    EXPECT_EQ(more, "over 8 steps the device copied a gathered array into its texture 9 times, not 8");
+    EXPECT_EQ(fewer, "over 8 steps the device copied a gathered array into its texture 7 times, not 8");
+}
+
+// Scenario: a copy where none is called for is named
+//   Given the gather story over textures after 8 steps
+//   When a device reports one copy
+//   Then that is wrong: an array in a texture is never copied
+TEST(Copies, ACopyWhereNoneIsCalledForIsNamed) {
+    // Given
+    const Story gatherTextures{true, true};
+    // When
+    const std::string said = bench::miscopied(gatherTextures, 8, 1, 0);
+    // Then
+    EXPECT_EQ(said, "over 8 steps the device copied a gathered array into its texture 1 times, not 0");
+}
+
+// Scenario: a story told to expect a copy more makes the right count wrong
+//   Given the gather story over buffers and the step story after 8 steps, each with the copies its steps call for
+//   When each is judged expecting one copy more
+//   Then both are wrong: the run that has to fail does, whatever the story
+TEST(Copies, ExpectingACopyMoreMakesTheRightCountWrong) {
+    // Given
+    const Story gatherBuffers{false, true}, stepBuffers{false, false};
+    // When
+    const std::string gather = bench::miscopied(gatherBuffers, 8, 8, 1);
+    const std::string step = bench::miscopied(stepBuffers, 8, 0, 1);
+    // Then
+    EXPECT_EQ(gather, "over 8 steps the device copied a gathered array into its texture 8 times, not 9");
+    EXPECT_EQ(step, "over 8 steps the device copied a gathered array into its texture 0 times, not 1");
+}
+
 // Scenario: the float story is named blend
 //   Given the float story over buffers and over textures
 //   When their names are asked for
