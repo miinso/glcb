@@ -104,8 +104,9 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) return fail(state, "GL error " + std::to_string(error));
     if (!wrong.empty()) return fail(state, wrong);
-    // Every step on this device: the blend story's accuracy run and last step too.
-    const uint64_t ran = frames * steps + (story.floats ? bench::kAccuracySteps + 1 : 0);
+    // The steps of the frames. The blend story ran more, before and after
+    // them, but a story that gathers nothing has no copy to count in any.
+    const uint64_t ran = frames * steps;
     const std::string miscopied = bench::miscopied(dev, stage, ran, g_extraCopies);
     if (!miscopied.empty()) return fail(state, miscopied);
     state.counters["copies/step"] = double(dev.gatherCopies()) / double(ran);

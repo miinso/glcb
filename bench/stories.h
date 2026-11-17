@@ -181,8 +181,9 @@ inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps
 }
 
 // Empty if the device has copied a gathered array into its texture as often
-// as `steps` steps of the story call for, all the steps the stage has run on
-// its device; else what story.h's miscopied() says.
+// as `steps` steps of the story call for, all the steps of a story that
+// gathers that the stage has run on its device; else what story.h's
+// miscopied() says.
 inline std::string miscopied(const glcb::Device& dev, const Stage& s, uint64_t steps, uint64_t extraCopies) {
     return miscopied(s.story, steps, dev.gatherCopies(), extraCopies);
 }

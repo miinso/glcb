@@ -161,10 +161,10 @@ void finish(App& app) {
             r.c.story.floats ? row.last.wrong : bench::wrong(r.dev, r.stage, r.done + app.extraSteps);
         const GLenum error = glGetError();
         row.error = error != GL_NO_ERROR ? "GL error " + std::to_string(error) : wrong;
-        // Every step on this device: the blend story's accuracy run and last step too.
-        const uint64_t ran = r.done + (r.c.story.floats ? bench::kAccuracySteps + 1 : 0);
-        if (row.error.empty()) row.error = bench::miscopied(r.dev, r.stage, ran, app.extraCopies);
-        row.copies = double(r.dev.gatherCopies()) / double(ran);
+        // The steps of the runs. The blend story ran more, before and after
+        // them, but a story that gathers nothing has no copy to count in any.
+        if (row.error.empty()) row.error = bench::miscopied(r.dev, r.stage, r.done, app.extraCopies);
+        row.copies = double(r.dev.gatherCopies()) / double(r.done);
     }
     row.wall = bench::summarize(r.wall);
     row.gpu = bench::summarize(gpuTimes(r));
