@@ -4,6 +4,8 @@
 // side are in stories.h.
 #pragma once
 
+#include "bench/accuracy.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -39,6 +41,27 @@ inline Expected expected(Story story, uint32_t n, uint64_t steps) {
         e.b[i] = kStart + (story.gathers ? n - 1 - i : i) + ran - 1;
     }
     return e;
+}
+
+// Empty if the two arrays read back are what `steps` steps leave; else how
+// many elements of which array are not, and the first of them. A step too
+// many or too few, a step that did not reach all of an array, a gather that
+// read the wrong element or one element computed wrongly shows here.
+inline std::string wrong(Story story, uint32_t n, uint64_t steps, const std::vector<uint32_t>& a,
+                         const std::vector<uint32_t>& b) {
+    const Expected want = expected(story, n, steps);
+    const auto differs = [&](const char* which, const std::vector<uint32_t>& got, const std::vector<uint32_t>& expect) {
+        if (got.size() != expect.size())
+            return std::string(which) + " holds " + std::to_string(got.size()) + " elements, not " +
+                   std::to_string(expect.size());
+        const Accuracy found = compare(got.data(), expect.data(), expect.size());
+        if (found.ok()) return std::string();
+        return "after " + std::to_string(steps) + " steps " + std::to_string(found.wrong) + " of " +
+               std::to_string(n) + " elements of " + which + " are wrong, the first at " + std::to_string(found.at) +
+               ": " + std::to_string(got[found.at]) + ", not " + std::to_string(expect[found.at]);
+    };
+    const std::string first = differs("a", a, want.a);
+    return first.empty() ? differs("b", b, want.b) : first;
 }
 
 }  // namespace bench

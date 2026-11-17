@@ -13,7 +13,6 @@
 //   feedback | grid   arrays in buffers (transform feedback) or in textures (a triangle)
 #pragma once
 
-#include "bench/accuracy.h"
 #include "bench/story.h"
 #include "glcb/glcb.h"
 #include "glcb/kernel.h"
@@ -156,22 +155,9 @@ inline uint32_t first(const glcb::Device& dev, glcb::ArrayId array) {
 }
 
 // Empty if every element of both arrays is what `steps` steps leave there, an
-// even number of at least 2; else how many are not and the first of them. A
-// step too many or too few, a step that did not reach all of an array, or one
-// element computed wrongly anywhere in it shows here.
+// even number of at least 2; else what story.h's wrong() says of them.
 inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps) {
-    const Expected want = expected(s.story, s.n, steps);
-    const auto differs = [&](const char* which, glcb::ArrayId array, const std::vector<uint32_t>& expect) {
-        const std::vector<uint32_t> got = all(dev, array, s.n);
-        const Accuracy found = compare(got.data(), expect.data(), s.n);
-        if (found.ok()) return std::string();
-        return "after " + std::to_string(steps) + " steps " + std::to_string(found.wrong) + " of " +
-               std::to_string(s.n) + " elements of " + which + " are wrong, the first at " +
-               std::to_string(found.at) + ": " + std::to_string(got[found.at]) + ", not " +
-               std::to_string(expect[found.at]);
-    };
-    const std::string a = differs("a", s.a, want.a);
-    return a.empty() ? differs("b", s.b, want.b) : a;
+    return wrong(s.story, s.n, steps, all(dev, s.a, s.n), all(dev, s.b, s.n));
 }
 
 }  // namespace bench
