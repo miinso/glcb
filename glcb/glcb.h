@@ -1231,7 +1231,7 @@ private:
     void on(Replay& ctx, const cmd::Draw& c) {
         assert(ctx.pipe && "draw before setPipeline in this stream");
         assert((raster_ || (ctx.capturing && ctx.discarding)) && "draw outside a raster pass needs a discarding capture");
-        if (!(ctx.capturing && ctx.discarding)) rasterize();
+        if (!ctx.capturing) rasterize();  // inside a capture, its begin chose
         if (c.instances > 1) glDrawArraysInstanced(ctx.pipe->topology, c.first, c.count, c.instances);
         else                 glDrawArrays(ctx.pipe->topology, c.first, c.count);
     }
