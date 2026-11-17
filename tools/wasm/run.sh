@@ -115,4 +115,20 @@ case "$last" in
         status=1
         ;;
 esac
+
+# Scenario: a device that did not make the copies a story calls for fails the page by itself
+#   Given the page told to expect one copy more than each case's steps call for
+#   When it runs
+#   Then it reports FAIL
+#   And every story is among the failures: the one that copies every step and those that copy nothing
+copies="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_copy' | head -n 1 || true)"
+case "$copies" in
+    FAIL*step/feedback\ over*gather/feedback\ over*step/grid\ over*gather/grid\ over*blend/feedback\ over*blend/grid\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_copy: FAIL in every story, as it must"
+        ;;
+    *)
+        echo "bench/dispatch_page.html?quick&expect_extra_copy: expected FAIL in every story, got: $copies"
+        status=1
+        ;;
+esac
 exit "$status"

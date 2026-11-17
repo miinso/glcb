@@ -26,14 +26,18 @@
 //   M items/s  elements through per second in that run, in millions: with many, the throughput
 //   gpu ms     the same run by EXT_disjoint_timer_query_webgl2, which only
 //              counts the GPU's own time, and how many samples it reported
+//   copies/step  how often a step had the device copy a gathered array's buffer
+//              into its texture: 1 for the gather story over buffers, else 0
 //
 // PASS and FAIL are about the computation only: every run checks the element
-// it reads back, every case every element of both arrays and the GL error flag.
+// it reads back, every case every element of both arrays, the copies the
+// device counted (bench::copies) and the GL error flag.
 // The blend story's floats are judged in ulps from the CPU's result, before
 // the timing (ulp/64: after 64 steps from the start) and after it (ulp/step:
 // one more step from where the timed runs ended); bench/story.h has the bounds.
 // No time is ever judged. ?expect_extra_step makes every case expect one step
-// more than it ran, for the one run that has to fail (tools/wasm/run.sh).
+// more than it ran and ?expect_extra_copy one copy more than its steps call
+// for: the runs that have to fail (tools/wasm/run.sh).
 #include "bench/sampling.h"
 #include "bench/stories.h"
 
@@ -69,6 +73,7 @@ struct Row {
     uint32_t steps = 0;
     bench::Summary wall, gpu;
     bench::Drift drift, last;  // the blend story: ulps from the CPU after a run of steps, and in the last step
+    double copies = 0.0;       // of a gathered array into its texture, a step
     std::string error;
 };
 
@@ -93,7 +98,7 @@ struct Run {
 
 struct App {
     Settings settings;
-    uint32_t extraSteps = 0, extraLastSteps = 0;
+    uint32_t extraSteps = 0, extraLastSteps = 0, extraCopies = 0;
     std::vector<Case> cases;
     size_t at = 0;
     std::unique_ptr<Run> run;
@@ -156,6 +161,10 @@ void finish(App& app) {
             r.c.story.floats ? row.last.wrong : bench::wrong(r.dev, r.stage, r.done + app.extraSteps);
         const GLenum error = glGetError();
         row.error = error != GL_NO_ERROR ? "GL error " + std::to_string(error) : wrong;
+        // Every step on this device: the blend story's accuracy run and last step too.
+        const uint64_t ran = r.done + (r.c.story.floats ? bench::kAccuracySteps + 1 : 0);
+        if (row.error.empty()) row.error = bench::miscopied(r.dev, r.stage, ran, app.extraCopies);
+        row.copies = double(r.dev.gatherCopies()) / double(ran);
     }
     row.wall = bench::summarize(r.wall);
     row.gpu = bench::summarize(gpuTimes(r));
@@ -166,7 +175,7 @@ void finish(App& app) {
 
 void report(const App& app) {
     std::string table = "story             elements  steps    ms/run    (mean)   us/step  M items/s    gpu ms    (mean)  of";
-    table += "  ulp/" + std::to_string(bench::kAccuracySteps) + " ulp/step\n";
+    table += "  ulp/" + std::to_string(bench::kAccuracySteps) + " ulp/step copies/step\n";
     std::string failures;
     for (const Row& row : app.rows) {
         const std::string story = bench::name(row.c.story);
@@ -186,8 +195,10 @@ void report(const App& app) {
         else std::snprintf(line, sizeof line, " %9.2f %9.2f %3u", row.gpu.min, row.gpu.mean, unsigned(row.gpu.count));
         table += line;
         // Counted steps are the same or wrong; only floats have a distance.
-        if (!row.c.story.floats) std::snprintf(line, sizeof line, " %7s %8s\n", "-", "-");
-        else std::snprintf(line, sizeof line, " %7u %8u\n", unsigned(row.drift.worst), unsigned(row.last.worst));
+        if (!row.c.story.floats) std::snprintf(line, sizeof line, " %7s %8s", "-", "-");
+        else std::snprintf(line, sizeof line, " %7u %8u", unsigned(row.drift.worst), unsigned(row.last.worst));
+        table += line;
+        std::snprintf(line, sizeof line, " %11.2f\n", row.copies);
         table += line;
     }
     say(failures.empty() ? "PASS | " + std::to_string(app.rows.size()) + " cases computed what they timed" : "FAIL" + failures,
@@ -254,6 +265,7 @@ int main() {
     app.settings = asked("quick") ? kQuick : kFull;
     app.extraSteps = asked("expect_extra_step") ? 1 : 0;
     app.extraLastSteps = asked("expect_extra_last_step") ? 1 : 0;
+    app.extraCopies = asked("expect_extra_copy") ? 1 : 0;
     for (const bool grid : {false, true})
         for (const bool gathers : {false, true})
             for (const uint32_t n : app.settings.sizes) app.cases.push_back({{grid, gathers}, n});
