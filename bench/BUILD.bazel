@@ -1,0 +1,45 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+# Timings of the library on a real GLES 3.0 driver, with Google Benchmark.
+# Linux x86_64 only, like //test/real_gl whose context it uses.
+#
+#   bazel run -c opt //bench:dispatch_bench
+#
+# Nothing gates on a time: a shared machine's clock is too noisy for that.
+
+LINUX = ["@platforms//os:linux"]
+
+WARNINGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wshadow",
+]
+
+cc_binary(
+    name = "dispatch_bench",
+    testonly = True,
+    srcs = ["dispatch_bench.cc"],
+    copts = WARNINGS,
+    target_compatible_with = LINUX,
+    deps = [
+        "//glcb",
+        "//glcb:kernel",
+        "//test/real_gl:headless",
+        "@google_benchmark//:benchmark",
+    ],
+)
+
+# Runs the program: one timed iteration of every benchmark, and a run that
+# must fail. The scenarios are in the source.
+cc_test(
+    name = "dispatch_bench_test",
+    size = "small",
+    srcs = ["dispatch_bench_test.cc"],
+    copts = WARNINGS,
+    data = [":dispatch_bench"],
+    tags = ["real_gl"],
+    target_compatible_with = LINUX,
+    deps = ["@googletest//:gtest_main"],
+)

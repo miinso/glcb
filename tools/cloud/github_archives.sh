@@ -2,7 +2,7 @@
 # For a Claude Code cloud session only. There, github.com serves git reads of
 # public repositories but answers 403 to their source archives
 # (github.com/<owner>/<repo>/archive/<ref>.tar.gz), which is how the emsdk
-# module and one of its dependencies are fetched. This rebuilds those archives
+# module, one of its dependencies and Google Benchmark are fetched. This rebuilds those archives
 # from a git clone, byte for byte (Bazel still checks each against the sha256
 # its registry records), and points Bazel at them through user.bazelrc, which
 # is machine-local and never checked in. Safe to run again.
@@ -12,12 +12,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# The emsdk tag is the bazel_dep version in MODULE.bazel; bats-core is pinned
-# by bazel_lib, which emsdk depends on.
-emsdk="$(sed -n 's/^bazel_dep(name = "emsdk", version = "\([^"]*\)".*/\1/p' MODULE.bazel)"
+# The emsdk and benchmark tags are the bazel_dep versions in MODULE.bazel;
+# bats-core is pinned by bazel_lib, which emsdk depends on.
+version() { sed -n "s/^bazel_dep(name = \"$1\", version = \"\([^\"]*\)\".*/\1/p" MODULE.bazel; }
 urls=(
-    "https://github.com/emscripten-core/emsdk/archive/refs/tags/$emsdk.tar.gz"
+    "https://github.com/emscripten-core/emsdk/archive/refs/tags/$(version emsdk).tar.gz"
     "https://github.com/bats-core/bats-core/archive/v1.10.0.tar.gz"
+    "https://github.com/google/benchmark/archive/refs/tags/v$(version google_benchmark).tar.gz"
     "$@"
 )
 

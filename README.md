@@ -17,6 +17,7 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
 | `test/unit/` | Small cases, one unit per suite |
 | `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0, and `angle_test` runs ANGLE's extension table against a fake loader |
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
+| `bench/` | Google Benchmark on that driver: what a compute dispatch costs and how fast elements go through it, over buffers and over textures. Each benchmark checks the numbers it produced; `dispatch_bench_test` runs the program once and reads its exit status |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
 | `test/wasm/` | The library built by emcc: a page that compares the device's capabilities with the browser's extension list, draws (plain, indexed and multi-draw) and runs transform feedback through the Flecs module on that WebGL2 context, and reads pixels and a buffer back |
 | `tools/gpu/` | `run.js`: the replay and the smoke page again with hardware WebGL2, in each of Chrome, Edge, Brave and Firefox that is installed; fails on a CPU rasterizer or a browser that alters `readPixels`. CI runs it on a self-hosted Windows machine |
@@ -34,8 +35,11 @@ A WebGPU-style command buffer over WebGL2 / GLES 3.0. C++17, header-only.
     bazel test //...                              # everything
     bazel test --test_tag_filters=unit //...      # or integration, real_gl
     bazel test --config=asan //...
+    bazel run -c opt //bench:dispatch_bench       # timings on the real driver; -- --benchmark_filter=grid for some
 
 The `real_gl` tests use the prebuilt ANGLE and glad2 from `miinso/gl-boilerplate` (fetched by git, see `MODULE.bazel`). They are Linux x86_64 only for now, running ANGLE's GLES backend on the system EGL (Mesa llvmpipe works, no display needed). The context is created with `EGL_ANGLE_create_context_webgl_compatibility`, so WebGL2's stricter rules are enforced natively.
+
+The benchmarks in `bench/` run on the same context. A frame of `steps` dispatches over `n` elements is recorded, submitted and followed by one `glFinish`, on the wall's clock, after one frame that is not timed: the method of ANGLE's own perf tests. With few elements the time is what a step costs (`s/step`); with many it is how fast elements go through (`items_per_second`). On Mesa llvmpipe these time a CPU rasterizer, so nothing in CI compares a time with a limit.
 
 Optional extensions reach the device through `glcb::ext::Api`, a table of entry points: WebGL's under Emscripten, empty by default elsewhere, and `glcb/angle.h` for ANGLE (it requests each extension first, as a browser would; these tests hand it `eglGetProcAddress`). On this backend ANGLE does not offer polygon mode, so that one test reports SKIPPED.
 

@@ -54,6 +54,7 @@ One branch per pull request, named after the work as `type/short-topic`: `test/w
     bazel test //... --config=asan
     bazel test //... -c opt                            # NDEBUG: death tests compile out
     bazel coverage //test/... && python3 tools/coverage.py --show-branches
+    bazel run -c opt //bench:dispatch_bench            # timings on the real driver (Google Benchmark)
     tools/replay/run.sh                                # mock trace replayed in headless Chrome
     bazel test --config=wasm //...                     # the targets tagged "wasm": built by emcc, tests run under node
     tools/wasm/run.sh                                  # those tests, the tag checks, and the smoke page in headless Chrome
@@ -74,6 +75,8 @@ Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy rep
 - A page that waits for a GPU fence cannot be timed with Chrome's `--virtual-time-budget` (it passes or fails by luck); `tools/wasm/page.js` waits on the real clock.
 - Only CI's `gpu` job (a self-hosted Windows runner, in the browsers installed there) draws with a graphics card; everything else is a CPU rasterizer. `tools/gpu/run.js` refuses to pass on one. A result that depends on the hardware (float blending order, NaN bits, filter weights, timings) is not settled until that job has run it.
 - The `real_gl` tier is Linux x86_64 only for now (prebuilt ANGLE from `miinso/gl-boilerplate`, Mesa llvmpipe).
+- `//bench` runs on that tier's context, so its times are llvmpipe's: good for before and after on one machine, not for what a graphics card does. A benchmark checks what it computed and the program exits with 1 if that is wrong; keep it that way when adding one.
+- A cloud session cannot download GitHub source archives. A new `bazel_dep` fetched that way (emsdk, Google Benchmark) goes into `tools/cloud/github_archives.sh`.
 - Flecs 4.2: `it.world()` is the real world, not the stage. Record through `glcb::stream(it, pass)`.
 - `user.bazelrc`, `.bazeliskrc` and `MODULE.bazel.lock` are machine-local and ignored. In a sandbox where `bcr.bazel.build` is blocked, `user.bazelrc` may point `--registry` at the registry's GitHub mirror; never check that in.
 
