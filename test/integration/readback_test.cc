@@ -130,10 +130,15 @@ TEST_F(ReadbackTest, BytesArriveOnTheSubmitAfterTheFenceSignals) {
 //   When clientWaitSync answers CONDITION_SATISFIED
 //   Then the read is delivered just the same
 TEST_F(ReadbackTest, ConditionSatisfiedDelivers) {
+    // Given
     glcb::Device dev;
     request(dev, 0, 4);
+
+    // When
     g_gl.waitResult = GL_CONDITION_SATISFIED;
     tick(dev);
+
+    // Then
     EXPECT_EQ(dev.readback(0).sequence, 1u);
     EXPECT_EQ(dev.readback(0).size, 4u);
 }
@@ -143,10 +148,15 @@ TEST_F(ReadbackTest, ConditionSatisfiedDelivers) {
 //   When clientWaitSync answers WAIT_FAILED
 //   Then nothing is fetched
 TEST_F(ReadbackTest, WaitFailedDeliversNothing) {
+    // Given
     glcb::Device dev;
     request(dev, 0, 4);
+
+    // When
     g_gl.waitResult = GL_WAIT_FAILED;
     tick(dev);
+
+    // Then
     EXPECT_EQ(calls("gl.getBufferSubData"), 0) << trace();
     EXPECT_EQ(dev.readback(0).sequence, 0u);
 }
@@ -261,8 +271,13 @@ TEST_F(ReadbackTest, CompletesInOrderAndStopsAtTheFirstPendingFence) {
 //   When the same slot is requested on six submits
 //   Then four reads are staged and the other two are dropped
 TEST_F(ReadbackTest, AFullSlotDropsFurtherRequests) {
+    // Given
     glcb::Device dev;
+
+    // When
     for (int i = 0; i < 6; ++i) request(dev, 0, 4);
+
+    // Then
     EXPECT_EQ(calls("gl.copyBufferSubData"), 4) << trace();
     EXPECT_EQ(calls("SY["), 4) << trace();
     EXPECT_EQ(calls("gl.flush"), 4) << trace();
@@ -274,10 +289,15 @@ TEST_F(ReadbackTest, AFullSlotDropsFurtherRequests) {
 //   When pixels are requested on five submits
 //   Then four reads are staged and the fifth is dropped
 TEST_F(ReadbackTest, AFullSlotDropsPixelRequestsToo) {
+    // Given
     glcb::Device dev;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.readPixels(0, 0, 0, 1, 1);
+
+    // When
     for (int i = 0; i < 5; ++i) dev.submit(raster(), cb);
+
+    // Then
     EXPECT_EQ(calls("gl.readPixels"), 4) << trace();
     EXPECT_EQ(calls("SY["), 4) << trace();
 }
@@ -317,7 +337,8 @@ TEST_F(ReadbackTest, StagingIsReusedAndOnlyGrows) {
 //   When it is submitted
 //   Then readPixels runs after the draw with a pack buffer of 24 bytes bound
 //   And the pack binding is released before the fence
-//   And the bytes arrive later like any other read
+//   When the GPU finishes and one more submit goes by
+//   Then the bytes arrive like any other read
 TEST_F(ReadbackTest, ReadPixelsPacksIntoStagingAndFences) {
     // Given
     glcb::Device dev;
@@ -392,13 +413,19 @@ TEST_F(ReadbackTest, FeedbackTargetIsReadAfterItIsUnbound) {
 }
 
 // Scenario: the Emscripten build never maps a buffer
-//   Given a delivered read
+//   Given a GPU that finishes every read by the next submit
+//   When a read is requested and the next submit delivers it
 //   Then no native-only call was made (WebGL2 has no MAP_READ)
 TEST_F(ReadbackTest, WebGlBuildNeverMapsABuffer) {
+    // Given
     glcb::Device dev;
     g_gl.waitResult = GL_ALREADY_SIGNALED;
+
+    // When
     request(dev, 0, 4);
     tick(dev);
+
+    // Then
     ASSERT_EQ(dev.readback(0).sequence, 1u);
     EXPECT_EQ(calls("native."), 0) << trace();
 }
@@ -437,9 +464,12 @@ using ReadbackDeathTest = ReadbackTest;
 //   When a readPixels request is replayed
 //   Then the device aborts
 TEST_F(ReadbackDeathTest, ReadPixelsNeedsARasterPass) {
+    // Given
     glcb::Device dev;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.readPixels(0, 0, 0, 1, 1);
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "readPixels outside a raster pass");
 }
 
@@ -448,6 +478,7 @@ TEST_F(ReadbackDeathTest, ReadPixelsNeedsARasterPass) {
 //   When a readBuffer request is replayed
 //   Then the device aborts (the source could be a bound target)
 TEST_F(ReadbackDeathTest, ReadBufferInsideACaptureAborts) {
+    // Given
     glcb::Device dev;
     glcb::Pipeline points;
     points.topology = GL_POINTS;
@@ -457,17 +488,22 @@ TEST_F(ReadbackDeathTest, ReadBufferInsideACaptureAborts) {
     cb.beginTransformFeedback(p, out, 1);
     cb.readBuffer(0, 11, 0, 4);
     cb.endTransformFeedback();
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "readBuffer inside transform feedback");
 }
 
 // Scenario: a slot that does not exist
-//   Given a request on slot 8 of 8
+//   Given a request on slot 16 of 16
 //   When it is replayed
 //   Then the device aborts
 TEST_F(ReadbackDeathTest, SlotOutOfRangeAborts) {
+    // Given
     glcb::Device dev;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.readBuffer(glcb::Device::kReadbacks, 11, 0, 4);
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "readback slot out of range");
 }
 

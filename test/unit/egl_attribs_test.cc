@@ -25,7 +25,11 @@ bool isTerminatedPairs(const std::vector<T>& list) {
 }
 
 // Scenario: every list is key/value pairs closed by EGL_NONE
+//   Given the display lists of two backends, the config list, both context lists and a pbuffer list
+//   When each is listed
+//   Then it is pairs followed by a single EGL_NONE
 TEST(EglAttribs, ListsAreTerminatedPairs) {
+    // Given / When / Then
     EXPECT_TRUE(isTerminatedPairs(realgl::displayAttribs(realgl::Backend::NativeEgl)));
     EXPECT_TRUE(isTerminatedPairs(realgl::displayAttribs(realgl::Backend::Default)));
     EXPECT_TRUE(isTerminatedPairs(realgl::configAttribs()));
@@ -35,17 +39,26 @@ TEST(EglAttribs, ListsAreTerminatedPairs) {
 }
 
 // Scenario: the headless backend is ANGLE's GLES renderer on the system EGL
+//   Given the backend that needs no display
+//   When its display attributes are listed
 //   Then the display asks for platform type OPENGLES and device type EGL
 TEST(EglAttribs, NativeEglBackendSelectsGlesOnSystemEgl) {
+    // Given / When
     const auto attribs = realgl::displayAttribs(realgl::Backend::NativeEgl);
+    // Then
     EXPECT_EQ(valueOf(attribs, EGL_PLATFORM_ANGLE_TYPE_ANGLE), EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE);
     EXPECT_EQ(valueOf(attribs, EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE), EGL_PLATFORM_ANGLE_DEVICE_TYPE_EGL_ANGLE);
 }
 
 // Scenario: the default backend leaves the choice to ANGLE
+//   Given the default backend
+//   When its display attributes are listed
 //   Then the display list is empty apart from the terminator
 TEST(EglAttribs, DefaultBackendAsksForNothing) {
-    EXPECT_EQ(realgl::displayAttribs(realgl::Backend::Default).size(), 1u);
+    // Given / When
+    const auto attribs = realgl::displayAttribs(realgl::Backend::Default);
+    // Then
+    EXPECT_EQ(attribs.size(), 1u);
 }
 
 // Scenario: the OpenGL backend is ANGLE on the desktop OpenGL driver
@@ -103,8 +116,13 @@ TEST(EglAttribs, AnUnknownNameIsNoBackend) {
 }
 
 // Scenario: the config can host a GLES 3 pbuffer with depth
+//   Given the framebuffer config a headless context asks for
+//   When its attributes are listed
+//   Then they ask for a GLES 3 renderable pbuffer surface with 24 bits of depth and 8 of alpha
 TEST(EglAttribs, ConfigIsEs3PbufferWithDepth) {
+    // Given / When
     const auto attribs = realgl::configAttribs();
+    // Then
     EXPECT_EQ(valueOf(attribs, EGL_RENDERABLE_TYPE), EGL_OPENGL_ES3_BIT);
     EXPECT_EQ(valueOf(attribs, EGL_SURFACE_TYPE), EGL_PBUFFER_BIT);
     EXPECT_EQ(valueOf(attribs, EGL_DEPTH_SIZE), 24);
@@ -112,25 +130,38 @@ TEST(EglAttribs, ConfigIsEs3PbufferWithDepth) {
 }
 
 // Scenario: a WebGL2-equivalent context
+//   Given a context that is to validate as WebGL2 does
+//   When its attributes are listed
 //   Then it is ES 3.0 with ANGLE's WebGL compatibility switched on
 TEST(EglAttribs, WebGlContextIsEs30WithCompatibility) {
+    // Given / When
     const auto attribs = realgl::contextAttribs(true);
+    // Then
     EXPECT_EQ(valueOf(attribs, EGL_CONTEXT_MAJOR_VERSION), 3);
     EXPECT_EQ(valueOf(attribs, EGL_CONTEXT_MINOR_VERSION), 0);
     EXPECT_EQ(valueOf(attribs, EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE), EGL_TRUE);
 }
 
 // Scenario: a plain GLES 3.0 context
+//   Given a context that is not to validate as WebGL2 does
+//   When its attributes are listed
 //   Then the WebGL compatibility key is not present at all
 TEST(EglAttribs, PlainContextOmitsWebGlCompatibility) {
+    // Given / When
     const auto attribs = realgl::contextAttribs(false);
+    // Then
     EXPECT_EQ(valueOf(attribs, EGL_CONTEXT_MAJOR_VERSION), 3);
     EXPECT_EQ(valueOf(attribs, EGL_CONTEXT_WEBGL_COMPATIBILITY_ANGLE, -1), -1);
 }
 
 // Scenario: the off-screen surface has the requested size
+//   Given an off-screen surface asked for at 64 by 32
+//   When its attributes are listed
+//   Then they carry width 64 and height 32
 TEST(EglAttribs, PbufferCarriesItsSize) {
+    // Given / When
     const auto attribs = realgl::pbufferAttribs(64, 32);
+    // Then
     EXPECT_EQ(valueOf(attribs, EGL_WIDTH), 64);
     EXPECT_EQ(valueOf(attribs, EGL_HEIGHT), 32);
 }

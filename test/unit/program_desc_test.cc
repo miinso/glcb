@@ -21,19 +21,25 @@ ProgramDesc sample() {
 }
 
 // Scenario: two descriptions with the same content
+//   Given two descriptions built the same way
+//   When their keys are compared
 //   Then they have the same key
 TEST(ProgramKey, IdenticalDescriptionsShareAKey) {
+    // Given / When / Then
     EXPECT_EQ(glcb::key(sample()), glcb::key(sample()));
 }
 
 // Scenario: the key covers everything the build reads
 //   (tfjs #6478: a key that missed one input let two programs share a binary)
 //   Given a description and copies that each differ in exactly one field
+//   When the key of each copy is compared with the original's
 //   Then every copy has a key different from the original
 TEST(ProgramKey, EveryFieldChangesTheKey) {
+    // Given
     const uint64_t base = glcb::key(sample());
     ProgramDesc d;
 
+    // When / Then
     d = sample(); d.vertex += " ";
     EXPECT_NE(glcb::key(d), base) << "vertex source";
     d = sample(); d.fragment += " ";
@@ -56,22 +62,36 @@ TEST(ProgramKey, EveryFieldChangesTheKey) {
 
 // Scenario: text cannot slide between the two shaders
 //   Given vertex "ab" + fragment "c", and vertex "a" + fragment "bc"
+//   When the key of each is taken
 //   Then the keys differ
 TEST(ProgramKey, ShaderBoundaryIsPartOfTheKey) {
+    // Given
     ProgramDesc x, y;
     x.vertex = "ab"; x.fragment = "c";
     y.vertex = "a";  y.fragment = "bc";
-    EXPECT_NE(glcb::key(x), glcb::key(y));
+
+    // When
+    const uint64_t keyX = glcb::key(x), keyY = glcb::key(y);
+
+    // Then
+    EXPECT_NE(keyX, keyY);
 }
 
 // Scenario: a uniform block binding is not a sampler binding
 //   Given ("X", 1) once as a block and once as a sampler
+//   When the key of each is taken
 //   Then the keys differ
 TEST(ProgramKey, BlocksAndSamplersAreDistinct) {
+    // Given
     ProgramDesc x, y;
     x.blocks = {{"X", 1}};
     y.samplers = {{"X", 1}};
-    EXPECT_NE(glcb::key(x), glcb::key(y));
+
+    // When
+    const uint64_t keyX = glcb::key(x), keyY = glcb::key(y);
+
+    // Then
+    EXPECT_NE(keyX, keyY);
 }
 
 // Scenario: a pointwise chain becomes a transform-feedback program description

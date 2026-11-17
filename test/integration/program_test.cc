@@ -183,10 +183,17 @@ TEST_F(BuildProgramTest, APlannedGridProgramCapturesNothingAndFixesItsSamplers) 
 }
 
 // Scenario: a successful build asks nothing about the shaders
+//   Given a description the compiler and the linker accept
 //   When a valid program is built
 //   Then no shader status or log is queried
 TEST_F(BuildProgramTest, SuccessDoesNotQueryShaders) {
-    (void)glcb::buildProgram(feedbackDesc());
+    // Given
+    const glcb::ProgramDesc d = feedbackDesc();
+
+    // When
+    (void)glcb::buildProgram(d);
+
+    // Then
     EXPECT_EQ(calls("gl.getShaderParameter") + calls("gl.getShaderInfoLog") + calls("gl.getProgramInfoLog"), 0) << trace();
 }
 
@@ -195,9 +202,14 @@ TEST_F(BuildProgramTest, SuccessDoesNotQueryShaders) {
 //   When it is built
 //   Then transformFeedbackVaryings is not called
 TEST_F(BuildProgramTest, NoVaryingsNoFeedbackDeclaration) {
+    // Given
     glcb::ProgramDesc d = feedbackDesc();
     d.varyings.clear();
+
+    // When
     (void)glcb::buildProgram(d);
+
+    // Then
     EXPECT_EQ(calls("gl.transformFeedbackVaryings"), 0) << trace();
 }
 
@@ -206,9 +218,14 @@ TEST_F(BuildProgramTest, NoVaryingsNoFeedbackDeclaration) {
 //   When it is built
 //   Then the program is made current and each sampler is assigned its unit
 TEST_F(BuildProgramTest, SamplersAreAssignedTheirUnits) {
+    // Given
     glcb::ProgramDesc d = feedbackDesc();
     d.samplers = {{"u_a", 0}, {"u_b", 3}};
+
+    // When
     (void)glcb::buildProgram(d);
+
+    // Then
     EXPECT_TRUE(inOrder({
         "gl.linkProgram(P[100]);",
         "gl.useProgram(P[100]);",
@@ -218,8 +235,17 @@ TEST_F(BuildProgramTest, SamplersAreAssignedTheirUnits) {
 }
 
 // Scenario: a program without samplers is never made current by the build
+//   Given a description with no samplers
+//   When it is built
+//   Then the program is not made current
 TEST_F(BuildProgramTest, NoSamplersNoUseProgram) {
-    (void)glcb::buildProgram(feedbackDesc());
+    // Given
+    const glcb::ProgramDesc d = feedbackDesc();
+
+    // When
+    (void)glcb::buildProgram(d);
+
+    // Then
     EXPECT_EQ(calls("gl.useProgram"), 0) << trace();
 }
 
@@ -228,10 +254,16 @@ TEST_F(BuildProgramTest, NoSamplersNoUseProgram) {
 //   When the program is built
 //   Then no binding call is made for either, and the build still succeeds
 TEST_F(BuildProgramTest, UnknownNamesAreSkipped) {
+    // Given
     g_gl.missingNames = {"Sim", "u_gone"};
     glcb::ProgramDesc d = feedbackDesc();
     d.samplers = {{"u_gone", 2}};
-    EXPECT_NE(glcb::buildProgram(d), 0u);
+
+    // When
+    const GLuint p = glcb::buildProgram(d);
+
+    // Then
+    EXPECT_NE(p, 0u);
     EXPECT_EQ(calls("gl.uniformBlockBinding") + calls("gl.uniform1i"), 0) << trace();
 }
 
@@ -263,31 +295,51 @@ TEST_F(BuildProgramTest, CompileFailureReportsTheShaderLog) {
 //   When the program is built
 //   Then the error names the vertex shader and not the fragment shader
 TEST_F(BuildProgramTest, CompileFailureNamesTheVertexShader) {
+    // Given
     g_gl.compileErrorIfContains = "VERTEX";
     std::string error;
-    EXPECT_EQ(glcb::buildProgram(feedbackDesc(), &error), 0u);
+
+    // When
+    const GLuint p = glcb::buildProgram(feedbackDesc(), &error);
+
+    // Then
+    EXPECT_EQ(p, 0u);
     EXPECT_THAT(error, HasSubstr("vertex: "));
     EXPECT_THAT(error, ::testing::Not(HasSubstr("fragment")));
     EXPECT_THAT(error, ::testing::Not(HasSubstr("link: ")));
 }
 
 // Scenario: the shaders compile but the program does not link
+//   Given shaders the compiler accepts and a linker that rejects the program
 //   When the program is built
 //   Then the result is 0 and the error carries the program log
 TEST_F(BuildProgramTest, LinkFailureReportsTheProgramLog) {
+    // Given
     g_gl.linkOk = false;
     std::string error;
-    EXPECT_EQ(glcb::buildProgram(feedbackDesc(), &error), 0u);
+
+    // When
+    const GLuint p = glcb::buildProgram(feedbackDesc(), &error);
+
+    // Then
+    EXPECT_EQ(p, 0u);
     EXPECT_THAT(error, HasSubstr("mock link failure"));
     EXPECT_EQ(calls("gl.deleteProgram(P[100]);"), 1) << trace();
 }
 
 // Scenario: the caller does not want the error text
 //   Given a failing build and no error string
+//   When the program is built
 //   Then the result is still 0 and no log is fetched
 TEST_F(BuildProgramTest, FailureWithoutAnErrorSinkFetchesNoLog) {
+    // Given
     g_gl.linkOk = false;
-    EXPECT_EQ(glcb::buildProgram(feedbackDesc()), 0u);
+
+    // When
+    const GLuint p = glcb::buildProgram(feedbackDesc());
+
+    // Then
+    EXPECT_EQ(p, 0u);
     EXPECT_EQ(calls("gl.getProgramInfoLog") + calls("gl.getShaderInfoLog"), 0) << trace();
 }
 
@@ -301,6 +353,7 @@ protected:
 };
 
 // Scenario: the same description is requested twice
+//   Given a device that has built no program yet
 //   When program() is called twice with equal descriptions
 //   Then the program is compiled and linked once and both calls return it
 TEST_F(DeviceProgramTest, EqualDescriptionsShareOneProgram) {
@@ -364,20 +417,29 @@ TEST_F(DeviceProgramTest, AFusedProgramIsLinkedOnceAndFoundAgainForFree) {
 //   When it is requested again
 //   Then no GL call is made
 TEST_F(DeviceProgramTest, CacheHitMakesNoGlCalls) {
+    // Given
     glcb::Device dev;
     dev.program(feedbackDesc());
     g_log.clear();
+
+    // When
     dev.program(feedbackDesc());
+
+    // Then
     EXPECT_TRUE(g_log.empty()) << trace();
 }
 
 // Scenario: different descriptions get different programs
 //   Given two descriptions that differ only in a block's slot
+//   When the device is asked for a program for each
 //   Then two programs are linked
 TEST_F(DeviceProgramTest, DifferentDescriptionsGetDifferentPrograms) {
+    // Given
     glcb::Device dev;
     glcb::ProgramDesc other = feedbackDesc();
     other.blocks[0].index = 2;
+
+    // When / Then
     EXPECT_NE(dev.program(feedbackDesc()), dev.program(other));
     EXPECT_EQ(calls("gl.linkProgram"), 2) << trace();
 }
@@ -430,6 +492,7 @@ TEST_F(DeviceProgramTest, BuildingWithSamplersInvalidatesTheProgramFilter) {
 //   When a program without samplers is built and the pipeline is drawn again
 //   Then its program is not bound a second time
 TEST_F(DeviceProgramTest, BuildingWithoutSamplersKeepsTheProgramFilter) {
+    // Given
     glcb::Device dev;
     glcb::Pipeline first;
     first.program = 1;
@@ -437,8 +500,12 @@ TEST_F(DeviceProgramTest, BuildingWithoutSamplersKeepsTheProgramFilter) {
     cb.setPipeline(dev.createPipeline(first));
     cb.draw(3);
     dev.submit(pass(), cb);
+
+    // When
     dev.program(feedbackDesc());
     dev.submit(pass(), cb);
+
+    // Then
     EXPECT_EQ(calls("gl.useProgram(P[1]);"), 1) << trace();
 }
 
@@ -447,6 +514,7 @@ TEST_F(DeviceProgramTest, BuildingWithoutSamplersKeepsTheProgramFilter) {
 //   When it is destroyed
 //   Then both programs are deleted
 TEST_F(DeviceProgramTest, ProgramsAreDeletedWithTheDevice) {
+    // Given
     {
         glcb::Device dev;
         glcb::ProgramDesc other = feedbackDesc();
@@ -454,7 +522,10 @@ TEST_F(DeviceProgramTest, ProgramsAreDeletedWithTheDevice) {
         dev.program(feedbackDesc());
         dev.program(other);
         EXPECT_EQ(calls("gl.deleteProgram"), 0) << trace();
+        // When
     }
+
+    // Then
     EXPECT_EQ(calls("gl.deleteProgram(P[100]);") + calls("gl.deleteProgram(P[101]);"), 2) << trace();
 }
 
