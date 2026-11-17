@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Demo: //demo:galaxy_wasm, a galaxy stepped by one glcb kernel on this
      browser's WebGL2. Serve the workspace root and open /demo/galaxy.html;
-     ?n= sets the particles. -->
+     ?n= sets the particles, ?report= makes it report to tools/wasm/page.js. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>glcb: a galaxy on WebGL2</title>
@@ -24,8 +24,19 @@
   const fit = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
   fit();
   addEventListener("resize", fit);
-  function galaxySays(text) { document.getElementById("says").textContent = text; }
+  let said = "starting";
+  function galaxySays(text) { document.getElementById("says").textContent = said = text; }
   window.onerror = (message) => galaxySays("error: " + message);
   canvas.addEventListener("webglcontextlost", () => galaxySays("the WebGL context was lost"));
+  // ?report=8: after that many seconds, what the corner says goes to the server
+  // that opened the page (tools/wasm/page.js), under PASS if frames were drawn.
+  const report = new URLSearchParams(location.search).get("report");
+  if (report) setTimeout(() => {
+    const gl = canvas.getContext("webgl2");
+    const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "no WebGL2 context";
+    document.title = (/frames a second/.test(said) ? "PASS" : "FAIL") + " | " + canvas.width + "x" + canvas.height + " on " + renderer;
+    fetch("/result", { method: "POST", body: document.title + "\n" + said }).catch(() => {});
+  }, Number(report) * 1000);
 </script>
 <script src="../bazel-bin/demo/galaxy_page.js"></script>
