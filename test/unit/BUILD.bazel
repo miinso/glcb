@@ -14,6 +14,7 @@ WARNINGS = [
 
 # name -> the unit under test
 UNITS = {
+    "accuracy_test": "//bench:accuracy",
     "arena_test": "//glcb:arena",
     "cache_test": "//glcb:cache",
     "cached_test": "//glcb:cached",
@@ -25,6 +26,7 @@ UNITS = {
     "ring_test": "//glcb:ring",
     "sampling_test": "//bench:sampling",
     "shader_test": "//glcb:shader",
+    "story_test": "//bench:story",
     "stream_test": "//glcb:stream",
 }
 

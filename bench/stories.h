@@ -4,8 +4,8 @@
 //
 // A story is a kernel stepped back and forth between two arrays of n
 // elements, where element i starts at kStart + i. Every step adds 1 to every
-// element, so afterwards both arrays say how many steps were run, and their
-// two ends that all of every array was computed (wrong()).
+// element, so afterwards the arrays say how many steps were run, and every
+// element of both is compared with what the CPU expects (wrong(), story.h).
 //
 //   step     adds 1 to its element
 //   gather   reads the other array back to front and adds 1; over buffers the
@@ -13,6 +13,7 @@
 //   feedback | grid   arrays in buffers (transform feedback) or in textures (a triangle)
 #pragma once
 
+#include "bench/story.h"
 #include "glcb/glcb.h"
 #include "glcb/kernel.h"
 
@@ -21,17 +22,6 @@
 #include <vector>
 
 namespace bench {
-
-constexpr uint32_t kStart = 7;  // what element 0 holds before the first step; element i holds i more
-
-struct Story {
-    bool grid;     // arrays in textures
-    bool gathers;  // the kernel reads the other array through a gather
-};
-
-inline std::string name(Story story) {
-    return std::string(story.gathers ? "gather" : "step") + (story.grid ? "/grid" : "/feedback");
-}
 
 // Adds 1 to its element.
 inline glcb::kernel::Kernel stepKernel() {
@@ -115,64 +105,59 @@ inline void record(glcb::CommandBuffer& cb, const Stage& s, uint32_t steps, bool
     }
 }
 
-// Elements of an array, read from where it lives. The call comes back when
-// the GPU has computed them: a page has no other way to wait for that.
-// Leaves GL_COPY_READ_BUFFER and the framebuffer unbound.
-struct Ends {
-    uint32_t first = 0, last = 0;
-};
-
-inline Ends read(const glcb::Device& dev, glcb::ArrayId array, uint32_t n, bool both) {
-    Ends ends;
+// Every element of an array, read from where it lives. The call comes back
+// when the GPU has computed them. A texture is read a row at a time: a
+// framebuffer hands an integer texel back as four lanes, and a row of those
+// is a buffer of a sensible size where the whole array is not. Leaves
+// GL_COPY_READ_BUFFER and the framebuffer unbound.
+inline std::vector<uint32_t> all(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
+    std::vector<uint32_t> x(n);
     if (dev.home(array) == glcb::kernel::Home::Buffer) {
-        std::vector<uint32_t> x(both ? n : 1);
         glBindBuffer(GL_COPY_READ_BUFFER, dev.buffer(array));
-        glcb::readBoundBuffer(GL_COPY_READ_BUFFER, uint32_t(x.size() * 4), reinterpret_cast<uint8_t*>(x.data()));
+        glcb::readBoundBuffer(GL_COPY_READ_BUFFER, n * 4, reinterpret_cast<uint8_t*>(x.data()));
         glBindBuffer(GL_COPY_READ_BUFFER, 0);
-        ends = {x.front(), x.back()};
-        return ends;
+        return x;
     }
     const glcb::kernel::Fold fold = glcb::kernel::fold(n, dev.caps().textureSize);
     GLuint f = 0;
     glGenFramebuffers(1, &f);
     glBindFramebuffer(GL_FRAMEBUFFER, f);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dev.texture(array), 0);
-    uint32_t texel[4] = {};
-    glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texel);
-    ends.first = ends.last = texel[0];
-    if (both) {
-        glReadPixels(GLint((n - 1) % fold.width), GLint((n - 1) / fold.width), 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT,
-                     texel);
-        ends.last = texel[0];
+    std::vector<uint32_t> row(size_t(fold.width) * 4);
+    for (uint32_t done = 0; done < n; done += fold.width) {
+        const uint32_t count = n - done < fold.width ? n - done : fold.width;
+        glReadPixels(0, GLint(done / fold.width), GLsizei(count), 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, row.data());
+        for (uint32_t i = 0; i < count; ++i) x[done + i] = row[size_t(i) * 4];
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &f);
-    return ends;
+    return x;
 }
 
 // The first element only: the cheapest read that waits for a run.
-inline uint32_t first(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
-    return read(dev, array, n, /*both=*/false).first;
+inline uint32_t first(const glcb::Device& dev, glcb::ArrayId array) {
+    uint32_t x = 0;
+    if (dev.home(array) == glcb::kernel::Home::Buffer) {
+        glBindBuffer(GL_COPY_READ_BUFFER, dev.buffer(array));
+        glcb::readBoundBuffer(GL_COPY_READ_BUFFER, 4, reinterpret_cast<uint8_t*>(&x));
+        glBindBuffer(GL_COPY_READ_BUFFER, 0);
+        return x;
+    }
+    GLuint f = 0;
+    glGenFramebuffers(1, &f);
+    glBindFramebuffer(GL_FRAMEBUFFER, f);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dev.texture(array), 0);
+    uint32_t texel[4] = {};
+    glReadPixels(0, 0, 1, 1, GL_RGBA_INTEGER, GL_UNSIGNED_INT, texel);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &f);
+    return texel[0];
 }
 
-// The first and the last element.
-inline Ends ends(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) { return read(dev, array, n, /*both=*/true); }
-
-// Empty if the arrays hold what `steps` steps leave in them, an even number
-// of at least 2; else what they hold instead. The last step wrote a, which
-// has every element `steps` up; the one before wrote b, one step behind, and
-// a gather wrote it back to front. A step too many or too few, or one that
-// did not reach the end of an array, shows in one of the four.
+// Empty if every element of both arrays is what `steps` steps leave there, an
+// even number of at least 2; else what story.h's wrong() says of them.
 inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps) {
-    const uint32_t ran = uint32_t(steps), end = s.n - 1;
-    const Ends a = ends(dev, s.a, s.n), b = ends(dev, s.b, s.n);
-    const Ends wantA{kStart + ran, kStart + end + ran};
-    const Ends wantB = s.story.gathers ? Ends{kStart + end + ran - 1, kStart + ran - 1}
-                                       : Ends{kStart + ran - 1, kStart + end + ran - 1};
-    if (a.first == wantA.first && a.last == wantA.last && b.first == wantB.first && b.last == wantB.last) return "";
-    const auto text = [](Ends e) { return std::to_string(e.first) + " to " + std::to_string(e.last); };
-    return "after " + std::to_string(steps) + " steps the arrays go from " + text(a) + " and from " + text(b) +
-           ", not from " + text(wantA) + " and from " + text(wantB);
+    return wrong(s.story, s.n, steps, all(dev, s.a, s.n), all(dev, s.b, s.n));
 }
 
 }  // namespace bench
