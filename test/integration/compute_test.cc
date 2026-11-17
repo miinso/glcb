@@ -2286,6 +2286,7 @@ TEST_F(ComputeTest, ARepeatNeitherUsesNorChangesTheBindGroupOfTheStream) {
     }, from)) << trace(from);
     EXPECT_EQ(calls(triangle, from), 2) << trace(from);
 }
+
 // The rasterizer is off for a dispatch over buffers, and stays off until
 // something has to rasterize: turning it off and on around every step is two
 // calls a step that change nothing between captures.
@@ -2566,8 +2567,6 @@ TEST_F(ComputeTest, ACaptureThatRasterizesAfterADispatchGetsTheRasterizerOn) {
     EXPECT_EQ(calls(kDiscardOn, from), 1) << trace(from);
     EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
 }
-
-
 
 #ifndef NDEBUG
 class ComputeDeathTest : public ComputeTest {

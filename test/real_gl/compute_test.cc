@@ -749,6 +749,84 @@ TEST_F(ComputeTest, AnArrayDrawnInATextureIsGatheredIntoABufferInTheSamePass) {
     EXPECT_EQ(read<uint32_t>(dev, mirrored), want);
 }
 
+// Scenario: a triangle between two captures is drawn, and the pass leaves the rasterizer on
+//   Given a pipeline over buffers that adds one, with bind groups both ways over 5000 uints counted from 0
+//   And the pipeline that numbers an array of 5000 uints in a texture
+//   When a step, the numbering and a step back are dispatched in one compute pass
+//   And a raster pass that clears the canvas to blue follows
+//   Then the context reports no error
+//   And the buffers hold i + 2 and i + 1: both captures ran
+//   And element i of the texture holds i * 3 + 5: the triangle between them was not discarded
+//   And the rasterizer is on when the compute pass ends, and the canvas is blue: the clear was not dropped
+TEST_F(ComputeTest, ATriangleBetweenTwoCapturesIsDrawnAndThePassLeavesTheRasterizerOn) {
+    // Given
+    constexpr uint32_t kCount = 5000;
+    glcb::Device dev;
+    Kernel plus;
+    plus.name = "plus";
+    plus.in = plus.out = {{"x", u32}};
+    plus.body = "s.x = s.x + 1u;";
+    const Kernel n = number();
+    const Program steps{{&plus}}, numbers{{&n}};
+    std::string why;
+    const glcb::ComputePipelineId feedback = dev.createComputePipeline(steps, buffers(steps), &why);
+    ASSERT_NE(feedback, 0u) << why;
+    const glcb::ComputePipelineId grid = dev.createComputePipeline(numbers, Layout{}, &why);
+    ASSERT_NE(grid, 0u) << why;
+    std::vector<uint32_t> start(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) start[i] = i;
+    const glcb::ArrayId a = dev.createArray(u32, kCount, start.data()), b = dev.createArray(u32, kCount);
+    const glcb::ArrayId id = dev.createArray(u32, kCount, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(feedback, {{"x", a}}, {{"x", b}}, &why);
+    ASSERT_NE(there, 0u) << why;
+    const glcb::BindGroupId back = dev.createBindGroup(feedback, {{"x", b}}, {{"x", a}}, &why);
+    ASSERT_NE(back, 0u) << why;
+    const glcb::BindGroupId numbered = dev.createBindGroup(grid, {}, {{"id", id}}, &why);
+    ASSERT_NE(numbered, 0u) << why;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(feedback);
+    cb.setBindGroup(there);
+    cb.dispatch(kCount, 1);
+    cb.setComputePipeline(grid);
+    cb.setBindGroup(numbered);
+    cb.dispatch(kCount, 1);
+    cb.setComputePipeline(feedback);
+    cb.setBindGroup(back);
+    cb.dispatch(kCount, 1);
+    glcb::PassDesc blue;
+    blue.width = blue.height = 64;
+    blue.color[0] = blue.color[1] = 0;
+    blue.color[2] = blue.color[3] = 1;
+    const glcb::CommandBuffer nothing(dev.caps().uboAlign);
+
+    // When
+    dev.submit(computePass(), cb);
+    const bool discarding = glIsEnabled(GL_RASTERIZER_DISCARD) == GL_TRUE;
+    dev.submit(blue, nothing);
+    const GLenum submitted = glGetError();
+
+    // Then
+    EXPECT_EQ(submitted, GLenum(GL_NO_ERROR));
+    std::vector<uint32_t> twoOn(kCount), oneOn(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) {
+        twoOn[i] = i + 2;
+        oneOn[i] = i + 1;
+    }
+    EXPECT_EQ(read<uint32_t>(dev, a), twoOn);
+    EXPECT_EQ(read<uint32_t>(dev, b), oneOn);
+    const std::vector<uint32_t> got = texels<uint32_t>(dev, id, kCount, GL_RGBA_INTEGER, GL_UNSIGNED_INT);
+    size_t wrong = 0;
+    for (uint32_t i = 0; i < kCount; ++i)
+        if (got[i * 4] != i * 3u + 5u) ++wrong;
+    EXPECT_EQ(wrong, 0u);
+    EXPECT_FALSE(discarding);
+    uint8_t rgba[4] = {9, 9, 9, 9};
+    glReadPixels(32, 32, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    EXPECT_EQ(rgba[0], 0);
+    EXPECT_EQ(rgba[1], 0);
+    EXPECT_EQ(rgba[2], 255);
+}
+
 // Scenario: arrays that live in textures are uploaded and gathered exactly
 //   Given 5000 elements of three floats and 5000 of three uints, each made in a texture with data,
 //     and 7 ivec2 and 9 floats made the same way: every kind of upload a context has to take
