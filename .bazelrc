@@ -1,4 +1,8 @@
-build --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
+# C++17, said the way the host's compiler takes it (build:<os> applies on that host).
+common --enable_platform_specific_config
+build:linux --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
+build:macos --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
+build:windows --cxxopt=/std:c++17 --host_cxxopt=/std:c++17
 test --test_output=errors
 
 # Targets tagged "wasm" are built by emcc, and its tests run under node, only

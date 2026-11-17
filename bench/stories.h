@@ -164,11 +164,11 @@ inline Ends ends(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) { ret
 // a gather wrote it back to front. A step too many or too few, or one that
 // did not reach the end of an array, shows in one of the four.
 inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps) {
-    const uint32_t ran = uint32_t(steps), far = s.n - 1;
+    const uint32_t ran = uint32_t(steps), end = s.n - 1;
     const Ends a = ends(dev, s.a, s.n), b = ends(dev, s.b, s.n);
-    const Ends wantA{kStart + ran, kStart + far + ran};
-    const Ends wantB = s.story.gathers ? Ends{kStart + far + ran - 1, kStart + ran - 1}
-                                       : Ends{kStart + ran - 1, kStart + far + ran - 1};
+    const Ends wantA{kStart + ran, kStart + end + ran};
+    const Ends wantB = s.story.gathers ? Ends{kStart + end + ran - 1, kStart + ran - 1}
+                                       : Ends{kStart + ran - 1, kStart + end + ran - 1};
     if (a.first == wantA.first && a.last == wantA.last && b.first == wantB.first && b.last == wantB.last) return "";
     const auto text = [](Ends e) { return std::to_string(e.first) + " to " + std::to_string(e.last); };
     return "after " + std::to_string(steps) + " steps the arrays go from " + text(a) + " and from " + text(b) +

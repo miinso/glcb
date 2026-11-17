@@ -36,6 +36,14 @@ private:
     }
 
     bool create(Backend backend, bool webglCompatible, int width, int height) {
+#if REALGL_GLAD_EGL
+        // libEGL by name, from where the system looks for libraries: on
+        // Windows, beside the program first.
+        if (!gladLoaderLoadEGL(EGL_NO_DISPLAY) || !eglGetPlatformDisplay) {
+            error_ += "libEGL could not be loaded; ";
+            return false;
+        }
+#endif
         display_ = eglGetPlatformDisplay(EGL_PLATFORM_ANGLE_ANGLE, EGL_DEFAULT_DISPLAY, displayAttribs(backend).data());
         if (display_ == EGL_NO_DISPLAY || !eglInitialize(display_, nullptr, nullptr)) {
             display_ = EGL_NO_DISPLAY;
