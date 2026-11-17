@@ -251,10 +251,10 @@ TEST(KernelPlan, AnElementGoesFromAttributesThroughTheBodyToTheOutputs) {
         "out vec4 glcb_o0;\n",
         "out vec4 glcb_o1;\n",
         "struct State {\n  vec4 pos;\n  vec4 vel;\n};\n",
-        "void k0_step(inout State s, int gid) {\n" + k.body + "\n}\n",
+        "void k0_step(inout State s, int gid, int iter) {\n" + k.body + "\n}\n",
         "void main() {\n",
         "  State s;\n  s.pos = glcb_i0;\n  s.vel = glcb_i1;\n",
-        "  k0_step(s, gid);\n",
+        "  k0_step(s, gid, D.launch.w);\n",
         "  glcb_o0 = s.pos;\n  glcb_o1 = s.vel;\n",
         "  gl_Position = vec4(0.0);\n}\n",
     }));
@@ -525,11 +525,11 @@ TEST(KernelPlan, TwoKernelsAreFusedIntoOneMainInOrder) {
         "layout(location = 0) in vec4 glcb_i0;\nlayout(location = 1) in vec4 glcb_i1;\n",
         "out vec4 glcb_o0;\nout vec4 glcb_o1;\n",
         "struct State {\n  vec4 vel;\n  vec4 pos;\n};\n",
-        "void k0_accelerate(inout State s, int gid) {\n" + a.body + "\n}\n",
-        "void k1_move(inout State s, int gid) {\n" + m.body + "\n}\n",
+        "void k0_accelerate(inout State s, int gid, int iter) {\n" + a.body + "\n}\n",
+        "void k1_move(inout State s, int gid, int iter) {\n" + m.body + "\n}\n",
         "void main() {\n",
         "  State s;\n  s.vel = glcb_i0;\n  s.pos = glcb_i1;\n",
-        "  k0_accelerate(s, gid);\n  k1_move(s, gid);\n",
+        "  k0_accelerate(s, gid, D.launch.w);\n  k1_move(s, gid, D.launch.w);\n",
         "  glcb_o0 = s.vel;\n  glcb_o1 = s.pos;\n",
         "  gl_Position = vec4(0.0);\n}\n",
     }));
@@ -582,7 +582,7 @@ TEST(KernelPlan, AFusedKernelWithoutParametersHasNoMemberInTheBlock) {
 
     // Then
     EXPECT_THAT(p.desc.vertex, HasSubstr("  ivec4 launch;\n  P0_accelerate k0;\n  P2_move k2;\n} D;\n"));
-    EXPECT_THAT(p.desc.vertex, HasSubstr("#undef P\nvoid k1_clamp(inout State s, int gid) {\n" + clamp.body + "\n}\n#define P D.k2\n"));
+    EXPECT_THAT(p.desc.vertex, HasSubstr("#undef P\nvoid k1_clamp(inout State s, int gid, int iter) {\n" + clamp.body + "\n}\n#define P D.k2\n"));
     EXPECT_THAT(p.paramSizes, ElementsAre(16u, 0u, 16u));
 }
 
@@ -605,7 +605,7 @@ TEST(KernelPlan, AKernelListedTwiceRunsTwice) {
 
     // Then
     EXPECT_EQ(p.backend, Backend::Feedback);
-    EXPECT_TRUE(inOrder(p.desc.vertex, {"void k0_twice(", "void k1_twice(", "  k0_twice(s, gid);\n  k1_twice(s, gid);\n"}));
+    EXPECT_TRUE(inOrder(p.desc.vertex, {"void k0_twice(", "void k1_twice(", "  k0_twice(s, gid, D.launch.w);\n  k1_twice(s, gid, D.launch.w);\n"}));
     EXPECT_THAT(p.desc.varyings, ElementsAre("glcb_o0"));
     EXPECT_THAT(p.desc.vertex, Not(HasSubstr("glcb_i1")));
 }
@@ -1340,7 +1340,7 @@ TEST(KernelGrid, ArraysWithNoStatedHomeMakeAFragmentGridProgram) {
     EXPECT_THAT(f, HasSubstr("void main() {\n  ivec2 at = ivec2(gl_FragCoord.xy);\n  int gid = (at.y << S.arr[1].z) + at.x;\n"
                              "  if (gid >= D.launch.x) discard;\n  State s;\n"));
     EXPECT_THAT(f, HasSubstr("  s.pos = texelFetch(glcb_i0, at, 0);\n  s.acc = vec3(0);\n  s.vel = texelFetch(glcb_i1, at, 0);\n"));
-    EXPECT_THAT(f, HasSubstr("  k0_gravity(s, gid);\n  k1_kick(s, gid);\n  k2_move(s, gid);\n  glcb_o0 = s.vel;\n  glcb_o1 = s.pos;\n}\n"));
+    EXPECT_THAT(f, HasSubstr("  k0_gravity(s, gid, D.launch.w);\n  k1_kick(s, gid, D.launch.w);\n  k2_move(s, gid, D.launch.w);\n  glcb_o0 = s.vel;\n  glcb_o1 = s.pos;\n}\n"));
     EXPECT_THAT(f, HasSubstr("vec4 load_bodies(int i) { return texelFetch(glcb_t0, ivec2(i & S.arr[0].x, i >> S.arr[0].z), 0); }"));
     EXPECT_THAT(f, Not(HasSubstr("gl_VertexID")));
     ASSERT_EQ(p.desc.samplers.size(), 3u);
@@ -1400,7 +1400,7 @@ TEST(KernelGrid, TheParameterBlockIsTheSameAsTheFeedbackPrograms) {
     EXPECT_EQ(grid.blockBytes, feedback.blockBytes);
     EXPECT_EQ(grid.paramSizes, feedback.paramSizes);
     EXPECT_THAT(grid.desc.fragment, HasSubstr("  ivec4 launch;\n  P0_accelerate k0;\n  P1_move k1;\n} D;\n"));
-    EXPECT_THAT(grid.desc.fragment, HasSubstr("#define P D.k1\nvoid k1_move(inout State s, int gid) {\n" + m.body + "\n}\n#undef P\n"));
+    EXPECT_THAT(grid.desc.fragment, HasSubstr("#define P D.k1\nvoid k1_move(inout State s, int gid, int iter) {\n" + m.body + "\n}\n#undef P\n"));
     EXPECT_THAT(grid.desc.vertex, Not(HasSubstr("glcb_Params")));
 }
 
@@ -1464,6 +1464,31 @@ TEST(KernelGrid, AGridProgramFindsItsElementThroughTheShapeBlock) {
     ASSERT_EQ(feedback.backend, Backend::Feedback) << feedback.why;
     EXPECT_EQ(feedback.desc.blocks.size(), 1u);
     EXPECT_THAT(feedback.desc.vertex, Not(HasSubstr("glcb_Shape")));
+}
+
+// Scenario: a kernel's body sees which step of a repeated dispatch it runs
+//   Given a kernel whose body adds iter to the element
+//   When it is planned over buffers, and over textures
+//   Then in both programs its function takes iter after gid
+//   And main hands it the fourth number of the launch, which is where a dispatch puts its step
+TEST(KernelStep, AKernelSeesTheStepOfARepeatedDispatch) {
+    // Given
+    Kernel k;
+    k.name = "tally";
+    k.in = k.out = {{"x", {Scalar::U32, 1}}};
+    k.body = "s.x += uint(iter);";
+
+    // When
+    const Plan feedback = glcb::kernel::plan({{&k}}, buffers(k));
+    const Plan grid = glcb::kernel::plan({{&k}}, {});
+
+    // Then
+    ASSERT_EQ(feedback.backend, Backend::Feedback) << feedback.why;
+    ASSERT_EQ(grid.backend, Backend::Grid) << grid.why;
+    for (const std::string* src : {&feedback.desc.vertex, &grid.desc.fragment}) {
+        EXPECT_THAT(*src, HasSubstr("void k0_tally(inout State s, int gid, int iter) {\ns.x += uint(iter);\n}\n"));
+        EXPECT_THAT(*src, HasSubstr("  k0_tally(s, gid, D.launch.w);\n"));
+    }
 }
 
 // Scenario: a dispatch draws only the rows its elements take

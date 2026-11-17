@@ -439,10 +439,17 @@ void checkCompute(App& app) {
 //     a bind group that gathers the first array into a third texture
 //   And a kernel planned over buffers that gathers the third texture into a
 //     buffer, element for element
+//   And the kernel that doubles x on an even step and halves it on an odd
+//     one, adding the step number, planned over textures, with a bind group
+//     each way between the same two arrays
 //   And a system that dispatches 1048576 elements there with k = 2, back with
-//     k = 0.5, through the gather and into the buffer, and asks for its bytes
+//     k = 0.5, repeats four steps of the third kernel there and back as one
+//     command, then dispatches through the gather and into the buffer, and
+//     asks for its bytes
 //   When the world progresses until the readback is delivered
-//   Then element i of the buffer holds 2.5 * (1048575 - i) + 1, exactly:
+//   Then element i of the buffer holds 2.5 * (1048575 - i) + 6, exactly:
+//     the four steps took x through 2 x, x + 1 and 2 x + 4 to x + 5, each
+//     seeing its own number,
 //     every texel of 256 rows was drawn once per dispatch, each dispatch
 //     sampled what the one before it drew, and the raster passes in between
 //     left the draws alone
@@ -459,15 +466,16 @@ void checkGrid(App& app) {
     for (uint32_t i = kGridElements; whole && i-- > 0;) {
         float got = 0;
         std::memcpy(&got, r.data + size_t(i) * sizeof got, sizeof got);
-        if (got == 2.5f * float(kGridElements - 1 - i) + 1.0f) continue;
+        if (got == 2.5f * float(kGridElements - 1 - i) + 6.0f) continue;
         ++wrong;
         firstWrong = i;
         found = got;
     }
     app.grid.known = true;
     app.grid.pass = wrong == 0;
-    app.grid.text = "frame " + std::to_string(app.frames) + ": three dispatches over " + std::to_string(kGridElements);
-    if (wrong == 0) app.grid.text += " elements in float textures grew every one there and back and gathered them back to front";
+    app.grid.text = "frame " + std::to_string(app.frames) + ": three dispatches and four repeated steps over " + std::to_string(kGridElements);
+    if (wrong == 0)
+        app.grid.text += " elements in float textures grew every one there and back, stepped them four times and gathered them back to front";
     else if (!whole) app.grid.text += " elements in float textures came back as " + std::to_string(r.size) + " bytes";
     else
         app.grid.text += " elements in float textures left " + std::to_string(wrong) + " wrong, the first at " +
@@ -928,6 +936,15 @@ int main() {
         const glcb::BindGroupId gridThere = app.dev.createBindGroup(pGridGrow, {{"x", t0}}, {{"x", t1}}, &refused);
         const glcb::BindGroupId gridBack = app.dev.createBindGroup(pGridGrow, {{"x", t1}}, {{"x", t0}}, &refused);
         keep(refused);
+        glcb::kernel::Kernel sway;
+        sway.name = "sway";
+        sway.in = sway.out = {{"x", f32}};
+        sway.body = "s.x = (iter % 2 == 0 ? s.x * 2.0 : s.x * 0.5) + float(iter);";
+        const glcb::ComputePipelineId pSway = app.dev.createComputePipeline({{&sway}}, {}, &refused);
+        keep(refused);
+        const glcb::BindGroupId swayThere = app.dev.createBindGroup(pSway, {{"x", t0}}, {{"x", t1}}, &refused);
+        const glcb::BindGroupId swayBack = app.dev.createBindGroup(pSway, {{"x", t1}}, {{"x", t0}}, &refused);
+        keep(refused);
         const glcb::ComputePipelineId pGridMirror = app.dev.createComputePipeline({{&mirror}}, {}, &refused);
         keep(refused);
         const glcb::BindGroupId gridGathers =
@@ -944,7 +961,7 @@ int main() {
         const glcb::ArrayId flat = app.dev.createArray(f32, kGridElements);
         const glcb::BindGroupId flattens = app.dev.createBindGroup(pFlatten, {}, {{"copy", flat}}, {{"x", t2}}, &refused);
         keep(refused);
-        if (!gridThere || !gridBack || !gridGathers || !flattens) {
+        if (!gridThere || !gridBack || !swayThere || !swayBack || !gridGathers || !flattens) {
             emscripten_set_window_title(("FAIL | dispatch over textures: " + why).c_str());
             return 1;
         }
@@ -963,6 +980,8 @@ int main() {
             cb.dispatch(kGridElements, 1, Grow{2.0f, {}});
             cb.setBindGroup(gridBack);
             cb.dispatch(kGridElements, 1, Grow{0.5f, {}});
+            cb.setComputePipeline(pSway);
+            cb.repeat(4, {swayThere, swayBack}, kGridElements, 1);
             cb.setComputePipeline(pGridMirror);
             cb.setBindGroup(gridGathers);
             cb.dispatch(kGridElements, 1);

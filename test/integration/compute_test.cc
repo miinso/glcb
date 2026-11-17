@@ -112,6 +112,27 @@ Kernel twice() {
     return k;
 }
 
+// The bytes of the first upload of the frame's uniform buffer logged from `from` on.
+std::vector<int> uploaded(size_t from) {
+    std::vector<int> bytes;
+    const std::string open = "gl.bufferData(" + std::to_string(GL_UNIFORM_BUFFER) + ",new Uint8Array([";
+    const std::ptrdiff_t at = firstIndex(open, from);
+    if (at < 0) return bytes;
+    const std::string& line = g_log[size_t(at)];
+    for (size_t i = open.size(); i < line.size() && line[i] != ']'; ++i) {
+        if (line[i] == ',') continue;
+        size_t used = 0;
+        bytes.push_back(std::stoi(line.substr(i), &used));
+        i += used - 1;
+    }
+    return bytes;
+}
+// The four numbers of the launch that starts at byte `at` of an upload, each from its low byte.
+std::vector<int> launchAt(const std::vector<int>& bytes, size_t at) {
+    if (at + 16 > bytes.size()) return {};
+    return {bytes[at], bytes[at + 4], bytes[at + 8], bytes[at + 12]};
+}
+
 // Every array of the program in a buffer.
 Layout buffers(const Program& program) {
     const glcb::kernel::Arrays a = glcb::kernel::arrays(program);
@@ -2015,6 +2036,229 @@ TEST_F(ComputeTest, TheDeviceDeletesItsFramebuffersAndItsEmptyVertexArray) {
     EXPECT_EQ(calls("gl.deleteVertexArray(V[50]);"), 1) << trace();
 }
 
+// Scenario: a repeat over textures takes turns through its bind groups
+//   Given the pipeline that doubles an array, two arrays of 4 in textures and a group each way
+//   When a repeat of 3 steps through the two groups is submitted
+//   Then three triangles are drawn: into the second array's framebuffer reading the first,
+//     the other way round, and the first way again
+//   And each step binds a block of its own, 256 bytes after the one before
+//   And the three launches are 4 elements in a row of 4, with step 0, 1 and 2
+TEST_F(ComputeTest, ARepeatOverTexturesTakesTurnsThroughItsGroups) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(3, {there, back}, 4, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    const std::string triangle = js("gl.drawArrays", GL_TRIANGLES, 0, 3);
+    EXPECT_TRUE(inOrder({
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 0, 16),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        triangle,
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 256, 16),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[81]"),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[61]"),
+        triangle,
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 512, 16),
+        js("gl.bindTexture", GL_TEXTURE_2D, "T[80]"),
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        triangle,
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(triangle, from), 3) << trace(from);
+    const std::vector<int> bytes = uploaded(from);
+    EXPECT_EQ(bytes.size(), 528u);
+    EXPECT_EQ(launchAt(bytes, 0), (std::vector<int>{4, 0, 4, 0}));
+    EXPECT_EQ(launchAt(bytes, 256), (std::vector<int>{4, 0, 4, 1}));
+    EXPECT_EQ(launchAt(bytes, 512), (std::vector<int>{4, 0, 4, 2}));
+}
+
+// Scenario: a repeat over buffers captures into its groups in turn, every step with the parameters given
+//   Given the move pipeline over buffers and bind groups that carry pos from one array to the other, both ways
+//   When a repeat of 2 steps through them over 2 rows of 4 elements with dt 0.5 is submitted
+//   Then the first step reads through the first group's vertex array and captures into its output,
+//     and the second through the second group's
+//   And each step's block holds 8 elements in rows of 4, its step number and dt 0.5
+TEST_F(ComputeTest, ARepeatOverBuffersCapturesIntoItsGroupsInTurn) {
+    // Given
+    glcb::Device dev;
+    const Kernel m = move();
+    const Program program{{&m}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId pos0 = dev.createArray(vec4, 8), pos1 = dev.createArray(vec4, 8), vel = dev.createArray(vec4, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"pos", pos0}, {"vel", vel}}, {{"pos", pos1}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"pos", pos1}, {"vel", vel}}, {{"pos", pos0}});
+    const glcb::BindGroupId groups[2] = {there, back};
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(2, groups, 2, 4, 2, MoveParams{0.5f, {}});
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 0, 32),
+        "gl.bindVertexArray(V[50]);",
+        js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[101]"),
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 256, 32),
+        "gl.bindVertexArray(V[51]);",
+        js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[100]"),
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls("gl.drawArrays", from), 2) << trace(from);
+    const std::vector<int> bytes = uploaded(from);
+    ASSERT_EQ(bytes.size(), 288u);
+    EXPECT_EQ(launchAt(bytes, 0), (std::vector<int>{8, 0, 4, 0}));
+    EXPECT_EQ(launchAt(bytes, 256), (std::vector<int>{8, 0, 4, 1}));
+    for (const size_t dt : {size_t(16), size_t(272)})  // 0.5f is 0x3f000000
+        EXPECT_EQ((std::vector<int>{bytes[dt], bytes[dt + 1], bytes[dt + 2], bytes[dt + 3]}), (std::vector<int>{0, 0, 0, 63})) << dt;
+}
+
+// Scenario: a repeat through one group draws into one framebuffer
+//   Given the pipeline that numbers an array in a texture, and its bind group
+//   When a repeat of 3 steps through that group alone is submitted
+//   Then three triangles are drawn into the group's framebuffer, which is bound once
+//   And after the first, a step is its own block bound and its triangle, nothing else
+TEST_F(ComputeTest, ARepeatThroughOneGroupDrawsIntoOneFramebuffer) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(3, {group}, 8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    const std::string triangle = js("gl.drawArrays", GL_TRIANGLES, 0, 3);
+    EXPECT_EQ(calls(triangle, from), 3) << trace(from);
+    EXPECT_EQ(calls(js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"), from), 1) << trace(from);
+    const std::ptrdiff_t first = firstIndex(triangle, from);
+    ASSERT_GE(first, 0) << trace(from);
+    const std::vector<std::string> rest(g_log.begin() + first + 1, g_log.end());
+    EXPECT_EQ(rest, (std::vector<std::string>{
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 256, 16),
+        triangle,
+        js("gl.bindBufferRange", GL_UNIFORM_BUFFER, glcb::kernel::kParamsSlot, "B[99]", 512, 16),
+        triangle,
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[0]"),
+    })) << trace(from);
+}
+
+// Scenario: a repeat of no steps is nothing
+//   Given a stream that holds only a repeat of 0 steps
+//   When it is submitted
+//   Then nothing is drawn and no uniform bytes are uploaded
+TEST_F(ComputeTest, ARepeatOfNoStepsIsNothing) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId id = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId group = dev.createBindGroup(pipeline, {}, {{"id", id}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(0, {group}, 8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.drawArrays", from), 0) << trace(from);
+    EXPECT_TRUE(uploaded(from).empty()) << trace(from);
+    EXPECT_EQ(calls("gl.useProgram", from), 0) << trace(from);
+}
+
+// Scenario: a repeat with a refusal among its groups runs no step at all
+//   Given a group that was made and one that was refused when it was asked for
+//   When a repeat through both is submitted, and one with no pipeline set
+//   Then nothing is drawn: half the steps of a ping-pong would leave the arrays in neither state
+TEST_F(ComputeTest, ARepeatWithARefusalAmongItsGroupsRunsNoStep) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId refused = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", b}});
+    ASSERT_NE(there, 0u);
+    ASSERT_EQ(refused, 0u);
+    glcb::CommandBuffer withRefusal(dev.caps().uboAlign), withoutPipeline(dev.caps().uboAlign);
+    withRefusal.setComputePipeline(pipeline);
+    withRefusal.repeat(4, {there, refused}, 4, 1);
+    withoutPipeline.repeat(4, {there}, 4, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), withRefusal);
+    dev.submit(compute(), withoutPipeline);
+
+    // Then
+    EXPECT_EQ(calls("gl.drawArrays", from), 0) << trace(from);
+    EXPECT_EQ(calls("gl.bindFramebuffer", from), 0) << trace(from);
+}
+
+// Scenario: a repeat neither uses nor changes the bind group of the stream
+//   Given two groups of the pipeline that numbers an array, each over its own texture
+//   When a stream sets the first, repeats one step through the second, and then dispatches
+//   Then the repeat draws into the second group's framebuffer and the dispatch into the first's
+TEST_F(ComputeTest, ARepeatNeitherUsesNorChangesTheBindGroupOfTheStream) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = number();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId first = dev.createBindGroup(pipeline, {}, {{"id", a}});
+    const glcb::BindGroupId second = dev.createBindGroup(pipeline, {}, {{"id", b}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(first);
+    cb.repeat(1, {second}, 8, 1);
+    cb.dispatch(8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    const std::string triangle = js("gl.drawArrays", GL_TRIANGLES, 0, 3);
+    EXPECT_TRUE(inOrder({
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[61]"),
+        triangle,
+        js("gl.bindFramebuffer", GL_FRAMEBUFFER, "F[60]"),
+        triangle,
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(triangle, from), 2) << trace(from);
+}
+
 #ifndef NDEBUG
 class ComputeDeathTest : public ComputeTest {
 protected:
@@ -2171,6 +2415,60 @@ TEST_F(ComputeDeathTest, TheSmallestArrayInATextureBoundsADispatch) {
 
     // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "no larger than its smallest array");
+}
+
+// Scenario: a repeat goes through at least one bind group
+//   Given a stream
+//   When a repeat that names no group is recorded
+//   Then the contract is violated
+TEST_F(ComputeDeathTest, ARepeatGoesThroughAtLeastOneBindGroup) {
+    // Given
+    World w;
+    glcb::CommandBuffer cb(w.dev.caps().uboAlign);
+
+    // When / Then
+    EXPECT_DEATH(cb.repeat(2, nullptr, 0, 8, 1, MoveParams{0.5f, {}}), "at least one bind group");
+}
+
+// Scenario: every bind group of a repeat goes with the pipeline
+//   Given the move pipeline with its group, and a second pipeline with a group of its own
+//   When a repeat under the first pipeline goes through both groups
+//   Then the contract is violated
+TEST_F(ComputeDeathTest, EveryBindGroupOfARepeatGoesWithThePipeline) {
+    // Given
+    World w;
+    const Kernel n = number();
+    const Program numbers{{&n}};
+    const glcb::ComputePipelineId other = w.dev.createComputePipeline(numbers, buffers(numbers));
+    const glcb::ArrayId id = w.dev.createArray(u32, 8);
+    const glcb::BindGroupId foreign = w.dev.createBindGroup(other, {}, {{"id", id}});
+    glcb::CommandBuffer cb(w.dev.caps().uboAlign);
+    cb.setComputePipeline(w.pipeline);
+    cb.repeat(2, {w.group, foreign}, 8, 1, MoveParams{0.5f, {}});
+
+    // When / Then
+    EXPECT_DEATH(w.dev.submit(compute(), cb), "made for another pipeline");
+}
+
+// Scenario: a repeat inside a capture is refused
+//   Given a stream that begins a transform feedback capture and then repeats a dispatch
+//   When it is submitted
+//   Then the contract is violated
+TEST_F(ComputeDeathTest, ARepeatInsideACaptureIsRefused) {
+    // Given
+    World w;
+    glcb::Pipeline points;
+    points.program = 1;
+    points.topology = GL_POINTS;
+    const glcb::PipelineId capture = w.dev.createPipeline(points);
+    glcb::CommandBuffer cb(w.dev.caps().uboAlign);
+    const glcb::TfTarget out[] = {{11, 0, 0}};
+    cb.beginTransformFeedback(capture, out, 1);
+    cb.setComputePipeline(w.pipeline);
+    cb.repeat(2, {w.group}, 8, 1, MoveParams{0.5f, {}});
+
+    // When / Then
+    EXPECT_DEATH(w.dev.submit(compute(), cb), "dispatch inside transform feedback");
 }
 #endif
 

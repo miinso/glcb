@@ -26,7 +26,11 @@
 // and writes a float and an integer array at once. After them a capture
 // gathers the integer texture the last of them drew into, which WebGL2 only
 // allows once that texture's framebuffer is no longer bound. The device is told its
-// textures are 4 texels a side, so every array of 16 folds into 4 rows. The
+// textures are 4 texels a side, so every array of 16 folds into 4 rows.
+//
+// The pass ends with two repeats, each three steps there, back and there
+// again as one command, of a kernel that doubles x and adds the step number:
+// one between the two buffers, one between the two textures. The
 // main pass that follows has to find its framebuffer, viewport and pipeline
 // state again. Its pipelines cull front faces (the page winds the quad
 // clockwise), which the triangle of a dispatch must not inherit.
@@ -155,7 +159,13 @@ int main(int argc, char** argv) {
     blend.gather = {{"id", {Scalar::U32, 1}}};
     blend.out = {{"mixed", {Scalar::F32, 3}}, {"tag", {Scalar::U32, 1}}};
     blend.body = "s.tag = load_id(size_id() - 1 - gid);\ns.mixed = vec3(s.x, float(s.tag), float(gid));";
+    glcb::kernel::Kernel stepUp;
+    stepUp.name = "stepUp";
+    stepUp.in = stepUp.out = {{"x", {Scalar::F32, 1}}};
+    stepUp.body = "s.x = s.x * 2.0 + float(iter);";
+    const glcb::ComputePipelineId pStep = dev.createComputePipeline({{&stepUp}}, oneEach);
     // No layout: every array of these lives in a texture.
+    const glcb::ComputePipelineId pGridStep = dev.createComputePipeline({{&stepUp}}, {});
     const glcb::ComputePipelineId pGridNumber = dev.createComputePipeline({{&number}}, {});
     const glcb::ComputePipelineId pSeed = dev.createComputePipeline({{&seed}}, {});
     const glcb::ComputePipelineId pGridGrow = dev.createComputePipeline({{&grow}}, {});
@@ -180,6 +190,8 @@ int main(int argc, char** argv) {
     const glcb::BindGroupId gMirror = dev.createBindGroup(pMirror, {}, {{"back", mirrored}}, {{"id", ids}});
     const glcb::BindGroupId gThere = dev.createBindGroup(pGrow, {{"x", x0}}, {{"x", x1}});
     const glcb::BindGroupId gBack = dev.createBindGroup(pGrow, {{"x", x1}}, {{"x", x0}});
+    const glcb::BindGroupId gStepThere = dev.createBindGroup(pStep, {{"x", x0}}, {{"x", x1}});
+    const glcb::BindGroupId gStepBack = dev.createBindGroup(pStep, {{"x", x1}}, {{"x", x0}});
     const glcb::kernel::Home inTexture = glcb::kernel::Home::Texture;
     const glcb::ArrayId gridIds = dev.createArray({Scalar::U32, 1}, kElements, nullptr, inTexture);
     const glcb::ArrayId t0 = dev.createArray({Scalar::F32, 1}, kElements, nullptr, inTexture);
@@ -189,12 +201,15 @@ int main(int argc, char** argv) {
     const glcb::BindGroupId gSeed = dev.createBindGroup(pSeed, {}, {{"x", t0}});
     const glcb::BindGroupId gGridThere = dev.createBindGroup(pGridGrow, {{"x", t0}}, {{"x", t1}});
     const glcb::BindGroupId gGridBack = dev.createBindGroup(pGridGrow, {{"x", t1}}, {{"x", t0}});
+    const glcb::BindGroupId gGridStepThere = dev.createBindGroup(pGridStep, {{"x", t0}}, {{"x", t1}});
+    const glcb::BindGroupId gGridStepBack = dev.createBindGroup(pGridStep, {{"x", t1}}, {{"x", t0}});
     const glcb::ArrayId tags = dev.createArray({Scalar::U32, 1}, kElements, nullptr, inTexture);
     const glcb::BindGroupId gBlend =
         dev.createBindGroup(pBlend, {{"x", t0}}, {{"mixed", mixed}, {"tag", tags}}, {{"id", ids}});
     const glcb::ArrayId gridMirrored = dev.createArray({Scalar::U32, 1}, kElements);
     const glcb::BindGroupId gGridMirror = dev.createBindGroup(pMirror, {}, {{"back", gridMirrored}}, {{"id", tags}});
-    if (!gGridNumber || !gSeed || !gGridThere || !gGridBack || !gBlend || !gGridMirror) {
+    if (!gGridNumber || !gSeed || !gGridThere || !gGridBack || !gBlend || !gGridMirror || !gStepThere || !gStepBack ||
+        !gGridStepThere || !gGridStepBack) {
         std::fprintf(stderr, "a compute pipeline or bind group over textures was refused\n");
         return 1;
     }
@@ -277,6 +292,10 @@ int main(int argc, char** argv) {
         cb.setComputePipeline(pMirror);
         cb.setBindGroup(gGridMirror);
         cb.dispatch(kElements, 1);
+        cb.setComputePipeline(pStep);
+        cb.repeat(3, {gStepThere, gStepBack}, kElements, 1);
+        cb.setComputePipeline(pGridStep);
+        cb.repeat(3, {gGridStepThere, gGridStepBack}, kElements, 1);
     });
 
     world.system("Capture").kind(flecs::OnStore).run([=](flecs::iter& it) {
