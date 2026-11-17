@@ -50,6 +50,8 @@ def main():
     commands = {}
     for action in graph.get("actions", []):
         args = action["arguments"]
+        if "-c" not in args:
+            continue  # emcc's, listed after a --config=wasm build: its arguments are in a params file
         source = args[args.index("-c") + 1]
         if source.startswith(("external/", "bazel-out/")):
             continue  # third-party and generated sources

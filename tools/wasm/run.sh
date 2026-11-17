@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the targets tagged "wasm" with emcc and runs them: the tests under
-# node (bazel test --config=wasm //...), the smoke page in headless Chrome
-# (software WebGL2). Prints one line per test and the page title; exits 0 if
-# all of them pass, 1 otherwise.
+# node (bazel test --config=wasm //...), the smoke page and the benchmark page
+# in headless Chrome (software WebGL2). Prints one line per test and what each
+# page reports; exits 0 if all of them pass, 1 otherwise.
 #
 #   tools/wasm/run.sh
 #   CHROME=chromium tools/wasm/run.sh
@@ -71,4 +71,26 @@ else
     status=1
 fi
 echo "test/wasm/smoke.html: $title"
+
+# The benchmark page, cut short: on a CPU rasterizer its times say nothing,
+# but every story has to compute what it times.
+if report="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick')"; then
+    :
+else
+    status=1
+fi
+echo "bench/dispatch_page.html?quick: $report"
+
+# Scenario: a benchmark page whose numbers are not what it computed fails
+#   Given the page told to expect one step more than each case runs
+#   When it runs
+#   Then it reports FAIL
+wrong="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_step' || true)"
+case "$wrong" in
+    FAIL*) echo "bench/dispatch_page.html?quick&expect_extra_step: FAIL, as it must" ;;
+    *)
+        echo "bench/dispatch_page.html?quick&expect_extra_step: expected FAIL, got: $wrong"
+        status=1
+        ;;
+esac
 exit "$status"

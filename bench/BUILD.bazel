@@ -1,4 +1,6 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 # Timings of the library on a real GLES 3.0 driver, with Google Benchmark.
@@ -17,6 +19,24 @@ WARNINGS = [
     "-Wshadow",
 ]
 
+# How a benchmark page sizes a run and sums up its samples. No GL: its suite
+# is //test/unit:sampling_test.
+cc_library(
+    name = "sampling",
+    hdrs = ["sampling.h"],
+    visibility = ["//test/unit:__pkg__"],
+)
+
+# What the benchmarks compute, on the native driver and in the browser alike.
+cc_library(
+    name = "stories",
+    hdrs = ["stories.h"],
+    deps = [
+        "//glcb",
+        "//glcb:kernel",
+    ],
+)
+
 cc_binary(
     name = "dispatch_bench",
     testonly = True,
@@ -24,8 +44,7 @@ cc_binary(
     copts = WARNINGS,
     target_compatible_with = LINUX,
     deps = [
-        "//glcb",
-        "//glcb:kernel",
+        ":stories",
         "//test/real_gl:headless",
         "@google_benchmark//:benchmark",
     ],
@@ -42,4 +61,41 @@ cc_test(
     tags = ["real_gl"],
     target_compatible_with = LINUX,
     deps = ["@googletest//:gtest_main"],
+)
+
+# The same stories on a page, for the browser's WebGL2 and, on CI's gpu job, a
+# graphics card. Only ever built through :dispatch_page_wasm, which switches
+# to the wasm platform. No Google Benchmark here: it links -pthread, and a
+# page's loop is not one a library can own.
+cc_binary(
+    name = "dispatch_page",
+    testonly = True,
+    srcs = ["dispatch_page.cc"],
+    # EM_ASM names its arguments $0, $1: Emscripten's own spelling.
+    copts = WARNINGS + ["-Wno-dollar-in-identifier-extension"],
+    linkopts = [
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        # The largest case holds four million elements, and reads them back once.
+        "-sALLOW_MEMORY_GROWTH=1",
+    ],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = [
+        ":sampling",
+        ":stories",
+    ],
+)
+
+#   bazel build --config=wasm //bench:dispatch_page_wasm
+#   tools/wasm/run.sh                # builds, then runs dispatch_page.html?quick in headless Chrome
+wasm_cc_binary(
+    name = "dispatch_page_wasm",
+    testonly = True,
+    cc_target = ":dispatch_page",
+    outputs = [
+        "dispatch_page.js",
+        "dispatch_page.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
 )

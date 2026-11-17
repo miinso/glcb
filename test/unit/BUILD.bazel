@@ -23,6 +23,7 @@ UNITS = {
     "program_desc_test": "//glcb:program_desc",
     "readback_queue_test": "//glcb:readback",
     "ring_test": "//glcb:ring",
+    "sampling_test": "//bench:sampling",
     "shader_test": "//glcb:shader",
     "stream_test": "//glcb:stream",
 }
