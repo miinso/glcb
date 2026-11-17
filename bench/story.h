@@ -113,24 +113,24 @@ struct Drift {
     size_t      off = 0;    // elements that are not exactly the reference
 };
 
-inline Drift judge(const char* which, const std::vector<float>& got, const std::vector<float>& want,
-                   uint32_t allowed) {
-    Drift d;
-    if (got.size() != want.size()) {
-        d.wrong = std::string(which) + " holds " + std::to_string(got.size()) + " elements, not " +
-                  std::to_string(want.size());
-        return d;
-    }
-    const Accuracy found = compare(got.data(), want.data(), want.size(), allowed);
-    d.worst = found.worst;
-    d.off = found.off;
-    if (found.ok()) return d;
+// What is said of floats too far from the reference: how many, and the worst.
+inline std::string tooFar(const char* which, const std::vector<float>& got, const std::vector<float>& want,
+                          uint32_t allowed, const Accuracy& found) {
     char values[64];
     std::snprintf(values, sizeof values, "%.9g, not %.9g", double(got[found.at]), double(want[found.at]));
-    d.wrong = std::to_string(found.wrong) + " of " + std::to_string(want.size()) + " elements of " + which +
-              " are more than " + std::to_string(allowed) + " ulp from the CPU's, the worst " +
-              std::to_string(found.worst) + " ulps at " + std::to_string(found.at) + ": " + values;
-    return d;
+    return std::to_string(found.wrong) + " of " + std::to_string(want.size()) + " elements of " + which +
+           " are more than " + std::to_string(allowed) + " ulp from the CPU's, the worst " +
+           std::to_string(found.worst) + " ulps at " + std::to_string(found.at) + ": " + values;
+}
+
+inline Drift judge(const char* which, const std::vector<float>& got, const std::vector<float>& want,
+                   uint32_t allowed) {
+    if (got.size() != want.size())
+        return Drift{std::string(which) + " holds " + std::to_string(got.size()) + " elements, not " +
+                         std::to_string(want.size()),
+                     0, 0};
+    const Accuracy found = compare(got.data(), want.data(), want.size(), allowed);
+    return Drift{found.ok() ? std::string() : tooFar(which, got, want, allowed, found), found.worst, found.off};
 }
 
 // The blend story is judged twice, over every element.
