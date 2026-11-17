@@ -7,6 +7,7 @@
 #include "bench/accuracy.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -15,12 +16,14 @@ namespace bench {
 constexpr uint32_t kStart = 7;  // what element 0 holds before the first step; element i holds i more
 
 struct Story {
-    bool grid;     // arrays in textures
-    bool gathers;  // the kernel reads the other array through a gather
+    bool grid;            // arrays in textures
+    bool gathers;         // the kernel reads the other array through a gather
+    bool floats = false;  // the blend story: floats, not counted steps (and no gather)
 };
 
 inline std::string name(Story story) {
-    return std::string(story.gathers ? "gather" : "step") + (story.grid ? "/grid" : "/feedback");
+    const char* kernel = story.floats ? "blend" : story.gathers ? "gather" : "step";
+    return std::string(kernel) + (story.grid ? "/grid" : "/feedback");
 }
 
 // The arrays after `steps` steps, an even number of at least 2. The last step
@@ -60,6 +63,74 @@ inline std::string wrong(Story story, uint32_t n, uint64_t steps, const std::vec
     };
     const std::string first = differs("a", a, want.a);
     return first.empty() ? differs("b", b, want.b) : first;
+}
+
+// The blend story: floats. A step keeps 0.999 of an element and adds the
+// element's own share:
+//
+//   x = x * 0.999 + float(gid % 1021) * 2^-21
+//
+// It is chosen so that what a GPU may do differently is bounded. Both terms
+// are positive, so a shader that fuses the product and the sum into one
+// rounding lands within 1 ulp of the two roundings of the reference (with a
+// cancellation it could be any number of ulps). The share is a small integer
+// times a power of two: exact, however it is computed. Element i starts at
+// 1 + (i % 4093) / 4096 and moves towards 1000 times its share, which is
+// below a half: a step moves it by thousands of ulps, so a step too many or
+// too few is far outside what rounding is allowed. 4093 and 1021 are primes:
+// four million elements each go their own way.
+constexpr float kBlendKeep = 0.999f;
+constexpr uint32_t kBlendStarts = 4093, kBlendShares = 1021;
+
+inline float blendStart(uint32_t i) { return 1.0f + float(i % kBlendStarts) / 4096.0f; }
+inline float blendShare(uint32_t i) { return float(i % kBlendShares) / 2097152.0f; }
+inline float blendStep(float x, uint32_t i) { return mulAdd(x, kBlendKeep, blendShare(i)); }
+
+// The array after `steps` steps, by the reference.
+inline std::vector<float> blend(uint32_t n, uint64_t steps) {
+    std::vector<float> x(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        x[i] = blendStart(i);
+        for (uint64_t step = 0; step < steps; ++step) x[i] = blendStep(x[i], i);
+    }
+    return x;
+}
+
+// How far a GPU may be from the reference: 1 ulp for one step from the same
+// element (the fused rounding), and after `steps` steps from the start 4 a
+// step: the step's own ulp, one more for the reference rounding a slightly
+// different element, and twice that where an element falls below a power of
+// two and its ulps halve.
+constexpr uint32_t kUlpsAStep = 1;
+constexpr uint32_t ulpsAllowedAfter(uint32_t steps) { return 4 * steps; }
+
+// What judging an array of floats against the reference found: `wrong` is
+// empty if every element is within `allowed` ulps, and `worst` and `off` say
+// how far the GPU was from the reference either way.
+struct Drift {
+    std::string wrong;
+    uint32_t    worst = 0;  // the largest distance, in ulps
+    size_t      off = 0;    // elements that are not exactly the reference
+};
+
+inline Drift judge(const char* which, const std::vector<float>& got, const std::vector<float>& want,
+                   uint32_t allowed) {
+    Drift d;
+    if (got.size() != want.size()) {
+        d.wrong = std::string(which) + " holds " + std::to_string(got.size()) + " elements, not " +
+                  std::to_string(want.size());
+        return d;
+    }
+    const Accuracy found = compare(got.data(), want.data(), want.size(), allowed);
+    d.worst = found.worst;
+    d.off = found.off;
+    if (found.ok()) return d;
+    char values[64];
+    std::snprintf(values, sizeof values, "%.9g, not %.9g", double(got[found.at]), double(want[found.at]));
+    d.wrong = std::to_string(found.wrong) + " of " + std::to_string(want.size()) + " elements of " + which +
+              " are more than " + std::to_string(allowed) + " ulp from the CPU's, the worst " +
+              std::to_string(found.worst) + " ulps at " + std::to_string(found.at) + ": " + values;
+    return d;
 }
 
 }  // namespace bench
