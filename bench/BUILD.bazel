@@ -1,4 +1,5 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 # Timings of the library on a real GLES 3.0 driver, with Google Benchmark.
@@ -16,6 +17,14 @@ WARNINGS = [
     "-Wpedantic",
     "-Wshadow",
 ]
+
+# How a benchmark page sizes a run and sums up its samples. No GL: its suite
+# is //test/unit:sampling_test.
+cc_library(
+    name = "sampling",
+    hdrs = ["sampling.h"],
+    visibility = ["//test/unit:__pkg__"],
+)
 
 cc_binary(
     name = "dispatch_bench",
