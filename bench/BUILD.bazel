@@ -38,6 +38,14 @@ cc_library(
     visibility = ["//test/unit:__pkg__"],
 )
 
+# How far a result is from what the CPU expects, in floats apart. GL-free: its
+# suite is //test/unit:accuracy_test.
+cc_library(
+    name = "accuracy",
+    hdrs = ["accuracy.h"],
+    visibility = ["//test/unit:__pkg__"],
+)
+
 # What the benchmarks compute, on the native driver and in the browser alike.
 cc_library(
     name = "stories",
