@@ -28,7 +28,7 @@
 //              counts the GPU's own time, and how many samples it reported
 //
 // PASS and FAIL are about the computation only: every run checks the element
-// it reads back, every case the two ends of both arrays and the GL error flag.
+// it reads back, every case every element of both arrays and the GL error flag.
 // No time is ever judged. ?expect_extra_step makes every case expect one step
 // more than it ran, for the one run that has to fail (tools/wasm/run.sh).
 #include "bench/sampling.h"

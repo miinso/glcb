@@ -33,9 +33,7 @@ struct Expected {
 
 inline Expected expected(Story story, uint32_t n, uint64_t steps) {
     const uint32_t ran = uint32_t(steps);
-    Expected e;
-    e.a.resize(n);
-    e.b.resize(n);
+    Expected e{std::vector<uint32_t>(n), std::vector<uint32_t>(n)};
     for (uint32_t i = 0; i < n; ++i) {
         e.a[i] = kStart + i + ran;
         e.b[i] = kStart + (story.gathers ? n - 1 - i : i) + ran - 1;
