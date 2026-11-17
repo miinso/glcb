@@ -124,7 +124,7 @@ double timed(Run& r, int32_t timer) {
         (void)bench::first<float>(r.dev, r.stage.a, r.c.n);
     } else {
         got = bench::first<uint32_t>(r.dev, r.stage.a, r.c.n);
-        want = bench::kStart + uint32_t(r.done + r.steps);
+        want = bench::countStart(0) + uint32_t(r.done + r.steps);
     }
     const double ms = emscripten_get_now() - before;
     r.dev.invalidate();  // the read bound things of its own

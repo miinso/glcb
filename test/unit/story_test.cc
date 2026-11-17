@@ -5,14 +5,74 @@
 
 #include <cmath>
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace {
 
+using bench::countStart;
 using bench::expected;
 using bench::Expected;
 using bench::Story;
+
+// The counts the first `n` elements start from, each `up` higher.
+std::vector<uint32_t> starts(uint32_t n, uint32_t up) {
+    std::vector<uint32_t> x(n);
+    for (uint32_t i = 0; i < n; ++i) x[i] = countStart(i) + up;
+    return x;
+}
+
+// The same back to front.
+std::vector<uint32_t> turned(std::vector<uint32_t> x) { return {x.rbegin(), x.rend()}; }
+
+// Scenario: every element of a counted story starts from a number of its own
+//   Given the first 65536 elements
+//   When the numbers they start from are collected
+//   Then no two are the same: an element read from the wrong place is a wrong number
+TEST(Story, EveryElementStartsFromANumberOfItsOwn) {
+    // Given
+    const uint32_t n = 65536;
+    // When
+    std::set<uint32_t> seen;
+    for (uint32_t i = 0; i < n; ++i) seen.insert(countStart(i));
+    // Then
+    EXPECT_EQ(seen.size(), size_t(n));
+}
+
+// Scenario: neighbours start far apart and in no pattern
+//   Given the first 4096 elements, a row or two of a texture
+//   When the difference between each element's start and the next one's is taken
+//   Then no difference comes twice, as it would in a ramp or an array of one value,
+//     which a graphics card stores and moves faster than arbitrary numbers
+//   And every one of the top 8 bits' 256 values is somewhere among the starts
+TEST(Story, NeighboursStartFarApartAndInNoPattern) {
+    // Given
+    const uint32_t n = 4096;
+    // When
+    std::set<uint32_t> differences, tops;
+    for (uint32_t i = 0; i + 1 < n; ++i) differences.insert(countStart(i + 1) - countStart(i));
+    for (uint32_t i = 0; i < n; ++i) tops.insert(countStart(i) >> 24);
+    // Then
+    EXPECT_EQ(differences.size(), size_t(n - 1));
+    EXPECT_EQ(tops.size(), size_t(256));
+}
+
+// Scenario: no element of an array a GPU can hold starts from nothing
+//   Given the first 65536 elements, and element 1640531527
+//   When their starts are looked at
+//   Then none of the first is 0, which is what an element nothing was uploaded to holds
+//   And the far one is: the only one, as no two elements start from the same number
+TEST(Story, NoElementOfAnArrayAGpuCanHoldStartsFromNothing) {
+    // Given
+    const uint32_t n = 65536, far = 1640531527u;
+    // When
+    uint32_t zeros = 0;
+    for (uint32_t i = 0; i < n; ++i) zeros += countStart(i) == 0 ? 1 : 0;
+    // Then
+    EXPECT_EQ(zeros, 0u);
+    EXPECT_EQ(countStart(far), 0u);
+}
 
 // Scenario: a story is named after its kernel and where its arrays live
 //   Given the four stories
@@ -30,33 +90,33 @@ TEST(Story, IsNamedAfterItsKernelAndWhereItsArraysLive) {
 }
 
 // Scenario: stepping adds one to every element each step
-//   Given the step story over 4 elements, which start at 7, 8, 9, 10
+//   Given the step story over 4 elements
 //   When what 2 steps leave is asked for
-//   Then the array written last holds 9, 10, 11, 12
-//   And the other, written one step earlier, holds 8, 9, 10, 11
+//   Then every element of the array written last is 2 above its start
+//   And of the other, written one step earlier, 1 above
 TEST(Story, SteppingAddsOneToEveryElementEachStep) {
     // Given
     const Story story{false, false};
     // When
     const Expected e = expected(story, 4, 2);
     // Then
-    EXPECT_EQ(e.a, (std::vector<uint32_t>{9, 10, 11, 12}));
-    EXPECT_EQ(e.b, (std::vector<uint32_t>{8, 9, 10, 11}));
+    EXPECT_EQ(e.a, starts(4, 2));
+    EXPECT_EQ(e.b, starts(4, 1));
 }
 
 // Scenario: gathering turns the array round each step
-//   Given the gather story over 4 elements, which start at 7, 8, 9, 10
+//   Given the gather story over 4 elements
 //   When what 2 steps leave is asked for
-//   Then the array written last is the right way round again: 9, 10, 11, 12
-//   And the other, written one step earlier, is back to front: 11, 10, 9, 8
+//   Then the array written last is the right way round again, every element 2 above its start
+//   And the other, written one step earlier, is back to front, 1 above
 TEST(Story, GatheringTurnsTheArrayRoundEachStep) {
     // Given
     const Story story{false, true};
     // When
     const Expected e = expected(story, 4, 2);
     // Then
-    EXPECT_EQ(e.a, (std::vector<uint32_t>{9, 10, 11, 12}));
-    EXPECT_EQ(e.b, (std::vector<uint32_t>{11, 10, 9, 8}));
+    EXPECT_EQ(e.a, starts(4, 2));
+    EXPECT_EQ(e.b, turned(starts(4, 1)));
 }
 
 // Scenario: where the arrays live does not change what they hold
@@ -71,7 +131,7 @@ TEST(Story, WhereTheArraysLiveDoesNotChangeWhatTheyHold) {
     // Then
     EXPECT_EQ(inBuffers.a, inTextures.a);
     EXPECT_EQ(inBuffers.b, inTextures.b);
-    EXPECT_EQ(inBuffers.a, (std::vector<uint32_t>{13, 14, 15, 16, 17}));
+    EXPECT_EQ(inBuffers.a, starts(5, 6));
 }
 
 // Scenario: the count wraps the way a uint in a shader does
@@ -116,7 +176,8 @@ TEST(Story, OneElementWrongInTheMiddleOfAnArrayIsFound) {
     // When
     const std::string said = bench::wrong(story, 6, 2, e.a, e.b);
     // Then
-    EXPECT_EQ(said, "after 2 steps 2 of 6 elements of a are wrong, the first at 3: 13, not 12");
+    EXPECT_EQ(said, "after 2 steps 2 of 6 elements of a are wrong, the first at 3: " +
+                        std::to_string(countStart(3) + 3) + ", not " + std::to_string(countStart(3) + 2));
 }
 
 // Scenario: an array that is right says nothing for the one written before it
@@ -128,11 +189,12 @@ TEST(Story, TheArrayWrittenOneStepEarlierIsJudgedToo) {
     // Given
     const Story story{false, true};
     const Expected e = expected(story, 4, 2);
-    const std::vector<uint32_t> unturned = {8, 9, 10, 11};
+    const std::vector<uint32_t> unturned = starts(4, 1);
     // When
     const std::string said = bench::wrong(story, 4, 2, e.a, unturned);
     // Then
-    EXPECT_EQ(said, "after 2 steps 4 of 4 elements of b are wrong, the first at 0: 8, not 11");
+    EXPECT_EQ(said, "after 2 steps 4 of 4 elements of b are wrong, the first at 0: " +
+                        std::to_string(countStart(0) + 1) + ", not " + std::to_string(countStart(3) + 1));
 }
 
 // Scenario: an array that was only read in part is wrong
