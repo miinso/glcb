@@ -190,6 +190,7 @@ TEST_F(ComputeTest, AnArrayIsABufferFirstBoundAsVertexData) {
 //   And the output is bound as the capture target, with the group's vertex array
 //   And the draw of 1000 points sits inside the capture, with the rasterizer off
 //   And the target is unbound afterwards, so the array can be read next
+//   And the rasterizer is on again when the pass ends
 TEST_F(ComputeTest, ADispatchWithoutInputsIsOneCapturedDrawOfPoints) {
     // Given
     glcb::Device dev;
@@ -220,8 +221,8 @@ TEST_F(ComputeTest, ADispatchWithoutInputsIsOneCapturedDrawOfPoints) {
         js("gl.beginTransformFeedback", GL_POINTS),
         js("gl.drawArrays", GL_POINTS, 0, 1000),
         "gl.endTransformFeedback();",
-        js("gl.disable", GL_RASTERIZER_DISCARD),
         js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[0]"),
+        js("gl.disable", GL_RASTERIZER_DISCARD),
     })) << trace(from);
     EXPECT_EQ(calls("gl.bindFramebuffer"), 0) << trace();
 }
@@ -2284,6 +2285,367 @@ TEST_F(ComputeTest, ARepeatNeitherUsesNorChangesTheBindGroupOfTheStream) {
         triangle,
     }, from)) << trace(from);
     EXPECT_EQ(calls(triangle, from), 2) << trace(from);
+}
+
+// The rasterizer is off for a dispatch over buffers, and stays off until
+// something has to rasterize: turning it off and on around every step is two
+// calls a step that change nothing between captures.
+const std::string kDiscardOn = js("gl.enable", GL_RASTERIZER_DISCARD), kDiscardOff = js("gl.disable", GL_RASTERIZER_DISCARD);
+
+// The index of the last line logged from `from` on that starts with `prefix`, or -1.
+std::ptrdiff_t lastIndex(const std::string& prefix, size_t from) {
+    for (size_t i = g_log.size(); i > from; --i)
+        if (g_log[i - 1].compare(0, prefix.size(), prefix) == 0) return std::ptrdiff_t(i - 1);
+    return -1;
+}
+
+// Scenario: the steps of a repeat over buffers share one rasterizer-off
+//   Given the pipeline that doubles an array in a buffer, and bind groups both ways
+//   When a repeat of 4 steps through them is submitted in a compute pass
+//   Then the rasterizer is turned off once, before the first captured draw
+//   And turned on once, after the last
+TEST_F(ComputeTest, TheStepsOfARepeatOverBuffersShareOneRasterizerOff) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(4, {there, back}, 8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.drawArrays", from), 4) << trace(from);
+    EXPECT_EQ(calls(kDiscardOn, from), 1) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
+    EXPECT_LT(firstIndex(kDiscardOn, from), firstIndex("gl.drawArrays", from)) << trace(from);
+    EXPECT_GT(firstIndex(kDiscardOff, from), lastIndex("gl.drawArrays", from)) << trace(from);
+}
+
+// Scenario: dispatches in a row share one rasterizer-off
+//   Given the same pipeline and bind groups
+//   When two dispatches, each with its bind group, are submitted in a compute pass
+//   Then the rasterizer is turned off once and on once, around both captured draws
+TEST_F(ComputeTest, DispatchesInARowShareOneRasterizerOff) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    cb.setBindGroup(back);
+    cb.dispatch(8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls("gl.drawArrays", from), 2) << trace(from);
+    EXPECT_EQ(calls(kDiscardOn, from), 1) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
+    EXPECT_GT(firstIndex(kDiscardOff, from), lastIndex("gl.drawArrays", from)) << trace(from);
+}
+
+// Scenario: a pass hands the rasterizer back on
+//   Given a compute pass that dispatched over buffers
+//   When a second compute pass with another dispatch is submitted
+//   Then the first pass ended by turning the rasterizer on
+//   And the second turns it off and on again itself
+TEST_F(ComputeTest, APassHandsTheRasterizerBackOn) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    const size_t first = g_log.size();
+    dev.submit(compute(), cb);
+    const size_t second = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(calls(kDiscardOn, first) - calls(kDiscardOn, second), 1) << trace(first);
+    EXPECT_EQ(calls(kDiscardOff, first) - calls(kDiscardOff, second), 1) << trace(first);
+    EXPECT_GT(firstIndex(kDiscardOff, first), firstIndex(kDiscardOn, first)) << trace(first);
+    EXPECT_LT(firstIndex(kDiscardOff, first), std::ptrdiff_t(second)) << trace(first);
+    EXPECT_EQ(calls(kDiscardOn, second), 1) << trace(second);
+    EXPECT_EQ(calls(kDiscardOff, second), 1) << trace(second);
+    EXPECT_GT(firstIndex(kDiscardOff, second), firstIndex(kDiscardOn, second)) << trace(second);
+}
+
+// Scenario: a dispatch over textures after one over buffers rasterizes
+//   Given a pipeline over buffers and a pipeline over textures, each with a bind group
+//   When a dispatch over buffers, one over textures and another over buffers are submitted in a compute pass
+//   Then the rasterizer is on again before the triangle is drawn
+//   And off again for the second captured draw
+TEST_F(ComputeTest, ADispatchOverTexturesAfterOneOverBuffersRasterizes) {
+    // Given
+    glcb::Device dev;
+    const Kernel doubles = twice(), numbers = number();
+    const Program overBuffers{{&doubles}}, overTextures{{&numbers}};
+    const glcb::ComputePipelineId captured = dev.createComputePipeline(overBuffers, buffers(overBuffers));
+    const glcb::ComputePipelineId drawn = dev.createComputePipeline(overTextures, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::ArrayId id = dev.createArray(u32, 8, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(captured, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId grid = dev.createBindGroup(drawn, {}, {{"id", id}});
+    ASSERT_NE(there, 0u);
+    ASSERT_NE(grid, 0u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(captured);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    cb.setComputePipeline(drawn);
+    cb.setBindGroup(grid);
+    cb.dispatch(8, 1);
+    cb.setComputePipeline(captured);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(kDiscardOn, from), 2) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 2) << trace(from);
+}
+
+// Scenario: a draw after a dispatch rasterizes
+//   Given a raster pass, the pipeline over buffers with its bind group, and a pipeline that draws
+//   When a dispatch and then a draw of 3 vertices are submitted in that pass
+//   Then the rasterizer is on again before the draw
+//   And is not touched after it
+TEST_F(ComputeTest, ADrawAfterADispatchRasterizes) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    glcb::Pipeline triangles;
+    triangles.program = 7;
+    const glcb::PipelineId draw = dev.createPipeline(triangles);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 8;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    cb.setPipeline(draw);
+    cb.setVertexArray(3);
+    cb.draw(3);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(pass, cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+        js("gl.drawArrays", GL_TRIANGLES, 0, 3),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(kDiscardOn, from), 1) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
+}
+
+// Scenario: an indexed draw after a dispatch rasterizes
+//   Given a raster pass, the pipeline over buffers with its bind group, and a pipeline that draws
+//   When a dispatch and then an indexed draw of 6 are submitted in that pass
+//   Then the rasterizer is on again before the indexed draw
+TEST_F(ComputeTest, AnIndexedDrawAfterADispatchRasterizes) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    glcb::Pipeline triangles;
+    triangles.program = 7;
+    const glcb::PipelineId draw = dev.createPipeline(triangles);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 8;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    cb.setPipeline(draw);
+    cb.setVertexArray(3);
+    cb.drawIndexed(6);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(pass, cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+        "gl.drawElements(",
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
+}
+
+// Scenario: a multi-draw after a dispatch rasterizes
+//   Given the same pass and pipelines
+//   When a dispatch and then a multi-draw of two index ranges are submitted in that pass
+//   Then the rasterizer is on again before the ranges are drawn
+TEST_F(ComputeTest, AMultiDrawAfterADispatchRasterizes) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    glcb::Pipeline triangles;
+    triangles.program = 7;
+    const glcb::PipelineId draw = dev.createPipeline(triangles);
+    glcb::PassDesc pass;
+    pass.width = pass.height = 8;
+    const int32_t counts[] = {3, 3};
+    const uint32_t firsts[] = {0, 6};
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    cb.setPipeline(draw);
+    cb.setVertexArray(3);
+    cb.multiDrawIndexed(counts, firsts, 2);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(pass, cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+        "MD.multiDrawElementsWEBGL(",
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
+}
+
+// Scenario: a capture that discards and a dispatch share one rasterizer-off
+//   Given a capture of 4 points recorded with the rasterizer off, followed by a dispatch over buffers
+//   When they are submitted in a compute pass
+//   Then the rasterizer is turned off once, before the capture, and on once, after the dispatch
+TEST_F(ComputeTest, ADiscardingCaptureAndADispatchShareOneRasterizerOff) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    glcb::Pipeline points;
+    points.program = 7;
+    points.topology = GL_POINTS;
+    const glcb::PipelineId integrate = dev.createPipeline(points);
+    const glcb::TfTarget out[] = {{11, 0, 0}};
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.beginTransformFeedback(integrate, out, 1);
+    cb.setVertexArray(3);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 4),
+        "gl.endTransformFeedback();",
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(kDiscardOn, from), 1) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
+}
+
+// Scenario: a capture that rasterizes after a dispatch gets the rasterizer on
+//   Given a raster pass with a dispatch over buffers, followed by a capture recorded to keep rasterizing
+//   When they are submitted
+//   Then the rasterizer is on again before the capture begins
+TEST_F(ComputeTest, ACaptureThatRasterizesAfterADispatchGetsTheRasterizerOn) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program));
+    const glcb::ArrayId a = dev.createArray(u32, 8), b = dev.createArray(u32, 8);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    glcb::Pipeline points;
+    points.program = 7;
+    points.topology = GL_POINTS;
+    const glcb::PipelineId integrate = dev.createPipeline(points);
+    const glcb::TfTarget out[] = {{11, 0, 0}};
+    glcb::PassDesc pass;
+    pass.width = pass.height = 8;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.setBindGroup(there);
+    cb.dispatch(8, 1);
+    cb.beginTransformFeedback(integrate, out, 1, /*rasterizerDiscard=*/false);
+    cb.setVertexArray(3);
+    cb.draw(4);
+    cb.endTransformFeedback();
+    const size_t from = g_log.size();
+
+    // When
+    dev.submit(pass, cb);
+
+    // Then
+    EXPECT_TRUE(inOrder({
+        kDiscardOn,
+        js("gl.drawArrays", GL_POINTS, 0, 8),
+        kDiscardOff,
+        js("gl.beginTransformFeedback", GL_POINTS),
+        js("gl.drawArrays", GL_POINTS, 0, 4),
+    }, from)) << trace(from);
+    EXPECT_EQ(calls(kDiscardOn, from), 1) << trace(from);
+    EXPECT_EQ(calls(kDiscardOff, from), 1) << trace(from);
 }
 
 #ifndef NDEBUG

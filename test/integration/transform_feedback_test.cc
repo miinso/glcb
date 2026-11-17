@@ -32,8 +32,9 @@ protected:
 //   When it is submitted in a compute pass
 //   Then the upload happens first
 //   And COPY_WRITE is released before buffer 11 becomes a feedback target
-//   And the draw sits between begin/end with rasterizer discard around both
+//   And the draw sits between begin/end with the rasterizer off
 //   And the target is unbound afterwards so it can feed the next draw
+//   And the rasterizer is on again when the pass ends
 TEST_F(TransformFeedbackTest, UploadThenCaptureFollowsWebGlBindingRules) {
     // Given
     glcb::Device dev;
@@ -62,8 +63,8 @@ TEST_F(TransformFeedbackTest, UploadThenCaptureFollowsWebGlBindingRules) {
         "gl.bindVertexArray(V[1]);",
         js("gl.drawArrays", GL_POINTS, 0, 4),
         "gl.endTransformFeedback();",
-        js("gl.disable", GL_RASTERIZER_DISCARD),
         js("gl.bindBufferBase", GL_TRANSFORM_FEEDBACK_BUFFER, 0, "B[0]"),
+        js("gl.disable", GL_RASTERIZER_DISCARD),
     }));
     EXPECT_EQ(calls("gl.bindFramebuffer"), 0) << trace();
 }
