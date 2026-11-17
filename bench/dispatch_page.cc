@@ -112,7 +112,7 @@ double timed(Run& r, int32_t timer) {
     r.cb.reset();
     bench::record(r.cb, r.stage, r.steps, /*oneRepeat=*/true);
     r.dev.submit(pass, r.cb);
-    const uint32_t got = bench::first(r.dev, r.stage.a, r.c.n);
+    const uint32_t got = bench::first(r.dev, r.stage.a);
     const double ms = emscripten_get_now() - before;
     r.dev.invalidate();  // the read bound things of its own
     r.done += r.steps;

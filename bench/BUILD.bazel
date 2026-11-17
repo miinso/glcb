@@ -46,11 +46,21 @@ cc_library(
     visibility = ["//test/unit:__pkg__"],
 )
 
+# What a story leaves in its arrays, worked out on the CPU. GL-free: its suite
+# is //test/unit:story_test.
+cc_library(
+    name = "story",
+    hdrs = ["story.h"],
+    visibility = ["//test/unit:__pkg__"],
+)
+
 # What the benchmarks compute, on the native driver and in the browser alike.
 cc_library(
     name = "stories",
     hdrs = ["stories.h"],
     deps = [
+        ":accuracy",
+        ":story",
         "//glcb",
         "//glcb:kernel",
     ],
