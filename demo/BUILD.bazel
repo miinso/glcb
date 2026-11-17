@@ -1,0 +1,51 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Demo: a galaxy stepped by one kernel on WebGL2 (galaxy.h says what it shows).
+#
+#   bazel build --config=wasm //demo:galaxy_wasm
+#   python3 -m http.server 8000        # from the workspace root, then open /demo/galaxy.html
+
+WARNINGS = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wshadow",
+]
+
+cc_library(
+    name = "galaxy",
+    hdrs = ["galaxy.h"],
+    deps = [
+        "//glcb",
+        "//glcb:kernel",
+    ],
+)
+
+# Only ever built through :galaxy_wasm, which switches to the wasm platform.
+cc_binary(
+    name = "galaxy_page",
+    srcs = ["galaxy_page.cc"],
+    # EM_ASM names its arguments $0, $1: Emscripten's own spelling.
+    copts = WARNINGS + ["-Wno-dollar-in-identifier-extension"],
+    linkopts = [
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        # Four million particles start as two arrays of sixteen million floats.
+        "-sALLOW_MEMORY_GROWTH=1",
+    ],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = [":galaxy"],
+)
+
+wasm_cc_binary(
+    name = "galaxy_wasm",
+    cc_target = ":galaxy_page",
+    outputs = [
+        "galaxy_page.js",
+        "galaxy_page.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
+)

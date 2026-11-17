@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- Demo: //demo:galaxy_wasm, a galaxy stepped by one glcb kernel on this
+     browser's WebGL2. Serve the workspace root and open /demo/galaxy.html;
+     ?n= sets the particles. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>glcb: a galaxy on WebGL2</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #010104; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #says { position: fixed; left: 12px; top: 10px; margin: 0; color: #cfd6ff; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace;
+          text-shadow: 0 0 4px #000; white-space: pre; pointer-events: none; }
+  #sizes { position: fixed; left: 12px; bottom: 10px; font: 13px ui-monospace, Menlo, Consolas, monospace; }
+  #sizes a { color: #8fa2ff; margin-right: 14px; text-decoration: none; }
+  #sizes a:hover { color: #fff; }
+</style>
+<canvas id="canvas"></canvas>
+<pre id="says">starting</pre>
+<div id="sizes">
+  <a href="?n=65536">65 thousand</a><a href="?n=262144">262 thousand</a><a href="?n=1048576">1 million</a><a href="?n=4194304">4 million</a>
+</div>
+<script>
+  const canvas = document.getElementById("canvas");
+  const fit = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
+  fit();
+  addEventListener("resize", fit);
+  function galaxySays(text) { document.getElementById("says").textContent = text; }
+  window.onerror = (message) => galaxySays("error: " + message);
+  canvas.addEventListener("webglcontextlost", () => galaxySays("the WebGL context was lost"));
+</script>
+<script src="../bazel-bin/demo/galaxy_page.js"></script>
