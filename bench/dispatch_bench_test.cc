@@ -90,3 +90,43 @@ TEST(DispatchBench, AnUnknownFlagIsRefused) {
     // Then
     EXPECT_EQ(status, 1);
 }
+
+// Scenario: a backend that is asked for by name and starts runs the benchmarks
+//   Given the backend that needs no display, by its name
+//   When the step kernel over 1024 elements in textures runs on it
+//   Then the program exits with 0: the name is the program's own flag, not one the benchmark library is left to refuse
+TEST(DispatchBench, ABackendAskedForByNameRunsTheBenchmarks) {
+    // Given / When
+    const int status = run("--benchmark_filter=step/grid/repeat/n:1024/ --angle_backend=gles");
+
+    // Then
+    EXPECT_EQ(status, 0);
+}
+
+// Scenario: a backend the program does not know fails the run
+//   Given a name that is no backend's
+//   When the program is asked to draw with it
+//   Then it exits with 1 before any benchmark runs: a table from another driver than the one asked for misleads
+TEST(DispatchBench, AnUnknownBackendFailsTheRun) {
+    // Given / When
+    const int status = run("--benchmark_filter=step/grid/repeat/n:1024/ --angle_backend=direct3d");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}
+
+// Scenario: a backend that cannot start fails the run
+//   Given a machine with no display, where ANGLE cannot reach a desktop OpenGL driver
+//   When the program is asked to draw with the OpenGL backend
+//   Then it exits with 1: it does not fall back to the backend it uses when none is named
+TEST(DispatchBench, ABackendThatCannotStartFailsTheRun) {
+    // Given
+    unsetenv("DISPLAY");
+    unsetenv("WAYLAND_DISPLAY");
+
+    // When
+    const int status = run("--benchmark_filter=step/grid/repeat/n:1024/ --angle_backend=gl");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}

@@ -31,6 +31,12 @@
 // --expect_extra_last_step does the same to the blend story's step after the
 // timing alone; dispatch_bench_test uses them to see that exit status.
 //
+// --angle_backend=gl makes ANGLE draw with the desktop OpenGL driver instead
+// of what it picks itself (on Windows, Direct3D 11): the same card, another
+// driver. --angle_backend=gles is ANGLE on the system's EGL, which needs no
+// display. The program exits with 1 if the backend does not start, and for a
+// name it does not know.
+//
 // The driver decides what the numbers mean. On Mesa llvmpipe (this
 // repository's CI, any machine without a graphics card) they time a CPU
 // rasterizer.
@@ -43,6 +49,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <string>
 
 namespace {
@@ -109,10 +117,35 @@ void add(bench::Story story, bool oneRepeat) {
         ->Unit(benchmark::kMicrosecond);
 }
 
+// The name after --angle_backend= if `argument` is that flag, else null.
+const char* backendIn(const char* argument) {
+    const char* const flag = "--angle_backend=";
+    const size_t length = std::strlen(flag);
+    return std::strncmp(argument, flag, length) == 0 ? argument + length : nullptr;
+}
+
+// The backend the arguments name, the last if there are several, or null.
+const char* backendAskedFor(int argc, char** argv) {
+    const char* name = nullptr;
+    for (int i = 1; i < argc; ++i)
+        if (backendIn(argv[i])) name = backendIn(argv[i]);
+    return name;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    const realgl::Headless context(/*webglCompatible=*/true, 64, 64);
+    // The context comes first: the benchmarks' context lines are read from it.
+    const char* const asked = backendAskedFor(argc, argv);
+    const std::optional<realgl::Backend> backend = asked ? realgl::backendNamed(asked) : std::nullopt;
+    if (asked && !backend) {
+        std::fprintf(stderr, "--angle_backend=%s: no such backend (gl and gles are the ones to name)\n", asked);
+        return 1;
+    }
+    const std::unique_ptr<const realgl::Headless> made =
+        backend ? std::make_unique<const realgl::Headless>(*backend, /*webglCompatible=*/true, 64, 64)
+                : std::make_unique<const realgl::Headless>(/*webglCompatible=*/true, 64, 64);
+    const realgl::Headless& context = *made;
     if (!context.ok()) {
         std::fprintf(stderr, "no GL context: %s\n", context.error().c_str());
         return 1;
@@ -130,6 +163,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
         else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
+        else if (backendIn(argv[i])) continue;  // read above
         else argv[kept++] = argv[i];
     }
     argc = kept;
