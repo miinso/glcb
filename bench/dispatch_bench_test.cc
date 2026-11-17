@@ -43,6 +43,18 @@ TEST(DispatchBench, AWrongResultFailsTheRun) {
     EXPECT_EQ(status, 1);
 }
 
+// Scenario: floats that are not what the CPU computes fail the run
+//   Given the benchmarks of the blend kernel over 1024 elements
+//   When they run with a CPU that takes one step more than they do
+//   Then the program exits with 1
+TEST(DispatchBench, FloatsFarFromTheCpusFailTheRun) {
+    // Given / When
+    const int status = run("--benchmark_filter=blend/.*/n:1024/ --expect_extra_step");
+
+    // Then
+    EXPECT_EQ(status, 1);
+}
+
 // Scenario: a flag the program does not know is refused
 //   Given a flag that neither the program nor the benchmark library has
 //   When the program is run with it

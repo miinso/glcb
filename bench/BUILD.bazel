@@ -74,6 +74,7 @@ cc_binary(
     target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":stories",
+        "//glcb:angle",
         "//test/real_gl:headless",
         "@google_benchmark//:benchmark",
     ],

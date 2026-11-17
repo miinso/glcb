@@ -29,6 +29,9 @@
 //
 // PASS and FAIL are about the computation only: every run checks the element
 // it reads back, every case every element of both arrays and the GL error flag.
+// The blend story's floats are judged in ulps from the CPU's result, before
+// the timing (ulp/64: after 64 steps from the start) and after it (ulp/step:
+// one more step from where the timed runs ended); bench/story.h has the bounds.
 // No time is ever judged. ?expect_extra_step makes every case expect one step
 // more than it ran, for the one run that has to fail (tools/wasm/run.sh).
 #include "bench/sampling.h"
@@ -65,6 +68,7 @@ struct Row {
     Case c;
     uint32_t steps = 0;
     bench::Summary wall, gpu;
+    bench::Drift drift, last;  // the blend story: ulps from the CPU after a run of steps, and in the last step
     std::string error;
 };
 
@@ -83,6 +87,7 @@ struct Run {
     Phase phase = Phase::Trial;
     std::vector<double> wall;
     uint32_t waited = 0;
+    bench::Drift drift;
     std::string error;
 };
 
@@ -112,11 +117,18 @@ double timed(Run& r, int32_t timer) {
     r.cb.reset();
     bench::record(r.cb, r.stage, r.steps, /*oneRepeat=*/true);
     r.dev.submit(pass, r.cb);
-    const uint32_t got = bench::first(r.dev, r.stage.a);
+    // The read is what waits for the GPU. A counted element is also checked;
+    // the blend story's floats are judged before and after the timing instead.
+    uint32_t got = 0, want = 0;
+    if (r.c.story.floats) {
+        (void)bench::first<float>(r.dev, r.stage.a, r.c.n);
+    } else {
+        got = bench::first<uint32_t>(r.dev, r.stage.a, r.c.n);
+        want = bench::kStart + uint32_t(r.done + r.steps);
+    }
     const double ms = emscripten_get_now() - before;
     r.dev.invalidate();  // the read bound things of its own
     r.done += r.steps;
-    const uint32_t want = bench::kStart + uint32_t(r.done);
     if (got != want && r.error.empty())
         r.error = "after " + std::to_string(r.done) + " steps the first element is " + std::to_string(got) + ", not " +
                   std::to_string(want);
@@ -137,8 +149,11 @@ void finish(App& app) {
     row.c = r.c;
     row.steps = r.steps;
     row.error = r.error;
+    row.drift = r.drift;
     if (row.error.empty()) {
-        const std::string wrong = bench::wrong(r.dev, r.stage, r.done + app.extraSteps);
+        if (r.c.story.floats) row.last = bench::oneMoreStep(r.dev, r.stage);
+        const std::string wrong =
+            r.c.story.floats ? row.last.wrong : bench::wrong(r.dev, r.stage, r.done + app.extraSteps);
         const GLenum error = glGetError();
         row.error = error != GL_NO_ERROR ? "GL error " + std::to_string(error) : wrong;
     }
@@ -150,7 +165,8 @@ void finish(App& app) {
 }
 
 void report(const App& app) {
-    std::string table = "story             elements  steps    ms/run    (mean)   us/step  M items/s    gpu ms    (mean)  of\n";
+    std::string table = "story             elements  steps    ms/run    (mean)   us/step  M items/s    gpu ms    (mean)  of";
+    table += "  ulp/" + std::to_string(bench::kAccuracySteps) + " ulp/step\n";
     std::string failures;
     for (const Row& row : app.rows) {
         const std::string story = bench::name(row.c.story);
@@ -166,8 +182,12 @@ void report(const App& app) {
         std::snprintf(line, sizeof line, "%-16s %9u %6u %9.2f %9.2f %9.2f %10.1f", story.c_str(), unsigned(row.c.n),
                       unsigned(row.steps), row.wall.min, row.wall.mean, perStep, rate);
         table += line;
-        if (row.gpu.count == 0) std::snprintf(line, sizeof line, " %9s %9s %3u\n", "-", "-", 0u);
-        else std::snprintf(line, sizeof line, " %9.2f %9.2f %3u\n", row.gpu.min, row.gpu.mean, unsigned(row.gpu.count));
+        if (row.gpu.count == 0) std::snprintf(line, sizeof line, " %9s %9s %3u", "-", "-", 0u);
+        else std::snprintf(line, sizeof line, " %9.2f %9.2f %3u", row.gpu.min, row.gpu.mean, unsigned(row.gpu.count));
+        table += line;
+        // Counted steps are the same or wrong; only floats have a distance.
+        if (!row.c.story.floats) std::snprintf(line, sizeof line, " %7s %8s\n", "-", "-");
+        else std::snprintf(line, sizeof line, " %7u %8u\n", unsigned(row.drift.worst), unsigned(row.last.worst));
         table += line;
     }
     say(failures.empty() ? "PASS | " + std::to_string(app.rows.size()) + " cases computed what they timed" : "FAIL" + failures,
@@ -183,6 +203,10 @@ void frame(void* arg) {
         Run& r = *app.run;
         r.stage = bench::stage(r.dev, r.c.story, r.c.n);
         r.error = r.stage.why;
+        if (r.error.empty() && r.c.story.floats) {
+            r.drift = bench::accuracyRun(r.dev, r.stage, app.extraSteps);
+            r.error = r.drift.wrong;
+        }
         if (r.error.empty()) timed(r, -1);  // not counted
         if (!r.error.empty()) finish(app);
         return;
@@ -232,6 +256,8 @@ int main() {
     for (const bool grid : {false, true})
         for (const bool gathers : {false, true})
             for (const uint32_t n : app.settings.sizes) app.cases.push_back({{grid, gathers}, n});
+    for (const bool grid : {false, true})
+        for (const uint32_t n : app.settings.sizes) app.cases.push_back({{grid, /*gathers=*/false, /*floats=*/true}, n});
     emscripten_set_main_loop_arg(frame, &app, 0, true);
     return 0;
 }
