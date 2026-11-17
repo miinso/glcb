@@ -23,6 +23,23 @@ cc_library(
     ],
 )
 
+# The same header on a native context, with no browser: headless ANGLE as in
+# //test/real_gl. Writes a frame as a picture.
+#
+#   bazel run -c opt //demo:galaxy_shot -- /tmp/galaxy.ppm
+cc_binary(
+    name = "galaxy_shot",
+    testonly = True,
+    srcs = ["galaxy_shot.cc"],
+    copts = WARNINGS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":galaxy",
+        "//glcb:angle",
+        "//test/real_gl:headless",
+    ],
+)
+
 # Only ever built through :galaxy_wasm, which switches to the wasm platform.
 cc_binary(
     name = "galaxy_page",
