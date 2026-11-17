@@ -821,3 +821,120 @@ TEST_F(ComputeTest, ArraysThatLiveInTexturesAreUploadedAndGatheredExactly) {
     }
     EXPECT_EQ(wrong, 0u);
 }
+
+namespace {
+
+// x <- x * 3 + step + gid + salt: a different result for every order and number of steps.
+Kernel stir() {
+    Kernel k;
+    k.name = "stir";
+    k.in = {{"x", u32}};
+    k.out = {{"x", u32}};
+    k.params = {{"salt", u32}};
+    k.body = "s.x = s.x * 3u + uint(iter) + uint(gid) + P.salt;";
+    return k;
+}
+struct Salt {
+    uint32_t salt, pad[3];
+};
+// What `steps` steps of stir leave in element i that started as x.
+uint32_t stirred(uint32_t x, uint32_t i, uint32_t steps, uint32_t salt) {
+    for (uint32_t s = 0; s < steps; ++s) x = x * 3u + s + i + salt;
+    return x;
+}
+
+}  // namespace
+
+// Scenario: a repeat over textures is its steps one after another, each seeing its number
+//   Given 5000 uint in an array that lives in a texture, a second array to step into,
+//     and two bind groups that carry the first to the second and back
+//   When a repeat of 5 steps through the two groups is submitted as one command
+//   Then the context reports no error
+//   And the second array holds what 5 steps on the CPU give, exactly: the odd steps end there
+//   And the first holds what 4 steps give
+TEST_F(ComputeTest, ARepeatOverTexturesIsItsStepsOneAfterAnother) {
+    // Given
+    constexpr uint32_t kCount = 5000, kSalt = 17;
+    const Kernel k = stir();
+    const Program program{{&k}};
+    glcb::Device dev;
+    std::string why;
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{}, &why);
+    ASSERT_NE(pipeline, 0u) << why;
+    std::vector<uint32_t> x(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) x[i] = i * 2654435761u + 1u;
+    const glcb::ArrayId a = dev.createArray(u32, kCount, x.data(), Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, kCount, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}}, {}, &why);
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}}, {}, &why);
+    ASSERT_NE(there, 0u) << why;
+    ASSERT_NE(back, 0u) << why;
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(5, {there, back}, kCount, 1, Salt{kSalt, {}});
+    dev.submit(computePass(), cb);
+    const GLenum repeated = glGetError();
+
+    // Then
+    EXPECT_EQ(repeated, GLenum(GL_NO_ERROR));
+    const std::vector<uint32_t> gotA = texels<uint32_t>(dev, a, kCount, GL_RGBA_INTEGER, GL_UNSIGNED_INT);
+    const std::vector<uint32_t> gotB = texels<uint32_t>(dev, b, kCount, GL_RGBA_INTEGER, GL_UNSIGNED_INT);
+    size_t wrongA = 0, wrongB = 0;
+    for (uint32_t i = 0; i < kCount; ++i) {
+        if (gotA[i * 4] != stirred(x[i], i, 4, kSalt)) ++wrongA;
+        if (gotB[i * 4] != stirred(x[i], i, 5, kSalt)) ++wrongB;
+    }
+    EXPECT_EQ(wrongA, 0u);
+    EXPECT_EQ(wrongB, 0u);
+}
+
+// Scenario: a repeat over buffers is its steps one after another, each seeing its number
+//   Given 1000 uint in an array that lives in a buffer, a second array to step into,
+//     and two bind groups that carry the first to the second and back
+//   When a repeat of 6 steps through the two groups is submitted, and then a single step through the first
+//   Then the context reports no error
+//   And the first array holds what 6 steps on the CPU give, exactly: the even steps end there
+//   And the second holds the first's elements stepped once more as step 0
+TEST_F(ComputeTest, ARepeatOverBuffersIsItsStepsOneAfterAnother) {
+    // Given
+    constexpr uint32_t kCount = 1000, kSalt = 5;
+    const Kernel k = stir();
+    const Program program{{&k}};
+    glcb::Device dev;
+    std::string why;
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, buffers(program), &why);
+    ASSERT_NE(pipeline, 0u) << why;
+    std::vector<uint32_t> x(kCount);
+    for (uint32_t i = 0; i < kCount; ++i) x[i] = i * 40503u + 7u;
+    const glcb::ArrayId a = dev.createArray(u32, kCount, x.data());
+    const glcb::ArrayId b = dev.createArray(u32, kCount);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}}, {}, &why);
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}}, {}, &why);
+    ASSERT_NE(there, 0u) << why;
+    ASSERT_NE(back, 0u) << why;
+
+    // When
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(6, {there, back}, kCount, 1, Salt{kSalt, {}});
+    cb.repeat(1, {there}, kCount, 1, Salt{kSalt, {}});
+    dev.submit(computePass(), cb);
+    const GLenum repeated = glGetError();
+
+    // Then
+    EXPECT_EQ(repeated, GLenum(GL_NO_ERROR));
+    const std::vector<uint32_t> gotA = read<uint32_t>(dev, a);
+    const std::vector<uint32_t> gotB = read<uint32_t>(dev, b);
+    ASSERT_EQ(gotA.size(), size_t(kCount));
+    ASSERT_EQ(gotB.size(), size_t(kCount));
+    size_t wrongA = 0, wrongB = 0;
+    for (uint32_t i = 0; i < kCount; ++i) {
+        const uint32_t six = stirred(x[i], i, 6, kSalt);
+        if (gotA[i] != six) ++wrongA;
+        if (gotB[i] != stirred(six, i, 1, kSalt)) ++wrongB;
+    }
+    EXPECT_EQ(wrongA, 0u);
+    EXPECT_EQ(wrongB, 0u);
+}

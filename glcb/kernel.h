@@ -8,6 +8,7 @@
 //   s.<name>        the element of every input, output and temporary
 //   P.<name>        the kernel's parameters
 //   gid             the index of the element in the launch, from 0
+//   iter            which step this is, when the dispatch is repeated: 0, 1, ...
 //   load_<name>(i)  element i of a gathered array, and size_<name>() its length
 //
 //   Kernel accelerate;
@@ -437,7 +438,7 @@ inline std::string kernelsSource(const Program& program, const Element& e) {
     for (size_t k = 0; k < program.kernels.size(); ++k) {
         const Kernel& kernel = *program.kernels[k];
         if (!kernel.params.empty()) src += "#define P D." + place(k) + "\n";
-        src += "void " + place(k) + "_" + kernel.name + "(inout State s, int gid) {\n" + kernel.body + "\n}\n";
+        src += "void " + place(k) + "_" + kernel.name + "(inout State s, int gid, int iter) {\n" + kernel.body + "\n}\n";
         if (!kernel.params.empty()) src += "#undef P\n";
     }
     return src;
@@ -453,7 +454,7 @@ std::string runSource(const Program& program, const Element& e, const Read& read
         src += "  s." + m.name + " = " + (i < e.arrays.in.size() ? read(i) : glslType(m.type) + "(0)") + ";\n";
     }
     for (size_t k = 0; k < program.kernels.size(); ++k)
-        src += "  " + place(k) + "_" + program.kernels[k]->name + "(s, gid);\n";
+        src += "  " + place(k) + "_" + program.kernels[k]->name + "(s, gid, D.launch.w);\n";
     for (size_t j = 0; j < e.arrays.out.size(); ++j)
         src += "  glcb_o" + std::to_string(j) + " = s." + e.arrays.out[j].name + ";\n";
     return src;

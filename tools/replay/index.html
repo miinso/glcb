@@ -99,19 +99,24 @@ try {
     wireDiagonal: '255,255,255,255',
     // The compute pipelines: element i numbered i * 3 + 5, those numbers
     // gathered back to front, x = i + 1 grown there (x * 2 + i) and back
-    // (x * 0.5 + i), and the shade 6 * j + 1 of colour j of a palette that
-    // lives in a texture, gathered back to front.
+    // (x * 0.5 + i) to 2.5 * i + 1, and the shade 6 * j + 1 of colour j of a
+    // palette that lives in a texture, gathered back to front. The pass ends
+    // by repeating x * 2 + step three times, there, back and there: the array
+    // the growth ended in holds two steps, 4 x + 1, and the other three, 8 x + 4.
     ids: Array.from({length: COMPUTE.elements}, (_, i) => i * 3 + 5).join(','),
     mirrored: Array.from({length: COMPUTE.elements}, (_, i) => (COMPUTE.elements - 1 - i) * 3 + 5).join(','),
-    grown: Array.from({length: COMPUTE.elements}, (_, i) => 2.5 * i + 1).join(','),
+    grown: Array.from({length: COMPUTE.elements}, (_, i) => 10 * i + 5).join(','),
+    stepped: Array.from({length: COMPUTE.elements}, (_, i) => 20 * i + 12).join(','),
     shaded: Array.from({length: COMPUTE.elements}, (_, i) => 6 * (COMPUTE.elements - 1 - i) + 1).join(','),
     // The programs over textures: the same numbers for the elements that
     // were dispatched and the mark in the texels past them, the same growth
     // there and back from a seed of i + 1, and from one draw into a float and
     // an integer texture, per element the grown x, the number gathered back
-    // to front from the buffer, and i, and that number again as a uint.
+    // to front from the buffer, and i, and that number again as a uint. The
+    // same three repeated steps then run between the two float textures.
     gridIds: Array.from({length: COMPUTE.elements}, (_, i) => i < COMPUTE.gridRun ? i * 3 + 5 : MARK).join(','),
-    gridGrown: Array.from({length: COMPUTE.elements}, (_, i) => 2.5 * i + 1).join(','),
+    gridGrown: Array.from({length: COMPUTE.elements}, (_, i) => 10 * i + 5).join(','),
+    gridStepped: Array.from({length: COMPUTE.elements}, (_, i) => 20 * i + 12).join(','),
     mixed: Array.from({length: COMPUTE.elements}, (_, i) => [2.5 * i + 1, (COMPUTE.elements - 1 - i) * 3 + 5, i]).join(','),
     tags: Array.from({length: COMPUTE.elements}, (_, i) => (COMPUTE.elements - 1 - i) * 3 + 5).join(','),
     // And that uint texture, the last one drawn into, gathered back to front
@@ -153,9 +158,11 @@ try {
     const got = {feedback: Array.from(fb).join(','), red: pixel(16, 16), green: pixel(48, 16), blue: pixel(16, 48),
                  wireInside: pixel(56, 40), wireDiagonal: pixel(48, 48),
                  ids: fetch32(COMPUTE.ids, Uint32Array), mirrored: fetch32(COMPUTE.mirrored, Uint32Array),
-                 grown: fetch32(COMPUTE.x0, Float32Array), shaded: fetch32(COMPUTE.shade, Float32Array),
+                 grown: fetch32(COMPUTE.x0, Float32Array), stepped: fetch32(COMPUTE.x1, Float32Array),
+                 shaded: fetch32(COMPUTE.shade, Float32Array),
                  gridIds: fetchTexels(COMPUTE.gridIds, gl.RGBA_INTEGER, gl.UNSIGNED_INT, Uint32Array, 1),
                  gridGrown: fetchTexels(COMPUTE.t0, gl.RGBA, gl.FLOAT, Float32Array, 1),
+                 gridStepped: fetchTexels(COMPUTE.t1, gl.RGBA, gl.FLOAT, Float32Array, 1),
                  mixed: fetchTexels(COMPUTE.mixed, gl.RGBA, gl.FLOAT, Float32Array, 3),
                  tags: fetchTexels(COMPUTE.tags, gl.RGBA_INTEGER, gl.UNSIGNED_INT, Uint32Array, 1),
                  gridMirrored: fetch32(COMPUTE.gridMirrored, Uint32Array)};

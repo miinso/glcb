@@ -58,6 +58,7 @@
 //   cb.setComputePipeline(step);
 //   cb.setBindGroup(there);
 //   cb.dispatch(n, 1, StepParams{dt});                 // one std140 struct per kernel with parameters
+//   cb.repeat(8, {there, back}, n, 1, StepParams{dt}); // or eight of them there and back as one command; a kernel reads the step as `iter`
 // With the arrays in buffers a dispatch is a captured draw of points. With
 // createArray(..., kernel::Home::Texture) and a layout that says so it is a
 // triangle drawn into the bind group's framebuffer, a fragment per element:
@@ -101,6 +102,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -263,7 +265,7 @@ enum class Op : uint32_t {
     SetPipeline, SetViewport, SetVertexArray, BindUniforms, BindTexture,
     Draw, DrawIndexed, MultiDrawIndexed, UpdateBuffer, BeginTF, EndTF,
     ReadBuffer, ReadPixels,
-    SetComputePipeline, SetBindGroup, Dispatch,
+    SetComputePipeline, SetBindGroup, Dispatch, Repeat,
 };
 
 namespace cmd {
@@ -283,6 +285,7 @@ struct ReadPixels       { uint32_t slot; int32_t x, y, w, h; };
 struct SetComputePipeline { ComputePipelineId id; };
 struct SetBindGroup     { BindGroupId id; };
 struct Dispatch         { uint32_t count, offset, size; };  // glcb_Params at offset in the frame UBO
+struct Repeat           { uint32_t count, offset, size, stride, steps, groups; };  // step s: glcb_Params at offset + s * stride; + BindGroupId ids[groups]
 }  // namespace cmd
 
 // Bytes per index for a GL index type.
@@ -405,6 +408,42 @@ public:
         (kernel::appendParams(block_, &params, uint32_t(sizeof(P))), ...);
         const uint32_t size = uint32_t(block_.size());
         push(Op::Dispatch, cmd::Dispatch{x * y, uniforms_.put(block_.data(), size), size});
+    }
+    // `steps` dispatches as one command. Step s runs through groups[s % n]
+    // and its kernels see s as `iter`; every step runs over the same x * y
+    // elements with the same parameters. With two groups that carry an array
+    // there and back this is a ping-pong, and after an odd number of steps
+    // the result is where the first group writes. The bind group set with
+    // setBindGroup is neither used nor changed. If one of the groups was
+    // refused, no step runs.
+    template <class... P>
+    void repeat(uint32_t steps, const BindGroupId* groups, uint32_t n, uint32_t x, uint32_t y, const P&... params) {
+        static_assert((std::is_trivially_copyable<P>::value && ...), "kernel parameters must be POD");
+        assert(n >= 1 && "a repeat goes through at least one bind group");
+        if (steps == 0) return;
+        kernel::Launch launch;
+        launch.count = int32_t(x * y);
+        launch.width = int32_t(x);
+        kernel::beginBlock(block_, launch);
+        (kernel::appendParams(block_, &params, uint32_t(sizeof(P))), ...);
+        const uint32_t size = uint32_t(block_.size());
+        // A block per step, one after the other in the arena: they differ in
+        // the step number and lie a constant stride apart.
+        const uint32_t first = uniforms_.put(block_.data(), size);
+        uint32_t second = first;
+        for (uint32_t s = 1; s < steps; ++s) {
+            launch.iter = int32_t(s);
+            std::memcpy(block_.data(), &launch, sizeof launch);
+            const uint32_t at = uniforms_.put(block_.data(), size);
+            if (s == 1) second = at;
+        }
+        const size_t at = cmds_.open(uint32_t(Op::Repeat), cmd::Repeat{x * y, first, size, second - first, steps, n});
+        cmds_.blob(groups, n * sizeof(BindGroupId));
+        cmds_.close(at);
+    }
+    template <class... P>
+    void repeat(uint32_t steps, std::initializer_list<BindGroupId> groups, uint32_t x, uint32_t y, const P&... params) {
+        repeat(steps, groups.begin(), uint32_t(groups.size()), x, y, params...);
     }
 
 private:
@@ -1140,6 +1179,7 @@ private:
             case Op::SetComputePipeline: ctx.compute = r.as<cmd::SetComputePipeline>().id; break;
             case Op::SetBindGroup:     ctx.group = r.as<cmd::SetBindGroup>().id; break;
             case Op::Dispatch:         on(ctx, r.as<cmd::Dispatch>()); break;
+            case Op::Repeat:           on(ctx, r.as<cmd::Repeat>(), r.after<cmd::Repeat>()); break;
             }
         }
         assert(!ctx.capturing && "stream ended inside transform feedback");
@@ -1268,8 +1308,27 @@ private:
     void on(Replay& ctx, const cmd::Dispatch& c) {
         assert(!ctx.capturing && "dispatch inside transform feedback");
         if (ctx.compute == 0 || ctx.group == 0) return;  // refused when it was created: nothing to run
+        dispatch(ctx, ctx.group, c);
+    }
+    // The steps of a repeat are dispatches through its groups in turn, each
+    // with its own block. All of them or none: half a ping-pong would leave
+    // the arrays in a state the caller never asked for.
+    void on(Replay& ctx, const cmd::Repeat& c, const uint8_t* groups) {
+        assert(!ctx.capturing && "dispatch inside transform feedback");
+        if (ctx.compute == 0) return;
+        const auto group = [&](uint32_t i) {
+            BindGroupId id = 0;
+            std::memcpy(&id, groups + i * sizeof id, sizeof id);
+            return id;
+        };
+        for (uint32_t i = 0; i < c.groups; ++i)
+            if (group(i) == 0) return;
+        for (uint32_t s = 0; s < c.steps; ++s)
+            dispatch(ctx, group(s % c.groups), cmd::Dispatch{c.count, c.offset + s * c.stride, c.size});
+    }
+    void dispatch(Replay& ctx, BindGroupId group, const cmd::Dispatch& c) {
         const ComputePipeline& p = computePipelines_[ctx.compute];
-        const BindGroup& g = bindGroups_[ctx.group];
+        const BindGroup& g = bindGroups_[group];
         assert(g.pipeline == ctx.compute && "the bind group was made for another pipeline");
         assert(c.size == p.blockBytes && "a dispatch takes one parameter struct per kernel that has parameters");
         assert(c.count <= g.count && "a dispatch is no larger than its smallest array");
