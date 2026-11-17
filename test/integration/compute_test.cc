@@ -278,7 +278,8 @@ TEST_F(ComputeTest, ABindGroupsVertexArrayReadsTheInputs) {
     const glcb::ArrayId cell0 = dev.createArray(ivec2, 8), cell1 = dev.createArray(ivec2, 8);
     const size_t from = g_log.size();
 
-    // When: the inputs are named in another order than the program reads them
+    // When
+    // (the inputs are named in another order than the program reads them)
     const glcb::BindGroupId moveGroup = dev.createBindGroup(movePipeline, {{"vel", vel}, {"pos", pos0}}, {{"pos", pos1}});
     const glcb::BindGroupId shiftGroup = dev.createBindGroup(shiftPipeline, {{"cell", cell0}}, {{"cell", cell1}});
 

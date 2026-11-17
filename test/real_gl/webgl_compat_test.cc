@@ -205,8 +205,10 @@ std::unique_ptr<realgl::Headless> WebGlCompatTest::context;
 
 // Scenario: the context is what WebGL2 runs on
 //   Given a headless ANGLE context created with WebGL compatibility
+//   When its version and that extension are asked for
 //   Then it reports OpenGL ES 3.0 and has GL_ANGLE_webgl_compatibility enabled
 TEST_F(WebGlCompatTest, ContextIsEs30WithWebGlValidation) {
+    // Given / When / Then
     EXPECT_THAT(reinterpret_cast<const char*>(glGetString(GL_VERSION)), HasSubstr("OpenGL ES 3.0"));
     EXPECT_TRUE(glcb::angle::has("GL_ANGLE_webgl_compatibility"));
 }
@@ -216,9 +218,14 @@ TEST_F(WebGlCompatTest, ContextIsEs30WithWebGlValidation) {
 //   When the device builds it
 //   Then a program object exists, with no error text and no GL error
 TEST_F(WebGlCompatTest, ChainProgramLinks) {
+    // Given
     glcb::Device dev;
     std::string error;
+
+    // When
     const GLuint program = dev.program(moveTwice(), &error);
+
+    // Then
     EXPECT_NE(program, 0u) << error;
     EXPECT_TRUE(error.empty()) << error;
     EXPECT_EQ(glIsProgram(program), GL_TRUE);
@@ -229,11 +236,17 @@ TEST_F(WebGlCompatTest, ChainProgramLinks) {
 //   When the device builds it
 //   Then the result is 0 and the error carries the compiler's vertex log
 TEST_F(WebGlCompatTest, BrokenShaderReportsTheCompilerLog) {
+    // Given
     glcb::Device dev;
     glcb::ProgramDesc desc = moveTwice();
     desc.vertex = "#version 300 es\nthis is not glsl\n";
     std::string error;
-    EXPECT_EQ(dev.program(desc, &error), 0u);
+
+    // When
+    const GLuint program = dev.program(desc, &error);
+
+    // Then
+    EXPECT_EQ(program, 0u);
     EXPECT_THAT(error, HasSubstr("vertex: "));
     EXPECT_GT(error.size(), sizeof("vertex: \n"));
 }

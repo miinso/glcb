@@ -13,10 +13,16 @@ namespace {
 //   When a 64-byte block is put
 //   Then its offset is 0 and the arena holds 64 bytes
 TEST(UniformArena, FirstBlockStartsAtZero) {
+    // Given
     glcb::UniformArena arena(256);
     EXPECT_TRUE(arena.empty());
     const uint8_t block[64] = {};
-    EXPECT_EQ(arena.put(block, sizeof block), 0u);
+
+    // When
+    const uint32_t offset = arena.put(block, sizeof block);
+
+    // Then
+    EXPECT_EQ(offset, 0u);
     EXPECT_EQ(arena.size(), 64u);
 }
 
@@ -25,11 +31,18 @@ TEST(UniformArena, FirstBlockStartsAtZero) {
 //   When a second and third block are put
 //   Then their offsets are 256 and 512
 TEST(UniformArena, BlocksStartOnTheAlignment) {
+    // Given
     glcb::UniformArena arena(256);
     const uint8_t block[64] = {};
     (void)arena.put(block, sizeof block);
-    EXPECT_EQ(arena.put(block, sizeof block), 256u);
-    EXPECT_EQ(arena.put(block, sizeof block), 512u);
+
+    // When
+    const uint32_t second = arena.put(block, sizeof block);
+    const uint32_t third = arena.put(block, sizeof block);
+
+    // Then
+    EXPECT_EQ(second, 256u);
+    EXPECT_EQ(third, 512u);
 }
 
 // Scenario: a block is a copy, not a reference
@@ -37,10 +50,15 @@ TEST(UniformArena, BlocksStartOnTheAlignment) {
 //   When the caller overwrites its variable with 7
 //   Then the arena still holds 42
 TEST(UniformArena, PutCopiesTheBytes) {
+    // Given
     glcb::UniformArena arena(16);
     uint32_t value = 42;
     const uint32_t at = arena.put(&value, sizeof value);
+
+    // When
     value = 7;
+
+    // Then
     uint32_t stored;
     std::memcpy(&stored, arena.data() + at, sizeof stored);
     EXPECT_EQ(stored, 42u);
@@ -51,12 +69,19 @@ TEST(UniformArena, PutCopiesTheBytes) {
 //   When it is cleared and a block is put
 //   Then the offset is 0 again
 TEST(UniformArena, ClearStartsOver) {
+    // Given
     glcb::UniformArena arena(256);
     const uint8_t block[8] = {};
     (void)arena.put(block, sizeof block);
+
+    // When
     arena.clear();
-    EXPECT_TRUE(arena.empty());
-    EXPECT_EQ(arena.put(block, sizeof block), 0u);
+    const bool emptied = arena.empty();
+    const uint32_t offset = arena.put(block, sizeof block);
+
+    // Then
+    EXPECT_TRUE(emptied);
+    EXPECT_EQ(offset, 0u);
 }
 
 // Scenario: arenas are concatenated into one frame buffer
@@ -88,9 +113,14 @@ TEST(UniformArena, AppendToReturnsAlignedBases) {
 //   When an empty arena is appended
 //   Then the frame is still 8 bytes (no padding is uploaded for it)
 TEST(UniformArena, EmptyArenaDoesNotPadTheFrame) {
+    // Given
     glcb::UniformArena empty(256);
     std::vector<uint8_t> frame(8, 0);
+
+    // When
     (void)empty.appendTo(frame);
+
+    // Then
     EXPECT_EQ(frame.size(), 8u);
 }
 

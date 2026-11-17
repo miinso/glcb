@@ -76,8 +76,13 @@ TEST_F(FlecsModuleTest, PassesReplayInOrderField) {
 //   When the world progresses
 //   Then nothing reaches GL
 TEST_F(FlecsModuleTest, NoPassesMeansNoGlCalls) {
+    // Given
     g_log.clear();  // creating the device made its frame UBO
+
+    // When
     world.progress();
+
+    // Then
     EXPECT_TRUE(g_log.empty()) << trace();
 }
 

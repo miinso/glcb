@@ -107,7 +107,7 @@ TEST_F(AngleTest, LeavesAloneWhatIsAlreadyOn) {
 //   When a device is created with ANGLE's table
 //   Then nothing is requested and no optional capability is on
 TEST_F(AngleTest, WhatTheContextDoesNotHaveStaysOff) {
-    // When
+    // Given / When
     const glcb::Device dev(glcb::angle::api(load));
 
     // Then
@@ -221,6 +221,7 @@ TEST_F(AngleTest, AnExtensionWithoutItsEntryPointStaysOff) {
 
 // Scenario: what a context has and what it offers can be asked directly
 //   Given a context with float blend on and depth clamp requestable
+//   When it is asked what it has and what it offers
 //   Then it has float blend and not depth clamp
 //   And it offers both, and not polygon mode
 TEST_F(AngleTest, HasWhatIsOnAndOffersWhatCanBeRequested) {
@@ -228,7 +229,7 @@ TEST_F(AngleTest, HasWhatIsOnAndOffersWhatCanBeRequested) {
     g_gl.extensions = {"GL_EXT_float_blend"};
     g_gl.requestable = {"GL_EXT_depth_clamp"};
 
-    // Then
+    // When / Then
     EXPECT_TRUE(glcb::angle::has("GL_EXT_float_blend"));
     EXPECT_FALSE(glcb::angle::has("GL_EXT_depth_clamp"));
     EXPECT_TRUE(glcb::angle::offers("GL_EXT_float_blend"));
@@ -237,10 +238,12 @@ TEST_F(AngleTest, HasWhatIsOnAndOffersWhatCanBeRequested) {
 }
 
 // Scenario: the table cannot be built without a loader
+//   Given an application that has no loader to hand over
 //   When ANGLE's table is asked for with no loader
 //   Then that is a contract violation
 TEST_F(AngleTest, NeedsALoader) {
 #ifndef NDEBUG
+    // Given / When / Then
     EXPECT_DEATH(glcb::angle::api(nullptr), "load");
 #endif
 }

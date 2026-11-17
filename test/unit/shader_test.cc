@@ -52,41 +52,65 @@ Chain cloth() {
 }
 
 // Scenario: an empty chain resolves to nothing
+//   Given no stages
+//   When they are resolved
+//   Then the unique list and the call order are empty
 TEST(ResolveStages, EmptyChain) {
+    // Given / When
     const glcb::shader::Calls calls = glcb::shader::resolve({});
+
+    // Then
     EXPECT_TRUE(calls.unique.empty());
     EXPECT_TRUE(calls.order.empty());
 }
 
 // Scenario: distinct stages keep their order
 //   Given stages integrate, damp
+//   When they are resolved
 //   Then the unique list is integrate, damp and the call order is 0, 1
 TEST(ResolveStages, DistinctStagesKeepFirstUseOrder) {
+    // Given / When
     const glcb::shader::Calls calls = glcb::shader::resolve({&kIntegrate, &kDamp});
+
+    // Then
     EXPECT_THAT(calls.unique, ElementsAre(&kIntegrate, &kDamp));
     EXPECT_THAT(calls.order, ElementsAre(0u, 1u));
 }
 
 // Scenario: a repeated stage maps to its first function
 //   Given stages damp, integrate, damp
+//   When they are resolved
 //   Then the unique list is damp, integrate and the call order is 0, 1, 0
 TEST(ResolveStages, RepeatedStageReusesItsIndex) {
+    // Given / When
     const glcb::shader::Calls calls = glcb::shader::resolve({&kDamp, &kIntegrate, &kDamp});
+
+    // Then
     EXPECT_THAT(calls.unique, ElementsAre(&kDamp, &kIntegrate));
     EXPECT_THAT(calls.order, ElementsAre(0u, 1u, 0u));
 }
 
 // Scenario: identity is the snippet object, not its name
 //   Given two snippets named "pin"
+//   When a chain of the two is resolved
 //   Then both stay in the unique list
 TEST(ResolveStages, SameNameDifferentObjectIsDistinct) {
+    // Given
     const Snippet a{"pin", "s.pos.y = 0.0;"}, b{"pin", "s.vel = vec3(0.0);"};
-    EXPECT_EQ(glcb::shader::resolve({&a, &b}).unique.size(), 2u);
+
+    // When
+    const glcb::shader::Calls calls = glcb::shader::resolve({&a, &b});
+
+    // Then
+    EXPECT_EQ(calls.unique.size(), 2u);
 }
 
 // Scenario: function names carry the unique index
+//   Given a snippet and its index in the unique list
+//   When its function is named
 //   Then snippet "damp" at index 1 is called stage1_damp
 TEST(FunctionName, CombinesIndexAndSnippetName) {
+    // Given / When / Then
     EXPECT_EQ(glcb::shader::functionName(1, kDamp), "stage1_damp");
 }
 
@@ -225,7 +249,11 @@ TEST(ShaderChain, SameNamedSnippetsDoNotCollide) {
 //   When the varyings are requested
 //   Then they are v_pos and v_vel, in state order
 TEST(ShaderChain, VaryingsFollowStateOrder) {
-    EXPECT_THAT(glcb::shader::varyings(cloth()), ElementsAre("v_pos", "v_vel"));
+    // Given / When
+    const std::vector<std::string> names = glcb::shader::varyings(cloth());
+
+    // Then
+    EXPECT_THAT(names, ElementsAre("v_pos", "v_vel"));
 }
 
 // Scenario: the cache key covers everything the generated source depends on
@@ -257,10 +285,14 @@ TEST(ShaderChain, KeysAreEqualExactlyWhenSourcesAre) {
 }
 
 // Scenario: the program needs a fragment shader to link
+//   Given a program whose work is all in its vertex shader
 //   When the fragment source is requested
 //   Then it is a GLSL ES 3.00 shader with an empty main
 TEST(ShaderChain, FragmentShaderIsAMinimalStub) {
+    // Given / When
     const std::string fs = glcb::shader::fragmentSource();
+
+    // Then
     EXPECT_THAT(fs, StartsWith("#version 300 es\n"));
     EXPECT_THAT(fs, HasSubstr("void main() {}"));
 }

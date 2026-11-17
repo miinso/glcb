@@ -130,6 +130,7 @@ TEST_F(TransformFeedbackTest, CaptureInsideARasterPassKeepsRasterizing) {
 //   When drawIndexed is replayed
 //   Then the device aborts (ES 3.0 only allows glDrawArrays here)
 TEST_F(TransformFeedbackTest, IndexedDrawInsideCaptureIsRejected) {
+    // Given
     glcb::Device dev;
     const glcb::PipelineId p = dev.createPipeline(points(1));
     glcb::CommandBuffer cb(dev.caps().uboAlign);
@@ -138,6 +139,8 @@ TEST_F(TransformFeedbackTest, IndexedDrawInsideCaptureIsRejected) {
     cb.drawIndexed(3);
     cb.endTransformFeedback();
     glcb::PassDesc raster;
+
+    // When / Then
     EXPECT_DEATH(dev.submit(raster, cb), "indexed draw inside transform feedback");
 }
 
@@ -146,6 +149,7 @@ TEST_F(TransformFeedbackTest, IndexedDrawInsideCaptureIsRejected) {
 //   When setPipeline is replayed
 //   Then the device aborts
 TEST_F(TransformFeedbackTest, PipelineSwitchInsideCaptureIsRejected) {
+    // Given
     glcb::Device dev;
     const glcb::PipelineId p = dev.createPipeline(points(1));
     glcb::CommandBuffer cb(dev.caps().uboAlign);
@@ -153,6 +157,8 @@ TEST_F(TransformFeedbackTest, PipelineSwitchInsideCaptureIsRejected) {
     cb.beginTransformFeedback(p, out, 1);
     cb.setPipeline(p);
     cb.endTransformFeedback();
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "program switch");
 }
 
@@ -161,6 +167,7 @@ TEST_F(TransformFeedbackTest, PipelineSwitchInsideCaptureIsRejected) {
 //   When a capture with it is replayed
 //   Then the device aborts (mode must be POINTS, LINES or TRIANGLES)
 TEST_F(TransformFeedbackTest, StripTopologyIsRejected) {
+    // Given
     glcb::Device dev;
     glcb::Pipeline strip = points(1);
     strip.topology = GL_TRIANGLE_STRIP;
@@ -169,6 +176,8 @@ TEST_F(TransformFeedbackTest, StripTopologyIsRejected) {
     const glcb::TfTarget out[] = {{11, 0, 0}};
     cb.beginTransformFeedback(p, out, 1);
     cb.endTransformFeedback();
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "transform feedback needs POINTS, LINES or TRIANGLES");
 }
 
@@ -177,11 +186,14 @@ TEST_F(TransformFeedbackTest, StripTopologyIsRejected) {
 //   When it is replayed
 //   Then the device aborts at the end of the stream
 TEST_F(TransformFeedbackTest, UnterminatedCaptureIsRejected) {
+    // Given
     glcb::Device dev;
     const glcb::PipelineId p = dev.createPipeline(points(1));
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     const glcb::TfTarget out[] = {{11, 0, 0}};
     cb.beginTransformFeedback(p, out, 1);
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "stream ended inside transform feedback");
 }
 
@@ -190,11 +202,14 @@ TEST_F(TransformFeedbackTest, UnterminatedCaptureIsRejected) {
 //   When it is replayed
 //   Then the device aborts (nothing to rasterize into)
 TEST_F(TransformFeedbackTest, PlainDrawInComputePassIsRejected) {
+    // Given
     glcb::Device dev;
     const glcb::PipelineId p = dev.createPipeline(points(1));
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.setPipeline(p);
     cb.draw(4);
+
+    // When / Then
     EXPECT_DEATH(dev.submit(compute(), cb), "draw outside a raster pass needs a discarding capture");
 }
 

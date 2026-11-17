@@ -175,7 +175,8 @@ TEST_F(ComputeTest, FourDispatchesPingPongParticlesLikeTheCpu) {
     }
     dev.submit(computePass(), cb);
 
-    // Then: four steps end in the arrays the first group reads
+    // Then
+    // (four steps end in the arrays the first group reads)
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
     const std::vector<float> gotPos = read<float>(dev, p[0]), gotVel = read<float>(dev, v[0]);
     size_t wrong = 0;
@@ -193,7 +194,7 @@ TEST_F(ComputeTest, FourDispatchesPingPongParticlesLikeTheCpu) {
 //   Given an output array that raw GL left bound as the generic vertex buffer
 //   When a dispatch into it is submitted while the device still believes nothing is bound
 //   Then the draw is refused with GL_INVALID_OPERATION and the array keeps its contents
-//   And when the device is told its view is stale and the dispatch is submitted again
+//   When the device is told its view is stale and the dispatch is submitted again
 //   Then the context reports no error and the array is written
 TEST_F(ComputeTest, AVertexBufferBindingLeftByOtherCodeNeedsInvalidate) {
     // Given
@@ -215,14 +216,18 @@ TEST_F(ComputeTest, AVertexBufferBindingLeftByOtherCodeNeedsInvalidate) {
     const GLenum stale = glGetError();
     while (glGetError() != GL_NO_ERROR) {}
     const std::vector<uint32_t> untouched = read<uint32_t>(dev, id);
+
+    // Then
+    EXPECT_EQ(stale, GLenum(GL_INVALID_OPERATION));
+    EXPECT_EQ(untouched, sevens);
+
+    // When
     glBindBuffer(GL_ARRAY_BUFFER, dev.buffer(id));
     dev.invalidate();
     dev.submit(computePass(), cb);
     const GLenum told = glGetError();
 
     // Then
-    EXPECT_EQ(stale, GLenum(GL_INVALID_OPERATION));
-    EXPECT_EQ(untouched, sevens);
     EXPECT_EQ(told, GLenum(GL_NO_ERROR));
     EXPECT_EQ(read<uint32_t>(dev, id)[63], 63u * 3u + 5u);
 }

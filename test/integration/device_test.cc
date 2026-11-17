@@ -150,7 +150,8 @@ TEST_F(DeviceTest, UniformsAreSnapshottedAtRecordTime) {
     value[0] = -1;
     dev.submit(pass(), cb);
 
-    // Then: 1.0f little-endian = 00 00 80 3f
+    // Then
+    // (1.0f little-endian = 00 00 80 3f)
     EXPECT_EQ(calls("gl.bufferData(" + std::to_string(GL_UNIFORM_BUFFER) + ",new Uint8Array([0,0,128,63,"), 1) << trace();
 }
 
@@ -429,14 +430,20 @@ TEST_F(DeviceTest, ClearMaskFollowsThePassDescription) {
 }
 
 // Scenario: instanced non-indexed draw
+//   Given a stream with a pipeline set
 //   When 4 vertices are drawn with 10 instances
 //   Then glDrawArraysInstanced is used
 TEST_F(DeviceTest, InstancedDrawUsesTheInstancedEntryPoint) {
+    // Given
     glcb::Device dev;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.setPipeline(dev.createPipeline(program(1)));
+
+    // When
     cb.draw(4, 0, 10);
     dev.submit(pass(), cb);
+
+    // Then
     EXPECT_EQ(calls(js("gl.drawArraysInstanced", GL_TRIANGLES, 0, 4, 10)), 1) << trace();
     EXPECT_EQ(calls("gl.drawArrays("), 0) << trace();
 }
@@ -547,16 +554,21 @@ TEST_F(DeviceTest, TextureAndSamplerGoToTheirUnit) {
 //   When the same buffer is bound as (256, 64), then as (256, 128), then buffer 8 as (256, 128)
 //   Then all four ranges are bound, and repeating the last one is filtered
 TEST_F(DeviceTest, UniformRangeRebindsOnOffsetOrSizeChange) {
+    // Given
     glcb::Device dev;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.setPipeline(dev.createPipeline(program(1)));
     cb.setUniformBuffer(0, 7, 0, 64);
+
+    // When
     cb.setUniformBuffer(0, 7, 256, 64);
     cb.setUniformBuffer(0, 7, 256, 128);
     cb.setUniformBuffer(0, 8, 256, 128);
     cb.setUniformBuffer(0, 8, 256, 128);
     cb.draw(3);
     dev.submit(pass(), cb);
+
+    // Then
     EXPECT_TRUE(inOrder({js("gl.bindBufferRange", GL_UNIFORM_BUFFER, 0, "B[7]", 0, 64),
                          js("gl.bindBufferRange", GL_UNIFORM_BUFFER, 0, "B[7]", 256, 64),
                          js("gl.bindBufferRange", GL_UNIFORM_BUFFER, 0, "B[7]", 256, 128),
