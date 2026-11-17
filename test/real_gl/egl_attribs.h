@@ -24,6 +24,8 @@ namespace realgl {
 enum class Backend {
     NativeEgl,  // ANGLE's GLES renderer on the system EGL: works without a display (Mesa llvmpipe)
     Default,    // whatever ANGLE picks for the platform (D3D11, Metal, ...)
+    OpenGl,     // TEMPORARY PROBE: ANGLE on the desktop OpenGL driver
+    Vulkan,     // TEMPORARY PROBE: ANGLE on Vulkan
 };
 
 inline std::vector<EGLAttrib> displayAttribs(Backend backend) {
@@ -31,6 +33,8 @@ inline std::vector<EGLAttrib> displayAttribs(Backend backend) {
         return {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_OPENGLES_ANGLE,
                 EGL_PLATFORM_ANGLE_DEVICE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_DEVICE_TYPE_EGL_ANGLE,
                 EGL_NONE};
+    if (backend == Backend::OpenGl) return {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_OPENGL_ANGLE, EGL_NONE};
+    if (backend == Backend::Vulkan) return {EGL_PLATFORM_ANGLE_TYPE_ANGLE, EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE, EGL_NONE};
     return {EGL_NONE};
 }
 

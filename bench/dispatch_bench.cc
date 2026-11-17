@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -169,7 +170,7 @@ GLuint stripProgram(int quads) {
     return program(vs, fs, nullptr);
 }
 
-enum class Copy { None, Pbo, Points, Strips4, Strips32 };
+enum class Copy { None, Pbo, Points, Strips4, Strips8, Strips16, Strips32 };
 
 void copyProbe(benchmark::State& state, Copy how, bool stepped) {
     const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
@@ -178,7 +179,7 @@ void copyProbe(benchmark::State& state, Copy how, bool stepped) {
     const glcb::kernel::Fold fold = glcb::kernel::fold(n, uint32_t(maxSide));
     const auto w = GLsizei(fold.width), h = GLsizei(fold.rows);
     if (uint32_t(w) * uint32_t(h) != n || w % 32 != 0) return fail(state, "the probe wants full rows of a multiple of 32");
-    const int quads = how == Copy::Strips4 ? 1 : 8;
+    const int quads = how == Copy::Strips4 ? 1 : how == Copy::Strips8 ? 2 : how == Copy::Strips16 ? 4 : 8;
 
     std::vector<uint32_t> start(n);
     for (uint32_t i = 0; i < n; ++i) start[i] = bench::countStart(i);
@@ -318,7 +319,8 @@ void addCopyProbes() {
         Copy how;
     };
     const How hows[] = {{"none", Copy::None}, {"pbo", Copy::Pbo}, {"points", Copy::Points},
-                        {"strips4", Copy::Strips4}, {"strips32", Copy::Strips32}};
+                        {"strips4", Copy::Strips4}, {"strips8", Copy::Strips8},
+                        {"strips16", Copy::Strips16}, {"strips32", Copy::Strips32}};
     for (const bool stepped : {true, false})
         for (const How& h : hows) {
             if (!stepped && h.how == Copy::None) continue;
@@ -337,7 +339,16 @@ void addCopyProbes() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const realgl::Headless context(/*webglCompatible=*/true, 64, 64);
+    // TEMPORARY PROBE: --angle_backend=gl|vulkan picks what ANGLE draws with.
+    std::unique_ptr<realgl::Headless> owned;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--angle_backend=gl") == 0)
+            owned = std::make_unique<realgl::Headless>(realgl::Backend::OpenGl, true, 64, 64);
+        if (std::strcmp(argv[i], "--angle_backend=vulkan") == 0)
+            owned = std::make_unique<realgl::Headless>(realgl::Backend::Vulkan, true, 64, 64);
+    }
+    if (!owned) owned = std::make_unique<realgl::Headless>(/*webglCompatible=*/true, 64, 64);
+    const realgl::Headless& context = *owned;
     if (!context.ok()) {
         std::fprintf(stderr, "no GL context: %s\n", context.error().c_str());
         return 1;
@@ -356,6 +367,7 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
         else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
+        else if (std::strncmp(argv[i], "--angle_backend=", 16) == 0) continue;
         else argv[kept++] = argv[i];
     }
     argc = kept;
