@@ -484,7 +484,14 @@ inline std::string nameFault(const Program& program) {
         if (!own.empty()) return "kernel '" + kernel.name + "' " + own;
         std::string why;
         const auto check = [&](const char* what, const std::string& name, const std::string& fault) {
-            if (!fault.empty()) why = std::string(what) + " '" + name + "' of kernel " + kernel.name + " " + fault;
+            if (fault.empty()) return;
+            why = what;
+            why += " '";
+            why += name;
+            why += "' of kernel ";
+            why += kernel.name;
+            why += " ";
+            why += fault;
         };
         // Inside the body of a kernel with parameters P is a macro for them: s.P and P.P would not survive it.
         const auto fault = [&](const std::string& name) {
