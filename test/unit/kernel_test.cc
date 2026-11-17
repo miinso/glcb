@@ -1881,7 +1881,7 @@ TEST(KernelNames, TwoUnderscoresInARowAreRefused) {
 }
 
 // Scenario: a name that is not an identifier is refused
-//   Given kernels that write an array with no name, one called 2x, one called "a b",
+//   Given kernels that write an array with no name, ones called 2x and 9lives, one called "a b",
 //     and ones called pos[0], a|b and by a word that is not ASCII
 //   And a kernel called a-b, and one that gathers an array called "a b"
 //   When each is planned
@@ -1898,7 +1898,7 @@ TEST(KernelNames, ANameThatIsNotAnIdentifierIsRefused) {
     // When
     const std::string none = refusal(writes("")), digit = refusal(writes("2x")), spaced = refusal(writes("a b"));
     const std::string kernel = refusal(dashed), gathered = refusal(gathers), parameter = refusal(taken);
-    const std::string indexed = refusal(writes("pos[0]")), piped = refusal(writes("a|b"));
+    const std::string indexed = refusal(writes("pos[0]")), piped = refusal(writes("a|b")), nine = refusal(writes("9lives"));
     const std::string korean = refusal(writes("\xEC\x9C\x84\xEC\xB9\x98"));
 
     // Then
@@ -1907,6 +1907,7 @@ TEST(KernelNames, ANameThatIsNotAnIdentifierIsRefused) {
     EXPECT_EQ(digit, "array '2x' of kernel k" + identifier);
     EXPECT_EQ(spaced, "array 'a b' of kernel k" + identifier);
     EXPECT_EQ(parameter, "parameter 'dt!' of kernel k" + identifier);
+    EXPECT_EQ(nine, "array '9lives' of kernel k" + identifier);
     EXPECT_EQ(indexed, "array 'pos[0]' of kernel k" + identifier);
     EXPECT_EQ(piped, "array 'a|b' of kernel k" + identifier);
     EXPECT_EQ(korean, "array '\xEC\x9C\x84\xEC\xB9\x98' of kernel k" + identifier);
@@ -1940,8 +1941,10 @@ TEST(KernelNames, ANameThatFollowsAPrefixMayBeAWordOfGlsl) {
 }
 
 // Scenario: names next to the rules are planned
-//   Given a kernel whose arrays, temporary and parameters are called flatten, Flat, _a, a_,
-//     gl, glx, webgl, x_1 and main: none a word of GLSL, none with a kept prefix or two underscores
+//   Given a kernel whose arrays, temporaries and parameters are called flatten, Flat, _a, a_,
+//     gl, glx, webgl, x_1 and main, a_gl_x and a_webgl_x with a kept prefix in the middle, and
+//     AZaz09_ with the first and last of each kind of character: none a word of GLSL, none
+//     starting with a kept prefix, none with two underscores in a row
 //   When it is planned
 //   Then it is planned
 TEST(KernelNames, NamesNextToTheRulesArePlanned) {
@@ -1950,7 +1953,7 @@ TEST(KernelNames, NamesNextToTheRulesArePlanned) {
     k.name = "a_";
     k.in = {{"flatten", f32}, {"Flat", f32}, {"_a", f32}};
     k.out = {{"a_", f32}, {"gl", f32}, {"x_1", f32}};
-    k.temps = {{"main", f32}, {"webgl", f32}};
+    k.temps = {{"main", f32}, {"webgl", f32}, {"a_gl_x", f32}, {"a_webgl_x", f32}, {"AZaz09_", f32}};
     k.params = {{"glx", f32}, {"_", f32}};
     k.gather = {{"a_", f32}, {"", f32}};
 
@@ -1994,8 +1997,9 @@ TEST(KernelNames, AKernelWithParametersNamesNothingP) {
 }
 
 // Scenario: the first name that cannot be is the one reported
-//   Given a program whose first kernel reads an array called flat, writes one called sample
-//     and takes a parameter called filter, and whose second kernel is called a-b
+//   Given a program whose first kernel reads arrays called flat and vec3, gathers ones called
+//     "a b" and "c d", writes one called sample, keeps a temporary called gl_t and takes a
+//     parameter called filter, and whose second kernel is called a-b
 //   When it is planned, and again with the first kernel's names put right one at a time
 //   Then the reasons come in the order a reader meets the names: kernel by kernel, the kernel's
 //     own name, what it reads, gathers, writes, keeps and takes
@@ -2003,8 +2007,8 @@ TEST(KernelNames, TheFirstNameThatCannotBeIsTheOneReported) {
     // Given
     Kernel first;
     first.name = "first";
-    first.in = {{"flat", f32}};
-    first.gather = {{"a b", f32}};
+    first.in = {{"flat", f32}, {"vec3", f32}};
+    first.gather = {{"a b", f32}, {"c d", f32}};
     first.out = {{"sample", f32}};
     first.temps = {{"gl_t", f32}};
     first.params = {{"filter", f32}};

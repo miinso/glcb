@@ -454,8 +454,8 @@ inline bool wordCharacters(const std::string& name) {
 // is spelled as it is. Empty if nothing is. The rules are those of GLSL ES
 // 3.00 as a WebGL2 context compiles it.
 inline std::string memberFault(const std::string& name) {
-    // Of the characters a name is made of, those up to '9' are the digits.
-    if (name.empty() || !wordCharacters(name) || name[0] <= '9')
+    // Of the characters a name is made of, those up to '9' are the digits; an empty name starts with its end, 0.
+    if (!wordCharacters(name) || name[0] <= '9')
         return "is not an identifier: letters, digits and underscores, the first not a digit";
     if (std::any_of(kReservedWords.begin(), kReservedWords.end(), [&name](const char* word) { return name == word; }))
         return "is a word GLSL ES 3.00 keeps for itself";
