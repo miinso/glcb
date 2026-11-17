@@ -89,6 +89,11 @@ const PAGES = [
     { page: 'tools/replay/index.html', needs: ['tools/replay/trace.js'] },
     { page: 'test/wasm/smoke.html', needs: ['bazel-bin/test/wasm/smoke.js', 'bazel-bin/test/wasm/smoke.wasm'] },
     { page: 'bench/dispatch_page.html', needs: ['bazel-bin/bench/dispatch_page.js', 'bazel-bin/bench/dispatch_page.wasm'] },
+    // PROBE: the galaxy demo at four sizes.
+    { page: 'demo/galaxy.html?n=262144&report=12', needs: ['bazel-bin/demo/galaxy_page.js'] },
+    { page: 'demo/galaxy.html?n=1048576&report=12', needs: ['bazel-bin/demo/galaxy_page.js'] },
+    { page: 'demo/galaxy.html?n=4194304&report=12', needs: ['bazel-bin/demo/galaxy_page.js'] },
+    { page: 'demo/galaxy.html?n=1048576&bodies=96&report=12', needs: ['bazel-bin/demo/galaxy_page.js'] },
 ];
 
 const found = browsers();
