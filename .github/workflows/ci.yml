@@ -165,15 +165,26 @@ jobs:
       - run: bazel build -c opt --features=static_link_msvcrt //bench:dispatch_bench
       # The program and ANGLE's two DLLs, which Bazel put beside it, in a
       # directory of their own: what is run here is what is handed over.
-      - name: One iteration of every benchmark, and a run that must fail
+      # Each check the program makes has a run that must fail by it alone, as
+      # in dispatch_bench_test: counted steps, the floats after a run of steps,
+      # the floats of the last step, and the copies the device counted.
+      - name: One iteration of every benchmark, and the runs that must fail
         shell: pwsh
         run: |
           New-Item -ItemType Directory bench-windows | Out-Null
           Copy-Item bazel-bin/bench/dispatch_bench.exe, bazel-bin/bench/libEGL.dll, bazel-bin/bench/libGLESv2.dll bench-windows
           ./bench-windows/dispatch_bench.exe --benchmark_min_time=1x
           if ($LASTEXITCODE -ne 0) { Write-Output "exit status $LASTEXITCODE, expected 0"; exit 1 }
-          ./bench-windows/dispatch_bench.exe --benchmark_min_time=1x --benchmark_filter=step/feedback/repeat/n:1024/ --expect_extra_step
-          if ($LASTEXITCODE -ne 1) { Write-Output "exit status $LASTEXITCODE, expected 1: a benchmark of the wrong numbers has to fail"; exit 1 }
+          $mustFail = @(
+            @('--benchmark_filter=step/feedback/repeat/n:1024/', '--expect_extra_step'),
+            @('--benchmark_filter=blend/grid/repeat/n:1024/', '--expect_extra_step'),
+            @('--benchmark_filter=blend/feedback/repeat/n:1024/', '--expect_extra_last_step'),
+            @('--benchmark_filter=gather/feedback/repeat/n:1024/', '--expect_extra_copy')
+          )
+          foreach ($flags in $mustFail) {
+            ./bench-windows/dispatch_bench.exe --benchmark_min_time=1x @flags
+            if ($LASTEXITCODE -ne 1) { Write-Output "exit status $LASTEXITCODE with $flags, expected 1: a benchmark of the wrong numbers has to fail"; exit 1 }
+          }
           exit 0
       - uses: actions/upload-artifact@v7
         with:
