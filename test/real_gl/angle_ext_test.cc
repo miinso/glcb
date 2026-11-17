@@ -191,10 +191,14 @@ TEST_F(AngleExtensionsTest, LimitsAreTheDrivers) {
 }
 
 // Scenario: without the entry points nothing is requested
+//   Given a fresh WebGL-compatible context
 //   When a device is created the default way
 //   Then the context still has multi-draw off and the caps say so
 TEST_F(AngleExtensionsTest, DefaultDeviceLeavesExtensionsOff) {
+    // Given / When
     glcb::Device dev;
+
+    // Then
     EXPECT_FALSE(glcb::angle::has("GL_ANGLE_multi_draw"));
     EXPECT_FALSE(dev.caps().multiDraw);
 }
@@ -233,6 +237,7 @@ TEST_F(AngleExtensionsTest, MultiDrawDrawsEveryRange) {
 //   When the quad is drawn with a wireframe pipeline in white
 //   Then a pixel inside a triangle keeps the clear colour
 TEST_F(AngleExtensionsTest, WireframeLeavesInteriorsEmpty) {
+    // Given
     glcb::Device dev(glcb::angle::api(eglGetProcAddress));
     if (!dev.caps().polygonMode) {
         GTEST_SKIP() << "this backend does not offer polygon mode";
@@ -242,6 +247,7 @@ TEST_F(AngleExtensionsTest, WireframeLeavesInteriorsEmpty) {
     wire.program = dev.program(flatColour());
     wire.wireframe = true;
 
+    // When
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     cb.setPipeline(dev.createPipeline(wire));
     cb.setUniforms(0, Frame{{0, 0, 0.9f, 0}, {1, 1, 1, 1}});
@@ -249,6 +255,7 @@ TEST_F(AngleExtensionsTest, WireframeLeavesInteriorsEmpty) {
     cb.drawIndexed(6);
     dev.submit(bluePass(), cb);
 
+    // Then
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
     EXPECT_THAT(pixel(48, 20), ElementsAreArray({0, 0, 255, 255}));
 }

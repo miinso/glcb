@@ -31,14 +31,21 @@ protected:
 
 // Scenario: no extension is reported
 //   Given a device on a context without the extension layer
+//   When its capabilities are read and zero-to-one depth is asked for
 //   Then every optional capability is off and zero-to-one depth is refused
 TEST_F(CoreProfileTest, AllOptionalCapabilitiesAreOff) {
+    // Given
     glcb::Device dev;
+
+    // When
     const glcb::Caps& caps = dev.caps();
+    const bool zeroToOne = dev.setDepthZeroToOne(true);
+
+    // Then
     EXPECT_FALSE(caps.multiDraw || caps.clipControl || caps.depthClamp || caps.polygonOffsetClamp ||
                  caps.polygonMode || caps.timerQuery || caps.colorBufferFloat || caps.floatBlend ||
                  caps.textureFloatLinear);
-    EXPECT_FALSE(dev.setDepthZeroToOne(true));
+    EXPECT_FALSE(zeroToOne);
     EXPECT_THAT(g_log, ::testing::ElementsAre("B[99]=gl.createBuffer();")) << trace();  // its frame UBO, nothing else
 }
 
@@ -197,11 +204,21 @@ TEST_F(CoreProfileTest, InjectedEntryPointsAreUsed) {
 
 // Scenario: an extension is granted but its entry point is missing
 //   Given a table whose enable() accepts WEBGL_polygon_mode but has no polygonMode function
-//   Then the capability stays off, so the device never calls through a null pointer
+//   When a device is created with it
+//   Then the capability stays off
+//   When a wireframe pipeline is drawn
+//   Then the device does not call through a null pointer
 TEST_F(CoreProfileTest, CapabilityNeedsItsEntryPoint) {
+    // Given
     g_recorded = Recorded{};
+
+    // When
     glcb::Device dev(recordingApi());
+
+    // Then
     EXPECT_FALSE(dev.caps().polygonMode);
+
+    // When / Then
     glcb::Pipeline wire;
     wire.wireframe = true;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
@@ -212,12 +229,18 @@ TEST_F(CoreProfileTest, CapabilityNeedsItsEntryPoint) {
 
 // Scenario: a table that grants every extension but brings no entry points
 //   Given enable() answers yes to everything and all function entries are null
+//   When a device is created with that table
 //   Then the capabilities that work through an entry point are off
 //   And the ones that are plain GL state (depth clamp, timer queries) are on
 TEST_F(CoreProfileTest, GrantsWithoutEntryPointsOnlyEnableStateFeatures) {
+    // Given
     glcb::ext::Api api;
     api.enable = [](const char*) { return true; };
+
+    // When
     glcb::Device dev(api);
+
+    // Then
     const glcb::Caps& caps = dev.caps();
     EXPECT_FALSE(caps.multiDraw || caps.clipControl || caps.polygonOffsetClamp || caps.polygonMode);
     EXPECT_TRUE(caps.depthClamp && caps.timerQuery && caps.colorBufferFloat);

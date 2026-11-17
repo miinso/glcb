@@ -343,10 +343,14 @@ TEST_F(ExtensionsTest, BiasClampAloneIsAChangeOfBias) {
 //   Given one context with the extension and one without
 //   When setDepthZeroToOne(true), then (false), is called on the first
 //   Then it issues clipControlEXT with ZERO_TO_ONE, then NEGATIVE_ONE_TO_ONE, and reports true
-//   And the second issues nothing and reports false
+//   When setDepthZeroToOne(true) is called on the second
+//   Then it issues nothing and reports false
 TEST_F(ExtensionsTest, ClipControlReportsAvailability) {
     {
+        // Given
         glcb::Device dev;
+
+        // When / Then
         EXPECT_TRUE(dev.setDepthZeroToOne(true));
         EXPECT_EQ(calls(js("CC.clipControlEXT", GL_LOWER_LEFT_EXT, GL_ZERO_TO_ONE_EXT)), 1) << trace();
         EXPECT_TRUE(dev.setDepthZeroToOne(false));
@@ -356,6 +360,8 @@ TEST_F(ExtensionsTest, ClipControlReportsAvailability) {
     g_gl.clipControl = false;
     {
         glcb::Device dev;
+
+        // When / Then
         EXPECT_FALSE(dev.setDepthZeroToOne(true));
         EXPECT_EQ(calls("CC."), 0) << trace();
     }
@@ -366,14 +372,19 @@ TEST_F(ExtensionsTest, ClipControlReportsAvailability) {
 //   When it is drawn
 //   Then polygon offset is enabled and set to (0, 4)
 TEST_F(ExtensionsTest, UnitsOnlyDepthBiasStillEnablesOffset) {
+    // Given
     g_gl.polygonOffsetClamp = false;
     glcb::Device dev;
     glcb::Pipeline p;
     p.depthBias[1] = 4.0f;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
     cb.setPipeline(dev.createPipeline(p));
     cb.draw(3);
     dev.submit(pass(), cb);
+
+    // Then
     EXPECT_TRUE(inOrder({js("gl.enable", GL_POLYGON_OFFSET_FILL), js("gl.polygonOffset", 0, 4)}));
 }
 
@@ -483,10 +494,15 @@ TEST_F(TimerTest, DisjointResultsAreDiscarded) {
 //   When a pass without a timer slot is submitted
 //   Then no query is started
 TEST_F(TimerTest, UntimedPassStartsNoQuery) {
+    // Given
     g_gl.timerQuery = true;
     glcb::Device dev;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
+
+    // When
     dev.submit(pass(), cb);
+
+    // Then
     EXPECT_EQ(calls("gl.beginQuery") + calls("gl.endQuery"), 0) << trace();
 }
 
