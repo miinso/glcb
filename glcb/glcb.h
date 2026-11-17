@@ -1133,8 +1133,24 @@ private:
         gridFbo_ = 0;
     }
 
+    // A capture turns the rasterizer off and leaves it off: captures in a row
+    // need nothing done between them. Whatever rasterizes turns it on first,
+    // and the pass ends with it on, as it began (a clear is dropped as well
+    // while it is off).
+    void discard() {
+        if (discard_) return;
+        glEnable(GL_RASTERIZER_DISCARD);
+        discard_ = true;
+    }
+    void rasterize() {
+        if (!discard_) return;
+        glDisable(GL_RASTERIZER_DISCARD);
+        discard_ = false;
+    }
+
     void endPass(const PassDesc& d) {
         releaseGridFramebuffer();
+        rasterize();
         if (d.raster && d.discardDepth) {
             const GLenum att = d.fbo ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
             glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &att);
@@ -1215,11 +1231,13 @@ private:
     void on(Replay& ctx, const cmd::Draw& c) {
         assert(ctx.pipe && "draw before setPipeline in this stream");
         assert((raster_ || (ctx.capturing && ctx.discarding)) && "draw outside a raster pass needs a discarding capture");
+        if (!(ctx.capturing && ctx.discarding)) rasterize();
         if (c.instances > 1) glDrawArraysInstanced(ctx.pipe->topology, c.first, c.count, c.instances);
         else                 glDrawArrays(ctx.pipe->topology, c.first, c.count);
     }
     void on(Replay& ctx, const cmd::DrawIndexed& c) {
         assertIndexedDraw(ctx);
+        rasterize();
         const void* offset = indexOffset(c.firstIndex, ctx.indexType);
         if (c.instances > 1) glDrawElementsInstanced(ctx.pipe->topology, c.count, ctx.indexType, offset, c.instances);
         else                 glDrawElements(ctx.pipe->topology, c.count, ctx.indexType, offset);
@@ -1227,6 +1245,7 @@ private:
     // `trailing` holds int32 counts[n] then uint32 firstIndices[n].
     void on(Replay& ctx, const cmd::MultiDrawIndexed& c, const uint8_t* trailing) {
         assertIndexedDraw(ctx);
+        rasterize();
         const uint32_t n = c.drawCount;
         mdCounts_.resize(n);
         mdOffsets_.resize(n);
@@ -1263,7 +1282,8 @@ private:
             if (t.size) glBindBufferRange(GL_TRANSFORM_FEEDBACK_BUFFER, i, t.buffer, t.offset, t.size);
             else        glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, i, t.buffer);
         }
-        if (c.discard) glEnable(GL_RASTERIZER_DISCARD);
+        if (c.discard) discard();
+        else           rasterize();
         glBeginTransformFeedback(ctx.pipe->topology);
         ctx.capturing = true;
         ctx.discarding = c.discard != 0;
@@ -1272,7 +1292,6 @@ private:
     void on(Replay& ctx, const cmd::EndTF&) {
         assert(ctx.capturing);
         glEndTransformFeedback();
-        if (ctx.discarding) glDisable(GL_RASTERIZER_DISCARD);
         // Unbind so the targets can feed the next draw as vertex buffers.
         for (uint32_t i = 0; i < ctx.targets; ++i) glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, i, 0);
         ctx.capturing = false;
@@ -1354,11 +1373,10 @@ private:
         releaseCopyWrite();
         releaseArrayBuffer();
         for (uint32_t j = 0; j < g.outs; ++j) glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, j, arrays_[g.out[j]].buffer);
-        glEnable(GL_RASTERIZER_DISCARD);
+        discard();
         glBeginTransformFeedback(GL_POINTS);
         glDrawArrays(GL_POINTS, 0, GLsizei(c.count));
         glEndTransformFeedback();
-        glDisable(GL_RASTERIZER_DISCARD);
         // Unbind so the outputs can be the next dispatch's inputs.
         for (uint32_t j = 0; j < g.outs; ++j) {
             glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, j, 0);
@@ -1371,6 +1389,7 @@ private:
     // device's to set anywhere: other code that changes them puts them back.
     void drawGrid(Replay& ctx, const ComputePipeline& p, const BindGroup& g, const cmd::Dispatch& c) {
         assert(!raster_ && "a dispatch over textures belongs in a compute pass: it draws into its own framebuffer");
+        rasterize();
         Pipeline plain;  // no culling, no blending, filled
         plain.program = p.program;
         plain.depthTest = false;
@@ -1409,6 +1428,7 @@ private:
     Timer timers_[kTimers];
     ReadSlot readbacks_[kReadbacks];
     bool timing_ = false;
+    bool discard_ = false;  // the rasterizer is off: a capture turned it off, and nothing has rasterized since
     bool fenced_ = false;
     bool raster_ = true;
     bool copyWriteBound_ = false;
