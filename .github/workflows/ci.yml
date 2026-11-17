@@ -145,6 +145,41 @@ jobs:
             bazel-bin/bench/dispatch_page.js
             bazel-bin/bench/dispatch_page.wasm
 
+  # The benchmark program for Windows, built by MSVC on a hosted runner. That
+  # machine has no graphics card: the program is run once there, on Direct3D's
+  # software rasterizer, only to see that it starts, computes what it times and
+  # fails when it should. The gpu job runs what this one built.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: bazel-contrib/setup-bazel@0.19.2
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+          disk-cache: true
+          cache-version: ${{ github.job }}
+          cache-save: ${{ github.event_name != 'pull_request' }}
+      # The C runtime linked in: the gpu job's machine need not have it installed.
+      - run: bazel build -c opt --features=static_link_msvcrt //bench:dispatch_bench
+      # The program and ANGLE's two DLLs, which Bazel put beside it, in a
+      # directory of their own: what is run here is what is handed over.
+      - name: One iteration of every benchmark, and a run that must fail
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory bench-windows | Out-Null
+          Copy-Item bazel-bin/bench/dispatch_bench.exe, bazel-bin/bench/libEGL.dll, bazel-bin/bench/libGLESv2.dll bench-windows
+          ./bench-windows/dispatch_bench.exe --benchmark_min_time=1x
+          if ($LASTEXITCODE -ne 0) { Write-Output "exit status $LASTEXITCODE, expected 0"; exit 1 }
+          ./bench-windows/dispatch_bench.exe --benchmark_min_time=1x --benchmark_filter=step/feedback/repeat/n:1024/ --expect_extra_step
+          if ($LASTEXITCODE -ne 1) { Write-Output "exit status $LASTEXITCODE, expected 1: a benchmark of the wrong numbers has to fail"; exit 1 }
+          exit 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bench-windows
+          path: bench-windows
+
   # The same pages again, on a graphics card, with the benchmark page in full:
   # its table in this job's log is what a dispatch costs on that card. Every
   # other job draws with a CPU rasterizer (Mesa llvmpipe, SwiftShader). The
@@ -153,7 +188,7 @@ jobs:
   # built in the browsers it has (Chrome, Edge, Brave, Firefox). A pull request
   # from a fork does not get to run on it.
   gpu:
-    needs: [replay, wasm]
+    needs: [replay, wasm, windows]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Windows]
     timeout-minutes: 6
@@ -174,4 +209,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-windows
+          path: bench-windows
       - run: node tools/gpu/run.js
+      # GLES 3.0 on ANGLE over Direct3D 11, no browser between: the table in
+      # this step's log is what a dispatch costs on this card natively.
+      - name: The benchmark program on this machine's GPU
+        if: ${{ !cancelled() }}
+        run: ./bench-windows/dispatch_bench.exe

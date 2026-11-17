@@ -1,3 +1,4 @@
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 # Targets over miinso/gl-boilerplate's third_party tree. Its own BUILD files
@@ -45,10 +46,11 @@ cc_library(
 # purpose: libEGL loads libGLESv2 from its own directory at run time, and Bazel
 # gives every target its own directory for shared libraries.
 #
-# On Windows there are only the DLLs, no import library to link against: the
-# target is the headers, and a program loads libEGL.dll at run time through
-# glad (gladLoaderLoadEGL). The DLLs have to be beside the program:
-# :angle_dlls, which //bench copies there.
+# On Windows there are only the DLLs, no import library to link against, so
+# they are attached the way miinso/simpac attaches them: imported, which makes
+# Bazel copy them beside every program that depends on this target, and
+# loaded by the program at run time (glad's gladLoaderLoadEGL looks for
+# libEGL.dll beside the program first).
 cc_library(
     name = "angle",
     srcs = select({
@@ -65,10 +67,23 @@ cc_library(
     ],
     includes = ["third_party/angle/include"],
     target_compatible_with = ANGLE_HOSTS,
-    deps = [":khr_headers"],
+    deps = [":khr_headers"] + select({
+        "@platforms//os:windows": [
+            ":angle_egl_dll",
+            ":angle_gles_dll",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
-exports_files([
-    "third_party/angle/libEGL.dll",
-    "third_party/angle/libGLESv2.dll",
-])
+cc_import(
+    name = "angle_egl_dll",
+    shared_library = "third_party/angle/libEGL.dll",
+    target_compatible_with = ["@platforms//os:windows"],
+)
+
+cc_import(
+    name = "angle_gles_dll",
+    shared_library = "third_party/angle/libGLESv2.dll",
+    target_compatible_with = ["@platforms//os:windows"],
+)

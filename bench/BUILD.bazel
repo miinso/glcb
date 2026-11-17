@@ -1,4 +1,3 @@
-load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
@@ -13,8 +12,6 @@ load("@rules_cc//cc:cc_test.bzl", "cc_test")
 # Nothing gates on a time: a shared machine's clock is too noisy for that.
 
 LINUX = ["@platforms//os:linux"]
-
-WINDOWS = ["@platforms//os:windows"]
 
 WARNINGS = select({
     "@platforms//os:windows": ["/W3"],
@@ -32,21 +29,6 @@ ANGLE_HOSTS = select({
     "@platforms//os:windows": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
-
-# ANGLE's DLLs beside the program: Windows looks there first, and the program
-# loads libEGL.dll by name (see //test/real_gl).
-[
-    copy_file(
-        name = "angle_" + dll,
-        src = "@gl_boilerplate//:third_party/angle/" + dll,
-        out = dll,
-        target_compatible_with = WINDOWS,
-    )
-    for dll in [
-        "libEGL.dll",
-        "libGLESv2.dll",
-    ]
-]
 
 # How a benchmark page sizes a run and sums up its samples. No GL: its suite
 # is //test/unit:sampling_test.
@@ -71,13 +53,6 @@ cc_binary(
     testonly = True,
     srcs = ["dispatch_bench.cc"],
     copts = WARNINGS,
-    data = select({
-        "@platforms//os:windows": [
-            ":angle_libEGL.dll",
-            ":angle_libGLESv2.dll",
-        ],
-        "//conditions:default": [],
-    }),
     target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":stories",
