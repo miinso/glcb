@@ -178,32 +178,23 @@ inline std::string wrong(const glcb::Device& dev, const Stage& s, uint64_t steps
     return wrong(s.story, s.n, steps, all<uint32_t>(dev, s.a, s.n), all<uint32_t>(dev, s.b, s.n));
 }
 
-// The blend story is judged twice, in ulps from what the CPU computes
-// (story.h), over every element.
-//
-// Before anything is timed: kAccuracySteps steps from the start, against the
-// same steps on the CPU. That is how far a device drifts over a run, and it
-// would show a step too many or too few, or one that missed part of the array.
-// `extraSteps` makes the CPU take that many more, for the run that has to
-// fail. Call it on a stage nothing has stepped yet; the arrays are left
-// kAccuracySteps on, which is as good a place to start timing from as any.
-constexpr uint32_t kAccuracySteps = 64;
-
+// The accuracy run of the blend story (story.h): kAccuracySteps steps, then
+// every element against the CPU's. Call it on a stage nothing has stepped
+// yet; the arrays are left kAccuracySteps on, which is as good a place to
+// start timing from as any.
 inline Drift accuracyRun(glcb::Device& dev, const Stage& s, uint32_t extraSteps) {
     glcb::PassDesc pass;
     pass.raster = false;
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     record(cb, s, kAccuracySteps, /*oneRepeat=*/true);
     dev.submit(pass, cb);
-    const Drift drift = judge("a", all<float>(dev, s.a, s.n), blend(s.n, uint64_t(kAccuracySteps) + extraSteps),
-                              ulpsAllowedAfter(kAccuracySteps));
+    const Drift drift = driftAfterRun(all<float>(dev, s.a, s.n), s.n, extraSteps);
     dev.invalidate();  // the read bound things of its own
     return drift;
 }
 
-// After the timing: one more step from wherever the timed runs left the
-// elements, against that one step on the CPU. However many steps were timed,
-// the device still computes every element to within kUlpsAStep.
+// One more step of the blend story from where a is, into b, and every
+// element of it against the CPU's step.
 inline Drift oneMoreStep(glcb::Device& dev, const Stage& s) {
     const std::vector<float> before = all<float>(dev, s.a, s.n);
     dev.invalidate();
@@ -214,9 +205,7 @@ inline Drift oneMoreStep(glcb::Device& dev, const Stage& s) {
     cb.setBindGroup(s.there);
     cb.dispatch(s.n, 1);
     dev.submit(pass, cb);
-    std::vector<float> want(s.n);
-    for (uint32_t i = 0; i < s.n; ++i) want[i] = blendStep(before[i], i);
-    const Drift drift = judge("b", all<float>(dev, s.b, s.n), want, kUlpsAStep);
+    const Drift drift = driftOfStep(before, all<float>(dev, s.b, s.n));
     dev.invalidate();
     return drift;
 }

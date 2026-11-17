@@ -133,4 +133,26 @@ inline Drift judge(const char* which, const std::vector<float>& got, const std::
     return d;
 }
 
+// The blend story is judged twice, over every element.
+//
+// Before anything is timed, after kAccuracySteps steps from the start, against
+// the same steps by the reference: how far a device drifts over a run, and a
+// step too many or too few, or one that missed part of the array, is far
+// outside it. `extraSteps` makes the reference take that many more, for the
+// run that has to fail.
+constexpr uint32_t kAccuracySteps = 64;
+
+inline Drift driftAfterRun(const std::vector<float>& a, uint32_t n, uint32_t extraSteps) {
+    return judge("a", a, blend(n, uint64_t(kAccuracySteps) + extraSteps), ulpsAllowedAfter(kAccuracySteps));
+}
+
+// And after the timing, in one more step from wherever the timed runs left
+// the elements, against that one step by the reference: however many steps
+// were timed, the device still computes every element to within kUlpsAStep.
+inline Drift driftOfStep(const std::vector<float>& before, const std::vector<float>& after) {
+    std::vector<float> want(before.size());
+    for (size_t i = 0; i < before.size(); ++i) want[i] = blendStep(before[i], uint32_t(i));
+    return judge("b", after, want, kUlpsAStep);
+}
+
 }  // namespace bench

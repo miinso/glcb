@@ -247,6 +247,87 @@ TEST(Blend, AStepMoreIsFarOutsideWhatIsAllowed) {
     EXPECT_EQ(bench::ulpsAllowedAfter(1), 4u);
 }
 
+// Scenario: an array the device stepped as the CPU does has not drifted
+//   Given 3000 elements as 64 steps on the CPU leave them
+//   When the drift after the accuracy run is asked for
+//   Then nothing is wrong and the worst is 0 ulps
+//   And with a CPU told to take one step more, every element is wrong
+TEST(Blend, AnArraySteppedAsTheCpuDoesHasNotDrifted) {
+    // Given
+    const uint32_t n = 3000;
+    const std::vector<float> ran = bench::blend(n, bench::kAccuracySteps);
+    // When
+    const bench::Drift same = bench::driftAfterRun(ran, n, 0), oneMore = bench::driftAfterRun(ran, n, 1);
+    // Then
+    EXPECT_EQ(bench::kAccuracySteps, 64u);
+    EXPECT_EQ(same.wrong, "");
+    EXPECT_EQ(same.worst, 0u);
+    EXPECT_NE(oneMore.wrong, "");
+    EXPECT_EQ(oneMore.off, n);
+}
+
+// Scenario: a run may drift by what 64 steps are allowed, and no further
+//   Given the elements 64 steps leave, with element 10 moved 256 ulps up
+//   When the drift after the accuracy run is asked for
+//   Then nothing is wrong, and the worst is 256 ulps
+//   And with element 10 one ulp further, it is wrong
+TEST(Blend, ARunMayDriftByWhatItsStepsAreAllowed) {
+    // Given
+    const uint32_t n = 100;
+    std::vector<float> ran = bench::blend(n, bench::kAccuracySteps);
+    for (int i = 0; i < 256; ++i) ran[10] = std::nextafter(ran[10], 4.0f);
+    // When
+    const bench::Drift atTheBound = bench::driftAfterRun(ran, n, 0);
+    ran[10] = std::nextafter(ran[10], 4.0f);
+    const bench::Drift past = bench::driftAfterRun(ran, n, 0);
+    // Then
+    EXPECT_EQ(atTheBound.wrong, "");
+    EXPECT_EQ(atTheBound.worst, 256u);
+    EXPECT_NE(past.wrong, "");
+    EXPECT_EQ(past.worst, 257u);
+}
+
+// Scenario: a step may land one ulp from the CPU's, and no further
+//   Given 50 elements somewhere along their way, and the same after one step on the CPU
+//   When the drift of that step is asked for, then with element 3 one ulp up, then two
+//   Then the CPU's own step has no drift
+//   And one ulp is fine and told, two ulps are wrong
+TEST(Blend, AStepMayLandOneUlpFromTheCpus) {
+    // Given
+    const uint32_t n = 50;
+    const std::vector<float> before = bench::blend(n, 7);
+    std::vector<float> after = bench::blend(n, 8);
+    // When
+    const bench::Drift exact = bench::driftOfStep(before, after);
+    after[3] = std::nextafter(after[3], 4.0f);
+    const bench::Drift oneUlp = bench::driftOfStep(before, after);
+    after[3] = std::nextafter(after[3], 4.0f);
+    const bench::Drift twoUlps = bench::driftOfStep(before, after);
+    // Then
+    EXPECT_EQ(bench::kUlpsAStep, 1u);
+    EXPECT_EQ(exact.wrong, "");
+    EXPECT_EQ(exact.worst, 0u);
+    EXPECT_EQ(oneUlp.wrong, "");
+    EXPECT_EQ(oneUlp.worst, 1u);
+    EXPECT_EQ(oneUlp.off, 1u);
+    EXPECT_NE(twoUlps.wrong, "");
+}
+
+// Scenario: a step that did not happen is wrong
+//   Given 50 elements at their start
+//   When the drift of a step is asked for with the same elements as its result
+//   Then every element but the one a step leaves in place is wrong
+TEST(Blend, AStepThatDidNotHappenIsWrong) {
+    // Given
+    const uint32_t n = 50;
+    const std::vector<float> before = bench::blend(n, 0);
+    // When
+    const bench::Drift d = bench::driftOfStep(before, before);
+    // Then
+    EXPECT_NE(d.wrong, "");
+    EXPECT_EQ(d.off, n);
+}
+
 // Scenario: floats within what is allowed are fine, and how far off they are is still told
 //   Given three expected floats and results where the second is one ulp off
 //   When they are judged with 1 ulp allowed
