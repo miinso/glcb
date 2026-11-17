@@ -57,12 +57,12 @@ One branch per pull request, named after the work as `type/short-topic`: `test/w
     bazel run -c opt //bench:dispatch_bench            # timings on the real driver (Google Benchmark)
     tools/replay/run.sh                                # mock trace replayed in headless Chrome
     bazel test --config=wasm //...                     # the targets tagged "wasm": built by emcc, tests run under node
-    tools/wasm/run.sh                                  # those tests, the tag checks, and the smoke page in headless Chrome
-    node tools/gpu/run.js                              # the replay and the smoke page on this machine's GPU (after the two scripts above)
+    tools/wasm/run.sh                                  # those tests, the tag checks, and the smoke and benchmark pages in headless Chrome
+    node tools/gpu/run.js                              # the replay, the smoke page and the benchmark page on this machine's GPU (after the two scripts above)
     python3 tools/compile_commands.py && python3 tools/tidy.py
     buildifier -lint=fix -r . && buildifier -mode=check -lint=warn -r .
 
-Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy reports 0 findings; buildifier is clean; the replay says PASS if replayed code changed; `tools/wasm/run.sh` says PASS if the library, a GL-free unit suite or `test/wasm` changed.
+Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy reports 0 findings; buildifier is clean; the replay says PASS if replayed code changed; `tools/wasm/run.sh` says PASS if the library, a GL-free unit suite, `test/wasm` or the benchmark page changed.
 
 ## Things that bite
 
@@ -75,7 +75,7 @@ Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy rep
 - A page that waits for a GPU fence cannot be timed with Chrome's `--virtual-time-budget` (it passes or fails by luck); `tools/wasm/page.js` waits on the real clock.
 - Only CI's `gpu` job (a self-hosted Windows runner, in the browsers installed there) draws with a graphics card; everything else is a CPU rasterizer. `tools/gpu/run.js` refuses to pass on one. A result that depends on the hardware (float blending order, NaN bits, filter weights, timings) is not settled until that job has run it.
 - The `real_gl` tier is Linux x86_64 only for now (prebuilt ANGLE from `miinso/gl-boilerplate`, Mesa llvmpipe).
-- `//bench` runs on that tier's context, so its times are llvmpipe's: good for before and after on one machine, not for what a graphics card does. A benchmark checks what it computed and the program exits with 1 if that is wrong; keep it that way when adding one.
+- `//bench` runs on that tier's context, so its times are llvmpipe's: good for before and after on one machine, not for what a graphics card does. A benchmark checks what it computed and the program exits with 1 if that is wrong; keep it that way when adding one. `bench/dispatch_page.html` is the same workload in a browser, and the `gpu` job's log is the only place a graphics card's times appear; it fails on a wrong result, never on a time.
 - A cloud session cannot download GitHub source archives. A new `bazel_dep` fetched that way (emsdk, Google Benchmark) goes into `tools/cloud/github_archives.sh`.
 - Flecs 4.2: `it.world()` is the real world, not the stage. Record through `glcb::stream(it, pass)`.
 - `user.bazelrc`, `.bazeliskrc` and `MODULE.bazel.lock` are machine-local and ignored. In a sandbox where `bcr.bazel.build` is blocked, `user.bazelrc` may point `--registry` at the registry's GitHub mirror; never check that in.

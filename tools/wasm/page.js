@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Opens a page of this workspace in a headless browser (Chrome, Edge, Brave or
 // Firefox, told apart by the executable's name) and waits, on the real clock,
-// for the title it reports. Prints the title; exits 0 if it starts with PASS,
-// 1 otherwise. The browser's start and the page's run each have their own
+// for what it reports: its title, and whatever lines a page puts under it (the
+// benchmark page's table). Prints that; exits 0 if it starts with PASS, 1
+// otherwise. The page may carry a query (bench/dispatch_page.html?quick). The browser's start and the page's run each have their own
 // limit: a cold start on a CI machine has taken 28 s, and that is not the page's time. WebGL2 is software (SwiftShader) unless --gpu asks for the
 // machine's own GPU; Firefox is only run with --gpu.
 //
@@ -95,7 +96,7 @@ const server = http.createServer((request, response) => {
         return;
     }
     const asked = decodeURIComponent(request.url.split('?')[0]);
-    if (asked === '/' + page && waiting) {
+    if (asked === '/' + page.split('?')[0] && waiting) {
         // The browser is up: from here on the time is the page's.
         clearTimeout(waiting);
         const took = (Date.now() - started) / 1000;
