@@ -211,8 +211,8 @@ void finish(App& app) {
 std::string rounding(const std::vector<uint32_t>& sizes) {
     glcb::Device dev;
     const bench::Probe probe = bench::probe(dev, 1u << 16);
-    std::string said = "\nan iteration of conjugate gradients over " + std::to_string(probe.n) + ", an operation a line\n";
-    said += (probe.ok() ? bench::said(probe) : probe.why) + "\n";
+    std::string said = "\nan iteration of conjugate gradients over " + std::to_string(probe.n) +
+                       ", an operation a line\n" + (probe.ok() ? bench::said(probe) : probe.why) + "\n";
     // The CPU takes eight solves for each: the largest grid is left out.
     for (const uint32_t n : sizes)
         if (n <= 1u << 20) said += bench::said(bench::taken(dev, n)) + "\n";
