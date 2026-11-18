@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- Demo: pairs sorted on the GPU by a network of compares (demo/sort.h), in
+     the browser's WebGL2. Serve the workspace root and open /demo/sort.html.
+     Reports to tools/wasm/page.js when that is what opened it. -->
+<meta charset="utf-8">
+<title>sorting</title>
+<canvas id="canvas" width="16" height="16"></canvas>
+<pre id="says">sorting…</pre>
+<script>
+  const canvas = document.getElementById("canvas");
+  function sortSays(ok, text) {
+    const gl = canvas.getContext("webgl2");
+    const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "no WebGL2 context";
+    document.title = (ok ? "PASS" : "FAIL") + " | on " + renderer;
+    document.getElementById("says").textContent = document.title + "\n" + text;
+    fetch("/result", { method: "POST", body: document.title + "\n" + text }).catch(() => {});
+  }
+  window.onerror = (message) => sortSays(false, "error: " + message);
+  var Module = { canvas };
+</script>
+<script src="../bazel-bin/demo/sort_page.js"></script>

@@ -1,6 +1,7 @@
 // Feature: what the case studies under demo/studies took from reading alone,
 // run on a real driver (headless ANGLE with WebGL2's validation on).
 #include "demo/sort.h"
+#include "demo/sort_run.h"
 #include "glcb/angle.h"
 #include "glcb/glcb.h"
 #include "glcb/kernel.h"
@@ -9,11 +10,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -21,74 +20,8 @@ namespace {
 
 using glcb::kernel::Home;
 using glcb::kernel::Scalar;
-
-// Every texel of an array that lives in a texture, four lanes each.
-template <class T>
-std::vector<T> texels(const glcb::Device& dev, glcb::ArrayId array, uint32_t n) {
-    const glcb::kernel::Fold fold = glcb::kernel::fold(n, dev.caps().textureSize);
-    const uint32_t rows = glcb::kernel::rowsOf(fold, n);
-    std::vector<T> lanes(size_t(fold.width) * rows * 4);
-    GLuint f = 0;
-    glGenFramebuffers(1, &f);
-    glBindFramebuffer(GL_FRAMEBUFFER, f);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dev.texture(array), 0);
-    const bool floats = std::is_floating_point<T>::value;
-    const GLenum type = floats ? GL_FLOAT : std::is_signed<T>::value ? GL_INT : GL_UNSIGNED_INT;
-    glReadPixels(0, 0, GLsizei(fold.width), GLsizei(rows), floats ? GL_RGBA : GL_RGBA_INTEGER, type, lanes.data());
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glDeleteFramebuffers(1, &f);
-    lanes.resize(size_t(n) * 4);
-    return lanes;
-}
-
-// Keys in no pattern, many of them equal: n keys below n / 4.
-std::vector<uint32_t> pairsOf(uint32_t n) {
-    std::vector<uint32_t> pairs(size_t(n) * 2);
-    uint32_t x = 2463534242u;
-    for (uint32_t i = 0; i < n; ++i) {
-        x ^= x << 13, x ^= x >> 17, x ^= x << 5;
-        pairs[size_t(i) * 2] = x % (n / 4);
-        pairs[size_t(i) * 2 + 1] = i;
-    }
-    return pairs;
-}
-
-// The pairs sorted on the device by one repeat command; what the driver and the device said.
-struct Sorted {
-    Sorted(glcb::Device& dev, uint32_t n) {
-        const glcb::kernel::Type pair{Scalar::U32, 2};
-        const glcb::kernel::Kernel kernel = sorting::bitonicKernel();
-        const glcb::kernel::Program program{{&kernel}};
-        glcb::kernel::Layout layout;
-        layout.in = layout.out = {Home::Texture};
-        const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, layout, &why);
-        const std::vector<uint32_t> start = pairsOf(n);
-        const glcb::ArrayId a = dev.createArray(pair, n, start.data(), Home::Texture, &why);
-        const glcb::ArrayId b = dev.createArray(pair, n, nullptr, Home::Texture, &why);
-        const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"item", a}}, {{"item", b}}, {{"items", a}}, &why);
-        const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"item", b}}, {{"item", a}}, {{"items", b}}, &why);
-        if (!pipeline || !a || !b || !there || !back) return;
-        const uint32_t steps = sorting::passes(n);
-        glcb::PassDesc pass;
-        pass.raster = false;
-        glcb::CommandBuffer cb(dev.caps().uboAlign);
-        cb.setComputePipeline(pipeline);
-        cb.repeat(steps, {there, back}, n, 1);
-        const auto from = std::chrono::steady_clock::now();
-        dev.submit(pass, cb);
-        glFinish();
-        ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
-        result = steps % 2 == 1 ? b : a;
-        const std::vector<uint32_t> lanes = texels<uint32_t>(dev, result, n);
-        for (uint32_t i = 0; i < n; ++i) got.emplace_back(lanes[size_t(i) * 4], lanes[size_t(i) * 4 + 1]);
-        for (uint32_t i = 0; i < n; ++i) want.emplace_back(start[size_t(i) * 2], start[size_t(i) * 2 + 1]);
-        std::sort(want.begin(), want.end());
-    }
-    std::string why;
-    glcb::ArrayId result = 0;
-    double ms = 0.0;
-    std::vector<std::pair<uint32_t, uint32_t>> got, want;
-};
+using sorting::Sorted;
+using sorting::texels;
 
 class Checks : public ::testing::Test {
 protected:
@@ -138,34 +71,12 @@ TEST_F(Checks, AKernelWithNoInputFindsEachKeysRunBySearching) {
     const uint32_t n = 1024, keys = n / 4;
     const Sorted sorted(dev_, n);
     ASSERT_NE(sorted.result, 0u) << sorted.why;
-    std::string why;
-    const glcb::kernel::Kernel kernel = sorting::rangeKernel();
-    const glcb::kernel::Program program{{&kernel}};
-    glcb::kernel::Layout layout;
-    layout.out = {Home::Texture};
-    const glcb::ComputePipelineId pipeline = dev_.createComputePipeline(program, layout, &why);
-    ASSERT_NE(pipeline, 0u) << why;
-    const glcb::ArrayId ranges = dev_.createArray({Scalar::I32, 2}, keys, nullptr, Home::Texture, &why);
-    const glcb::BindGroupId group = dev_.createBindGroup(pipeline, {}, {{"range", ranges}}, {{"items", sorted.result}}, &why);
-    ASSERT_NE(group, 0u) << why;
     // When
-    glcb::PassDesc pass;
-    pass.raster = false;
-    glcb::CommandBuffer cb(dev_.caps().uboAlign);
-    cb.setComputePipeline(pipeline);
-    cb.setBindGroup(group);
-    cb.dispatch(keys, 1);
-    dev_.submit(pass, cb);
-    const std::vector<int32_t> got = texels<int32_t>(dev_, ranges, keys);
+    std::string why;
+    const int64_t wrong = sorting::rangesWrong(dev_, sorted, keys, &why);
     // Then
-    uint32_t wrong = 0;
-    for (uint32_t key = 0; key < keys; ++key) {
-        const auto first = std::lower_bound(sorted.want.begin(), sorted.want.end(), std::make_pair(key, 0u));
-        const auto last = std::lower_bound(sorted.want.begin(), sorted.want.end(), std::make_pair(key + 1, 0u));
-        wrong += got[size_t(key) * 4] != int32_t(first - sorted.want.begin()) ? 1 : 0;
-        wrong += got[size_t(key) * 4 + 1] != int32_t(last - sorted.want.begin()) ? 1 : 0;
-    }
-    EXPECT_EQ(wrong, 0u);
+    ASSERT_GE(wrong, 0) << why;
+    EXPECT_EQ(wrong, 0);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 

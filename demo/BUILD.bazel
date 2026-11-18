@@ -31,6 +31,42 @@ cc_library(
     deps = ["//glcb:kernel"],
 )
 
+cc_library(
+    name = "sort_run",
+    hdrs = ["sort_run.h"],
+    deps = [
+        ":sort",
+        "//glcb",
+        "//glcb:kernel",
+    ],
+)
+
+# Only ever built through :sort_wasm.
+cc_binary(
+    name = "sort_page",
+    srcs = ["sort_page.cc"],
+    copts = WARNINGS + ["-Wno-dollar-in-identifier-extension"],
+    linkopts = [
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        # A million pairs are read back and sorted on the CPU as well.
+        "-sALLOW_MEMORY_GROWTH=1",
+    ],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = [":sort_run"],
+)
+
+wasm_cc_binary(
+    name = "sort_wasm",
+    cc_target = ":sort_page",
+    outputs = [
+        "sort_page.js",
+        "sort_page.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
+)
+
 # What the case studies under studies/ took from reading, run on a real driver.
 cc_test(
     name = "checks_test",
@@ -41,6 +77,7 @@ cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":sort",
+        ":sort_run",
         "//glcb",
         "//glcb:angle",
         "//glcb:kernel",
