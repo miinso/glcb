@@ -132,10 +132,20 @@ wasm_cc_binary(
 
 # Jacobi and conjugate gradients on one Poisson problem, side by side, by the
 # kernels of the benchmark's solve stories (race.h says what it shows).
+# The race's problem on the CPU: the charges, and the residual a device's x is
+# held against. GL-free: its suite is //test/unit:race_problem_test.
+cc_library(
+    name = "race_problem",
+    hdrs = ["race_problem.h"],
+    visibility = ["//test/unit:__pkg__"],
+    deps = ["//bench:solve"],
+)
+
 cc_library(
     name = "race",
     hdrs = ["race.h"],
     deps = [
+        ":race_problem",
         "//bench:solvers",
         "//glcb",
         "//glcb:kernel",

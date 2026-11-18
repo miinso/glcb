@@ -22,6 +22,7 @@ UNITS = {
     "hash_test": "//glcb:hash",
     "kernel_test": "//glcb:kernel",
     "program_desc_test": "//glcb:program_desc",
+    "race_problem_test": "//demo:race_problem",
     "readback_queue_test": "//glcb:readback",
     "reduce_test": "//glcb:reduce",
     "ring_test": "//glcb:ring",

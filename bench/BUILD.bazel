@@ -70,7 +70,10 @@ cc_library(
 cc_library(
     name = "solve",
     hdrs = ["solve.h"],
-    visibility = ["//test/unit:__pkg__"],
+    visibility = [
+        "//demo:__pkg__",
+        "//test/unit:__pkg__",
+    ],
     deps = [
         ":accuracy",
         ":rounding",
