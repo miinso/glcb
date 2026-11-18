@@ -80,15 +80,26 @@ else
     status=1
 fi
 echo "bench/dispatch_page.html?quick: $report"
+# Scenario: the solve stories are among the cases the page ran
+#   Given the page's report of a run that passed
+#   When its table is read
+#   Then it has a row for Jacobi and one for conjugate gradients
+case "$report" in
+    *relax/grid*cg/grid*) ;;
+    *)
+        echo "bench/dispatch_page.html?quick: no row for relax/grid and cg/grid"
+        status=1
+        ;;
+esac
 
 # Scenario: a benchmark page whose numbers are not what it computed fails
 #   Given the page told to expect one step more than each case runs
 #   When it runs
 #   Then it reports FAIL
-#   And every story is among the failures: counted steps and floats alike
+#   And every story is among the failures: counted steps, floats and solves alike
 wrong="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_step' | head -n 1 || true)"
 case "$wrong" in
-    FAIL*step/feedback\ over*gather/feedback\ over*step/grid\ over*gather/grid\ over*blend/feedback\ over*blend/grid\ over*)
+    FAIL*step/feedback\ over*gather/feedback\ over*step/grid\ over*gather/grid\ over*blend/feedback\ over*blend/grid\ over*relax/grid\ over*cg/grid\ over*)
         echo "bench/dispatch_page.html?quick&expect_extra_step: FAIL in every story, as it must"
         ;;
     *)
@@ -103,8 +114,8 @@ esac
 #   Then it reports FAIL, for the blend story over buffers and over textures and for nothing else
 last="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_last_step' | head -n 1 || true)"
 case "$last" in
-    *step/*\ over* | *gather/*\ over*)
-        echo "bench/dispatch_page.html?quick&expect_extra_last_step: a counted story failed: $last"
+    *step/*\ over* | *gather/*\ over* | *relax/*\ over* | *cg/*\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_last_step: a counted story or a solve failed: $last"
         status=1
         ;;
     FAIL*blend/feedback\ over*blend/grid\ over*)
@@ -120,14 +131,34 @@ esac
 #   Given the page told to expect one copy more than each case's steps call for
 #   When it runs
 #   Then it reports FAIL
-#   And every story is among the failures: the one that copies every step and those that copy nothing
+#   And every story is among the failures: the one that copies every step and those that copy nothing,
+#     the solves among them
 copies="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_copy' | head -n 1 || true)"
 case "$copies" in
-    FAIL*step/feedback\ over*gather/feedback\ over*step/grid\ over*gather/grid\ over*blend/feedback\ over*blend/grid\ over*)
+    FAIL*step/feedback\ over*gather/feedback\ over*step/grid\ over*gather/grid\ over*blend/feedback\ over*blend/grid\ over*relax/grid\ over*cg/grid\ over*)
         echo "bench/dispatch_page.html?quick&expect_extra_copy: FAIL in every story, as it must"
         ;;
     *)
         echo "bench/dispatch_page.html?quick&expect_extra_copy: expected FAIL in every story, got: $copies"
+        status=1
+        ;;
+esac
+
+# Scenario: a run that took fewer solves than its steps make fails the page by itself
+#   Given the page told to expect one solve more than each solve story restarted
+#   When it runs
+#   Then it reports FAIL, for Jacobi and for conjugate gradients and for nothing else
+solves="$(node tools/wasm/page.js "$chrome" 'bench/dispatch_page.html?quick&expect_extra_solve' | head -n 1 || true)"
+case "$solves" in
+    *step/*\ over* | *gather/*\ over* | *blend/*\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_solve: a story with no solves failed: $solves"
+        status=1
+        ;;
+    FAIL*relax/grid\ over*cg/grid\ over*)
+        echo "bench/dispatch_page.html?quick&expect_extra_solve: FAIL in the solve stories alone, as it must"
+        ;;
+    *)
+        echo "bench/dispatch_page.html?quick&expect_extra_solve: expected FAIL in the solve stories, got: $solves"
         status=1
         ;;
 esac

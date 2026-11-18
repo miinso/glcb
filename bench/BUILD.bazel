@@ -173,6 +173,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:emscripten"],
     deps = [
         ":sampling",
+        ":solvers",
         ":stories",
     ],
 )
