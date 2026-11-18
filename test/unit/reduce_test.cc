@@ -155,15 +155,20 @@ TEST(ReduceStage, AStageAddsItsWindowsTermsOneByOneInIndexOrder) {
                       "}");
 }
 
-// Scenario: a stage starts from the zero of its own type
+// Scenario: a stage writes its own type and starts from that type's zero
 //   Given a stage of two-lane float terms, and one of unsigned terms
-//   When their bodies are read
-//   Then the first starts from vec2(0) and the second from uint(0)
-TEST(ReduceStage, AStageStartsFromTheZeroOfItsType) {
+//   When the kernels are looked at
+//   Then the first writes two float lanes and starts from vec2(0)
+//   And the second writes one unsigned lane and starts from uint(0)
+TEST(ReduceStage, AStageWritesItsTypeAndStartsFromItsZero) {
     // Given / When
     const Kernel pairs = glcb::reduce::stage("pairs", vec2, {{"p", vec2}}, "load_p(i)", 8);
     const Kernel counts = glcb::reduce::stage("counts", u32, {{"n", u32}}, "load_n(i)", 8);
     // Then
+    EXPECT_EQ(pairs.out[0].type.scalar, Scalar::F32);
+    EXPECT_EQ(pairs.out[0].type.lanes, 2);
+    EXPECT_EQ(counts.out[0].type.scalar, Scalar::U32);
+    EXPECT_EQ(counts.out[0].type.lanes, 1);
     EXPECT_THAT(pairs.body, HasSubstr("s.sum = vec2(0);"));
     EXPECT_THAT(counts.body, HasSubstr("s.sum = uint(0);"));
     EXPECT_THAT(counts.body, HasSubstr("for (int k = 0; k < 8; ++k)"));
