@@ -39,7 +39,7 @@ inline Choice choose(const float* got, const float* first, const float* second, 
         if (open) ++c.open;
         if (apart == 0) {
             if (open) ++c.first;
-        } else if (open && ulps(got[i], second[i]) == 0) {
+        } else if (ulps(got[i], second[i]) == 0) {  // not the first, so the candidates differ
             ++c.second;
         } else {
             ++c.neither;
