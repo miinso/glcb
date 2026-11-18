@@ -8,6 +8,7 @@
 // //test/unit:accuracy_test.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -70,6 +71,36 @@ inline Accuracy compare(const uint32_t* got, const uint32_t* want, size_t n) {
         if (a.off == 0) a.at = i;
         ++a.off;
         ++a.wrong;
+    }
+    return a;
+}
+
+// Floats judged by the largest of what was expected: each element's distance
+// is counted in ulps of the largest magnitude among `want`, rounded up, so
+// that any difference is at least 1. It is the measure for the solution of a
+// linear system, where an element near zero is the difference of large terms
+// and its own ulps say nothing. A result that is not finite where a number
+// was expected, or the other way round, is as far off as can be counted; an
+// expected value that is not finite is not the largest.
+inline Accuracy compareToLargest(const float* got, const float* want, size_t n, uint32_t allowed) {
+    const uint32_t farthest = std::numeric_limits<uint32_t>::max();
+    float largest = 0.0f;
+    for (size_t i = 0; i < n; ++i)
+        if (std::isfinite(want[i])) largest = std::max(largest, std::fabs(want[i]));
+    const double ulp = double(std::nextafter(largest, std::numeric_limits<float>::infinity())) - double(largest);
+    Accuracy a;
+    a.count = n;
+    for (size_t i = 0; i < n; ++i) {
+        if (got[i] == want[i] || (std::isnan(got[i]) && std::isnan(want[i]))) continue;
+        // Infinite or not a number if either of the two is not finite: not below the farthest either way.
+        const double ulps = std::ceil(std::fabs(double(got[i]) - double(want[i])) / ulp);
+        const uint32_t apart = ulps < double(farthest) ? uint32_t(ulps) : farthest;
+        ++a.off;
+        if (apart > allowed) ++a.wrong;
+        if (apart > a.worst) {
+            a.worst = apart;
+            a.at = i;
+        }
     }
     return a;
 }

@@ -92,11 +92,13 @@ inline uint64_t copies(Story story, uint64_t steps) { return story.gathers && !s
 // Empty if the copies the device says it made (Device::gatherCopies) are the
 // ones the steps call for; else both numbers. `extra` makes the story expect
 // that many more, for the run that has to fail.
-inline std::string miscopied(Story story, uint64_t steps, uint64_t made, uint64_t extra) {
-    const uint64_t want = copies(story, steps) + extra;
+inline std::string miscopied(uint64_t steps, uint64_t made, uint64_t want) {
     if (made == want) return std::string();
     return "over " + std::to_string(steps) + " steps the device copied a gathered array into its texture " +
            std::to_string(made) + " times, not " + std::to_string(want);
+}
+inline std::string miscopied(Story story, uint64_t steps, uint64_t made, uint64_t extra) {
+    return miscopied(steps, made, copies(story, steps) + extra);
 }
 
 // The blend story: floats. A step keeps 0.999 of an element and adds the

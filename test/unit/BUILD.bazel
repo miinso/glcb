@@ -27,6 +27,7 @@ UNITS = {
     "ring_test": "//glcb:ring",
     "sampling_test": "//bench:sampling",
     "shader_test": "//glcb:shader",
+    "solve_test": "//bench:solve",
     "story_test": "//bench:story",
     "stream_test": "//glcb:stream",
 }
