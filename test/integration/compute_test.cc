@@ -992,6 +992,72 @@ TEST_F(ComputeTest, AProgramOverTexturesThatGathersABufferIsCountedToo) {
     EXPECT_EQ(dev.gatherCopies(), 1u);
 }
 
+// Scenario: the device counts the dispatches it drew, over buffers and over textures
+//   Given a dispatch over buffers in one command buffer and one over textures in another
+//   When nothing is submitted, then the first, then the second twice
+//   Then the device has drawn no dispatch, then one, then three
+//   And it drew as many times as it counted
+TEST_F(ComputeTest, TheDeviceCountsTheDispatchesItDrew) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId overBuffers = dev.createComputePipeline(program, buffers(program));
+    const glcb::ComputePipelineId overTextures = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 4), b = dev.createArray(u32, 4);
+    const glcb::ArrayId c = dev.createArray(u32, 4, nullptr, Home::Texture), d = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::BindGroupId captured = dev.createBindGroup(overBuffers, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId drawn = dev.createBindGroup(overTextures, {{"x", c}}, {{"x", d}});
+    ASSERT_NE(captured, 0u);
+    ASSERT_NE(drawn, 0u);
+    glcb::CommandBuffer first(dev.caps().uboAlign), second(dev.caps().uboAlign);
+    first.setComputePipeline(overBuffers);
+    first.setBindGroup(captured);
+    first.dispatch(4, 1);
+    second.setComputePipeline(overTextures);
+    second.setBindGroup(drawn);
+    second.dispatch(4, 1);
+    const size_t from = g_log.size();
+
+    // When
+    const uint64_t atFirst = dev.dispatches();
+    dev.submit(compute(), first);
+    const uint64_t afterOne = dev.dispatches();
+    dev.submit(compute(), second);
+    dev.submit(compute(), second);
+
+    // Then
+    EXPECT_EQ(atFirst, 0u);
+    EXPECT_EQ(afterOne, 1u);
+    EXPECT_EQ(dev.dispatches(), 3u);
+    EXPECT_EQ(calls("gl.drawArrays", from), 3) << trace(from);
+}
+
+// Scenario: every step of a repeat is a dispatch the device drew
+//   Given the pipeline that doubles an array, two arrays of 4 in textures and a group each way
+//   When a repeat of 5 steps through the two groups is submitted
+//   Then the device has drawn five dispatches
+TEST_F(ComputeTest, EveryStepOfARepeatIsADispatchTheDeviceDrew) {
+    // Given
+    glcb::Device dev;
+    const Kernel k = twice();
+    const Program program{{&k}};
+    const glcb::ComputePipelineId pipeline = dev.createComputePipeline(program, Layout{});
+    const glcb::ArrayId a = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::ArrayId b = dev.createArray(u32, 4, nullptr, Home::Texture);
+    const glcb::BindGroupId there = dev.createBindGroup(pipeline, {{"x", a}}, {{"x", b}});
+    const glcb::BindGroupId back = dev.createBindGroup(pipeline, {{"x", b}}, {{"x", a}});
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pipeline);
+    cb.repeat(5, {there, back}, 4, 1);
+
+    // When
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(dev.dispatches(), 5u);
+}
+
 // Scenario: an array longer than a row is copied as its full rows and then the rest
 //   Given a context whose textures may be 2048 a side, and arrays of 10000, 4096 and 100 uint
 //   When each is gathered by a dispatch
