@@ -157,6 +157,7 @@ cc_binary(
     copts = WARNINGS,
     target_compatible_with = ANGLE_HOSTS,
     deps = [
+        ":eigen_solve",
         ":solvers",
         ":stories",
         "//glcb:angle",
@@ -166,10 +167,11 @@ cc_binary(
 )
 
 # Runs the program: one timed iteration of every benchmark, and a run that
-# must fail. The scenarios are in the source.
+# must fail. The scenarios are in the source. Not small: the solves over four
+# million unknowns take a minute of an unoptimized build.
 cc_test(
     name = "dispatch_bench_test",
-    size = "small",
+    size = "medium",
     srcs = ["dispatch_bench_test.cc"],
     copts = WARNINGS,
     data = [":dispatch_bench"],

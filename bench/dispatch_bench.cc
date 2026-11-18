@@ -35,6 +35,14 @@
 // solves on the device, and the count is compared with the steps that were
 // timed.
 //
+// relax/eigen and cg/eigen are the same solves on the CPU, by Eigen
+// (bench/eigen_solve.h): no device, one thread, and a sparse matrix where a
+// device has a kernel. They are what a device's s/step is set against, on
+// the machine the program runs on; the context lines say which instruction
+// sets Eigen was compiled for and how many threads it takes. x is compared
+// with the same reference, to what Eigen is allowed, and the steps Eigen
+// says it took with the steps the time is divided by.
+//
 // copies/step is how often a step had the device copy a gathered array's
 // buffer into its texture (Device::gatherCopies): 1 for the gather story over
 // buffers, which is why that one is slow, and 0 for the others.
@@ -45,7 +53,8 @@
 // nothing. --expect_extra_step makes every benchmark expect one step more
 // than it runs, --expect_extra_last_step does the same to the blend story's
 // step after the timing alone, and --expect_extra_copy makes every benchmark
-// expect one copy more than its steps call for, and --expect_extra_solve
+// expect one copy more than its steps call for (the solves by Eigen have no
+// device to copy on, and ignore it), and --expect_extra_solve
 // makes a solve story expect one solve more than it restarted;
 // dispatch_bench_test uses them to see that exit status. The program also
 // exits with 1 if no benchmark has
@@ -60,6 +69,7 @@
 // The driver decides what the numbers mean. On Mesa llvmpipe (this
 // repository's CI, any machine without a graphics card) they time a CPU
 // rasterizer.
+#include "bench/eigen_solve.h"
 #include "bench/solvers.h"
 #include "bench/stories.h"
 #include "glcb/angle.h"
@@ -176,6 +186,27 @@ void runSolve(benchmark::State& state, bench::Solver solver) {
     rates(state, n, steps);
 }
 
+// The same solves on the CPU, by Eigen: a frame is steps / 16 solves.
+void runEigen(benchmark::State& state, bench::Solver solver) {
+    const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
+    bench::eigen::Solve solve(solver, n);
+    const uint32_t solves = steps / bench::kSolveSteps;
+    const auto frame = [&] {
+        for (uint32_t i = 0; i < solves; ++i) solve.run();
+    };
+
+    frame();  // not timed
+    for (auto _ : state) frame();
+    const bench::Drift last = bench::eigen::judge(solve, g_extraSteps);
+    if (!last.wrong.empty()) return fail(state, last.wrong);
+    // The steps the time is divided by, and the steps Eigen says it took.
+    const uint64_t ran = (uint64_t(state.iterations()) + 1) * steps;
+    const std::string miscounted = bench::eigen::miscounted(solve.steps(), ran, g_extraSolves);
+    if (!miscounted.empty()) return fail(state, miscounted);
+    state.counters["ulp_of_largest/" + std::to_string(bench::kSolveSteps)] = double(last.worst);
+    rates(state, n, steps);
+}
+
 benchmark::Benchmark* timed(benchmark::Benchmark* made) {
     return made->ArgNames({"n", "steps"})->UseRealTime()->Unit(benchmark::kMicrosecond);
 }
@@ -188,14 +219,22 @@ void add(bench::Story story, bool oneRepeat) {
         ->Args({1 << 20, 4});   // how fast elements go through
 }
 
-// Jacobi's steps are one repeat command a solve, an iteration of conjugate
-// gradients is dispatches. The grids are 32, 256 and 1024 a side.
-void add(bench::Solver solver) {
-    const std::string name = bench::name(solver) + (solver == bench::Solver::Relax ? "/repeat" : "/dispatches");
-    timed(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }))
+// The grids of a solve: 32, 256, 1024 and 2048 a side.
+benchmark::Benchmark* solves(benchmark::Benchmark* made) {
+    return timed(made)
         ->Args({1 << 10, 4 * bench::kSolveSteps})  // what a step costs
         ->Args({1 << 16, bench::kSolveSteps})
-        ->Args({1 << 20, bench::kSolveSteps});     // how fast elements go through
+        ->Args({1 << 20, bench::kSolveSteps})
+        ->Args({1 << 22, bench::kSolveSteps});     // how fast elements go through
+}
+
+// On the device Jacobi's steps are one repeat command a solve, an iteration
+// of conjugate gradients is dispatches. Then the same solver by Eigen.
+void add(bench::Solver solver) {
+    const std::string name = bench::name(solver) + (solver == bench::Solver::Relax ? "/repeat" : "/dispatches");
+    solves(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }));
+    const std::string byEigen = std::string(solver == bench::Solver::Relax ? "relax" : "cg") + "/eigen";
+    solves(benchmark::RegisterBenchmark(byEigen, [=](benchmark::State& state) { runEigen(state, solver); }));
 }
 
 // The name after --angle_backend= if `argument` is that flag, else null.
@@ -233,6 +272,8 @@ int main(int argc, char** argv) {
     }
     benchmark::AddCustomContext("gl_renderer", reinterpret_cast<const char*>(glGetString(GL_RENDERER)));
     benchmark::AddCustomContext("gl_version", reinterpret_cast<const char*>(glGetString(GL_VERSION)));
+    benchmark::AddCustomContext("eigen_simd", Eigen::SimdInstructionSetsInUse());
+    benchmark::AddCustomContext("eigen_threads", std::to_string(Eigen::nbThreads()));
     for (const bool grid : {false, true}) {
         add({grid, /*gathers=*/false}, /*oneRepeat=*/true);
         add({grid, /*gathers=*/false}, /*oneRepeat=*/false);

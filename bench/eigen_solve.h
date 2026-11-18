@@ -28,23 +28,34 @@ namespace eigen {
 using Matrix = Eigen::SparseMatrix<float, Eigen::RowMajor>;
 using Vector = Eigen::VectorXf;
 
-// A over n unknowns: 4 on the diagonal, -1 for each of an element's four
-// neighbours on the grid, nothing beyond its edge.
-inline Matrix laplacian(uint32_t n) {
+namespace detail {
+
+// -1 for each of an element's four neighbours on the grid of n unknowns,
+// nothing beyond its edge, and `diagonal` on the diagonal if it is not zero.
+inline Matrix stencil(uint32_t n, float diagonal) {
     const uint32_t side = sideOf(n);
-    Matrix a(n, n);
-    a.reserve(Eigen::VectorXi::Constant(n, 5));
+    Matrix m(n, n);
+    m.reserve(Eigen::VectorXi::Constant(n, 5));
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t col = i % side, row = i / side;
-        if (row > 0) a.insert(i, i - side) = -1.0f;
-        if (col > 0) a.insert(i, i - 1) = -1.0f;
-        a.insert(i, i) = 4.0f;
-        if (col < side - 1) a.insert(i, i + 1) = -1.0f;
-        if (row < side - 1) a.insert(i, i + side) = -1.0f;
+        if (row > 0) m.insert(i, i - side) = -1.0f;
+        if (col > 0) m.insert(i, i - 1) = -1.0f;
+        if (diagonal != 0.0f) m.insert(i, i) = diagonal;
+        if (col < side - 1) m.insert(i, i + 1) = -1.0f;
+        if (row < side - 1) m.insert(i, i + side) = -1.0f;
     }
-    a.makeCompressed();
-    return a;
+    m.makeCompressed();
+    return m;
 }
+
+}  // namespace detail
+
+// A over n unknowns: 4 on the diagonal, -1 for each of an element's four
+// neighbours on the grid, nothing beyond its edge.
+inline Matrix laplacian(uint32_t n) { return detail::stencil(n, 4.0f); }
+
+// A without its diagonal: what a Jacobi step multiplies x by.
+inline Matrix offDiagonal(uint32_t n) { return detail::stencil(n, 0.0f); }
 
 // b: element i is rightHandSide(i).
 inline Vector rightHandSides(uint32_t n) {
@@ -72,12 +83,15 @@ constexpr uint32_t allowed(Solver solver) { return solver == Solver::Relax ? 16 
 class Solve {
 public:
     Solve(Solver solver, uint32_t n)
-        : solver_(solver), n_(n), a_(laplacian(n)), b_(rightHandSides(n)), x_(Vector::Zero(n)), next_(n) {
-        offDiagonal_ = a_;
-        offDiagonal_.prune([](Eigen::Index row, Eigen::Index col, float) { return row != col; });
+        : solver_(solver),
+          n_(n),
+          m_(solver == Solver::Relax ? offDiagonal(n) : laplacian(n)),
+          b_(rightHandSides(n)),
+          x_(Vector::Zero(n)),
+          next_(n) {
         cg_.setMaxIterations(int(kSolveSteps));
         cg_.setTolerance(0.0f);  // no residual is small enough to stop at
-        cg_.compute(a_);
+        if (solver == Solver::Cg) cg_.compute(m_);
     }
     Solve(const Solve&) = delete;
     Solve& operator=(const Solve&) = delete;
@@ -88,7 +102,7 @@ public:
             x_.setZero();
             for (uint32_t step = 0; step < kSolveSteps; ++step) {
                 next_ = b_;
-                next_.noalias() -= offDiagonal_ * x_;
+                next_.noalias() -= m_ * x_;
                 x_ = 0.25f * next_;
             }
             steps_ += kSolveSteps;
@@ -107,7 +121,7 @@ public:
 private:
     Solver solver_;
     uint32_t n_;
-    Matrix a_, offDiagonal_;
+    Matrix m_;  // Jacobi: A without its diagonal; conjugate gradients: A
     Vector b_, x_, next_;
     Eigen::ConjugateGradient<Matrix, Eigen::Lower | Eigen::Upper, Eigen::IdentityPreconditioner> cg_;
     uint64_t steps_ = 0;

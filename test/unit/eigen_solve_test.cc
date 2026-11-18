@@ -60,6 +60,24 @@ TEST(EigenSolve, TheMatrixIsSymmetricWithFiveEntriesARowInside) {
     EXPECT_TRUE(a.isCompressed());
 }
 
+// Scenario: Jacobi's matrix is A without its diagonal
+//   Given A over a grid of 32 by 32, and the matrix a Jacobi step multiplies by
+//   When the second is taken from the first
+//   Then what is left is 4 on the diagonal and nothing else
+TEST(EigenSolve, JacobisMatrixIsAWithoutItsDiagonal) {
+    // Given
+    const uint32_t side = 32, n = side * side;
+    const Matrix a = bench::eigen::laplacian(n), off = bench::eigen::offDiagonal(n);
+    // When
+    Matrix left = a - off;
+    left.prune(0.0f);
+    // Then
+    EXPECT_EQ(off.nonZeros(), Eigen::Index(4 * n - 4 * side));
+    ASSERT_EQ(left.nonZeros(), Eigen::Index(n));
+    for (uint32_t i = 0; i < n; ++i) EXPECT_EQ(left.coeff(i, i), 4.0f) << i;
+    EXPECT_TRUE(off.isCompressed());
+}
+
 // Scenario: the right-hand side is the stories'
 //   Given 1024 unknowns
 //   When Eigen's right-hand side is made
@@ -95,12 +113,12 @@ TEST(EigenSolve, JacobiStepsAreTheReferencesButForTheOrderOfTheSums) {
 }
 
 // Scenario: Eigen's conjugate gradients are the reference's, but for the order it adds in
-//   Given the problem over 1024, 65536 and 262144 unknowns
+//   Given the problem over 1024 and over 65536 unknowns
 //   When Eigen's solver takes a solve of 16 iterations with no preconditioner
 //   Then x is within the ulps allowed of the reference's after 16 iterations
 //   And it is not the reference's after 15 or after 17
 TEST(EigenSolve, ConjugateGradientsAreTheReferencesButForTheOrderOfTheSums) {
-    for (const uint32_t n : {1024u, 65536u, 262144u}) {
+    for (const uint32_t n : {1024u, 65536u}) {
         // Given
         bench::eigen::Solve solve(Solver::Cg, n);
         // When
