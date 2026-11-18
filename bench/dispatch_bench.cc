@@ -47,6 +47,16 @@
 // with the same reference, to what Eigen is allowed, and the steps Eigen
 // says it took with the steps the time is divided by.
 //
+// cg/grid/again/<part> is the solve by conjugate gradients with one of the
+// five parts of an iteration (bench/solve.h) taken four times more. A part
+// writes nothing it reads, so x is the same x and is checked the same; what
+// the row has more than cg/grid/dispatches is four times that part. s/part
+// is that difference by four: what the part takes of an iteration. It is
+// there when the plain solve of that size ran earlier in the same run.
+// draws/step on a solve's row is how many dispatches the device drew a step
+// (Device::dispatches), the restarts' among them, and is held to what the
+// steps call for.
+//
 // copies/step is how often a step had the device copy a gathered array's
 // buffer into its texture (Device::gatherCopies): 1 for the gather story over
 // buffers, which is why that one is slow, and 0 for the others.
@@ -58,8 +68,9 @@
 // than it runs, --expect_extra_last_step does the same to the blend story's
 // step after the timing alone, and --expect_extra_copy makes every benchmark
 // expect one copy more than its steps call for (the solves by Eigen have no
-// device to copy on, and ignore it), and --expect_extra_solve
-// makes a solve story expect one solve more than it restarted;
+// device to copy on, and ignore it), --expect_extra_solve
+// makes a solve story expect one solve more than it restarted, and
+// --expect_extra_draw one dispatch more than the device drew for it;
 // dispatch_bench_test uses them to see that exit status. The program also
 // exits with 1 if no benchmark has
 // the name asked for: a run of nothing has checked nothing.
@@ -81,9 +92,11 @@
 
 #include <benchmark/benchmark.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -95,6 +108,12 @@ uint32_t g_extraSteps = 0;  // steps expected beyond the ones run: --expect_extr
 uint32_t g_extraLastSteps = 0;  // and in the blend story's step after the timing: --expect_extra_last_step
 uint32_t g_extraCopies = 0;     // copies expected beyond the ones the steps call for: --expect_extra_copy
 uint32_t g_extraSolves = 0;     // solves expected beyond the ones a solve story restarted: --expect_extra_solve
+uint32_t g_extraDraws = 0;      // dispatches expected beyond the ones a solve story's steps call for: --expect_extra_draw
+
+constexpr uint32_t kTakenAgain = 4;  // times more a part is taken in the rows that time it
+// Seconds a plain iteration of conjugate gradients took in this run, by its
+// unknowns: what the rows with a part taken again are taken from.
+std::map<uint32_t, double> g_plainIteration;
 
 void fail(benchmark::State& state, const std::string& why) {
     ++g_wrong;
@@ -154,8 +173,9 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
     rates(state, n, steps);
 }
 
-// A solve story: a frame is steps / 16 solves.
-void runSolve(benchmark::State& state, bench::Solver solver) {
+// A solve story: a frame is steps / 16 solves. With a part of the iteration
+// taken again the solve is the same and its time is the part's more.
+void runSolve(benchmark::State& state, bench::Solver solver, bench::Again again = bench::Again{}) {
     const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
     glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }));
     const bench::SolveStage stage = bench::solveStage(dev, solver, n);
@@ -168,13 +188,15 @@ void runSolve(benchmark::State& state, bench::Solver solver) {
     uint64_t frames = 0;
     const auto frame = [&] {
         cb.reset();
-        bench::record(cb, stage, frames++ * solves, solves);
+        bench::record(cb, stage, frames++ * solves, solves, again);
         dev.submit(pass, cb);
         glFinish();
     };
 
     frame();  // not timed
+    const auto start = std::chrono::steady_clock::now();
     for (auto _ : state) frame();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     const bench::Drift last = bench::judgeSolve(dev, stage, g_extraSteps);
     const GLenum error = glGetError();
     if (error != GL_NO_ERROR) return fail(state, "GL error " + std::to_string(error));
@@ -185,9 +207,18 @@ void runSolve(benchmark::State& state, bench::Solver solver) {
     if (!mistallied.empty()) return fail(state, mistallied);
     const std::string miscopied = bench::miscopied(dev, stage, ran, g_extraCopies);
     if (!miscopied.empty()) return fail(state, miscopied);
+    const std::string misdrawn = bench::misdrawn(solver, n, ran, dev.dispatches(), again, g_extraDraws);
+    if (!misdrawn.empty()) return fail(state, misdrawn);
     state.counters["copies/step"] = double(dev.gatherCopies()) / double(ran);
+    state.counters["draws/step"] = double(dev.dispatches()) / double(ran);
     state.counters["ulp_of_largest/" + std::to_string(bench::kSolveSteps)] = double(last.worst);
     rates(state, n, steps);
+    if (solver != bench::Solver::Cg) return;
+    // What the timed steps took each, kept or taken from the plain solve's.
+    const double iteration = seconds / (double(state.iterations()) * steps);
+    if (again.extra == 0) g_plainIteration[n] = iteration;
+    else if (g_plainIteration.count(n) != 0)
+        state.counters["s/part"] = bench::spent(g_plainIteration[n], iteration, again.extra);
 }
 
 // The same solves on the CPU, by Eigen with a matrix (eigen::Solve) or with
@@ -241,6 +272,11 @@ benchmark::Benchmark* solves(benchmark::Benchmark* made) {
 void add(bench::Solver solver) {
     const std::string name = bench::name(solver) + (solver == bench::Solver::Relax ? "/repeat" : "/dispatches");
     solves(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }));
+    if (solver == bench::Solver::Cg)
+        for (const bench::Part part : bench::kParts)
+            solves(benchmark::RegisterBenchmark(
+                bench::name(solver) + "/again/" + bench::name(part),
+                [=](benchmark::State& state) { runSolve(state, solver, bench::Again{part, kTakenAgain}); }));
     const std::string byEigen = std::string(solver == bench::Solver::Relax ? "relax" : "cg") + "/eigen";
     solves(benchmark::RegisterBenchmark(
         byEigen, [=](benchmark::State& state) { runEigen<bench::eigen::Solve>(state, solver); }));
@@ -300,6 +336,7 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
         else if (std::strcmp(argv[i], "--expect_extra_copy") == 0) g_extraCopies = 1;
         else if (std::strcmp(argv[i], "--expect_extra_solve") == 0) g_extraSolves = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_draw") == 0) g_extraDraws = 1;
         else if (backendIn(argv[i])) continue;  // read above
         else argv[kept++] = argv[i];
     }
