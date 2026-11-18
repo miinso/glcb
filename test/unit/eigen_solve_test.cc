@@ -7,6 +7,8 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -20,6 +22,16 @@ using bench::eigen::Matrix;
 using bench::eigen::Vector;
 
 std::vector<float> floats(const Vector& v) { return std::vector<float>(v.data(), v.data() + v.size()); }
+
+// A solve that is not Eigen's: the x it is given, and what it says it is allowed.
+struct Stated {
+    std::vector<float> x;
+    uint32_t ulps;
+    Solver solver() const { return Solver::Relax; }
+    uint32_t n() const { return uint32_t(x.size()); }
+    std::vector<float> values() const { return x; }
+    uint32_t allowed() const { return ulps; }
+};
 
 }  // namespace
 
@@ -340,4 +352,24 @@ TEST(EigenSolve, ASolveWithAMatrixHandsItsXOverAsPlainFloats) {
     // Then
     EXPECT_EQ(values, floats(solve.x()));
     EXPECT_EQ(solve.allowed(), allowed(Solver::Relax));
+}
+
+// Scenario: a solve is held to what it says it is allowed, and to no more
+//   Given the reference's x over 1024 unknowns with its largest element one float further
+//   When a solve holding that x is judged, once allowed nothing and once allowed one ulp of the largest
+//   Then the first is found one ulp off in one element, and the second is found right, one ulp off
+TEST(EigenSolve, ASolveIsHeldToWhatItSaysItIsAllowed) {
+    // Given
+    std::vector<float> x = bench::solved(Solver::Relax, 1024, kSolveSteps);
+    const auto largest =
+        std::max_element(x.begin(), x.end(), [](float a, float b) { return std::fabs(a) < std::fabs(b); });
+    *largest = std::nextafter(*largest, 2.0f * *largest);
+    // When
+    const bench::Drift strict = bench::eigen::judge(Stated{x, 0}, 0);
+    const bench::Drift loose = bench::eigen::judge(Stated{x, 1}, 0);
+    // Then
+    EXPECT_NE(strict.wrong.find("1 of 1024 elements of x are more than 0 ulps"), std::string::npos) << strict.wrong;
+    EXPECT_EQ(strict.worst, 1u);
+    EXPECT_EQ(loose.wrong, "");
+    EXPECT_EQ(loose.worst, 1u);
 }
