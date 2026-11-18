@@ -16,7 +16,7 @@ glcb의 여러 면을 보여 줄 데모 후보 목록, 그리고 케이스 스�
 | (P)CG | 내적을 gather 피라미드로 줄이기, α·β를 1원소 배열에 두고 다음 커널이 gather(리드백 없이 GPU 안에서만 순환), `x += αp`와 `r -= αAp`를 한 드로우로 퓨전 | reduction 헬퍼. float32뿐이라 수렴은 1e-6 근처까지 |
 | Jacobi vs CG 수렴 비교 | 위 둘을 같은 문제에 나란히: 잔차 곡선과 GPU ms | 잔차 스칼라 리드백 경로 |
 | prefix sum / reduce / dot | `iter`를 쓰는 `repeat`(스텝 k가 `i - 2^iter`를 gather), 다른 데모의 부품 | 없음 |
-| bitonic 정렬 | scatter 없이 gather만으로 정렬, U32 키의 비트 단위 정확성 | 없음. 100만 개에 약 210패스 |
+| bitonic 정렬 | scatter 없이 gather만으로 정렬, U32 키의 비트 단위 정확성 | 없음 (스파이크 있음: `sort.h`). 100만 쌍에 210패스, Radeon에서 약 100 ms |
 
 ### 시뮬레이션
 
@@ -26,7 +26,7 @@ glcb의 여러 면을 보여 줄 데모 후보 목록, 그리고 케이스 스�
 | 천 (PBD/질량-스프링) | 제약 투영을 `repeat`로, 위치 텍스처를 인덱스 드로우가 읽어 메시로 렌더, 깊이 테스트 | 없음 |
 | 2D 유체 (stable fluids) | 커널 여러 개를 한 커맨드 버퍼에 순서대로, 압력 풀이에 Jacobi `repeat`, 출력 여러 개 | 선형 보간을 커널 안에서 직접 해야 함 |
 | Life / Gray-Scott | 정수 배열 경로, CPU와 해시로 비트 일치 확인(Life) | 없음. 가장 쌈 |
-| 입자-격자 중력 (PM), PIC/FLIP | 입자를 가산 블렌드 점으로 격자에 뿌리기(래스터로 scatter) → Poisson 풀이 → 힘을 gather | 배열의 텍스처를 타깃으로 하는 래스터 패스(`PassDesc::fbo`로 조립은 될 듯하나 시도 안 함), 접기 문제, float 블렌드(`caps().floatBlend`). 가장 큼 |
+| 입자-격자 중력 (PM), PIC/FLIP | 입자를 가산 블렌드 점으로 격자에 뿌리기(래스터로 scatter) → Poisson 풀이 → 힘을 gather | 배열의 텍스처를 타깃으로 하는 래스터 패스는 `PassDesc::fbo`로 된다(확인: `studies/checks.md`). 남는 것은 접기 문제, float 블렌드(`caps().floatBlend`). 가장 큼 |
 
 ### 커맨드 버퍼·ECS
 
@@ -45,7 +45,8 @@ glcb의 여러 면을 보여 줄 데모 후보 목록, 그리고 케이스 스�
 - 가변 길이 출력(압축, 이웃 리스트): 없다. 다만 이웃 탐색에는 필요 없다: 정렬한 뒤 셀마다 이진 탐색으로
   시작·끝을 찾으면 gather만으로 된다 (`studies/aadebdeb-sort.md`).
 - 스칼라 리드백: 커맨드 버퍼의 픽셀 리드백은 RGBA8뿐이다. CG 풀이 자체는 리드백이 필요 없고(austinEng),
-  잔차를 화면에 보이려면 float/정수 `readPixels` 경로가 있어야 한다(gpu-io가 그렇게 한다; glcb의 컨텍스트에서는 미확인).
+  잔차를 화면에 보이려면 float/정수 `readPixels`가 필요한데, glcb의 컨텍스트에서 되는 것을 확인했다(`studies/checks.md`).
+  커맨드 버퍼를 거치는 비동기 경로는 아직 RGBA8뿐이다.
 
 ### 추천 묶음 (미확정)
 
@@ -68,6 +69,8 @@ glcb의 여러 면을 보여 줄 데모 후보 목록, 그리고 케이스 스�
 | `studies/dli-fluid.md` | `dli/fluid` @ ac3ee55 | scatter는 z-슬라이스마다 점 스프라이트를 가산 블렌드로. 압력은 Jacobi 50회 |
 | `studies/gpu-io.md` | `amandaghassaei/gpu-io` @ 14a6081 | 프래그먼트 셰이더 전용 즉시 모드 라이브러리. reduction 없음, float/정수 리드백 있음 |
 | `studies/aadebdeb-sort.md` | `aadebdeb/WebGL2_BitonicSort` @ 9a91013, `WebGL2_GPGPU_NeighborSearch` @ dbff09c | 정렬은 패스당 드로우 하나, 셀 표는 이진 탐색으로 scatter 없이 |
+| `studies/tfjs-webgl.md` | `tensorflow/tfjs` @ 7f5309f의 WebGL 백엔드 | 커널은 본문 + 생성된 샘플러, reduction은 √N 창의 여러 패스, 스칼라는 1×1 텍스처로 다음 프로그램에 |
+| `studies/checks.md` | 위 스터디들이 확인하지 못한 것 | 돌려서, 또는 다시 읽어서 확인한 기록 |
 
 ### 1순위: 사용자가 든 방법(PCG, Jacobi, PIC/FLIP)에 직접 닿는 것
 

@@ -162,4 +162,75 @@ TEST_F(Checks, PointsAddedIntoAnArraysTextureAreWhatAKernelGathers) {
     glDeleteFramebuffers(1, &onGrid);
 }
 
+// Scenario: a sum folded down to one element is a scalar the next kernel gathers
+//   Given 256 floats, element i being i, in a texture
+//   When a kernel with no input gathers the array under two names and sums 16 products per element, over 16 elements
+//   And a second sums those 16 into an array of one element, by a launch of one
+//   And a third scales the 256 by that one element, gathered at index 0
+//   Then the one element is the sum of the squares, 5559680, and element i is i times that
+//   And no gathered array was copied, and the driver raised no error
+TEST_F(Checks, ASumFoldedDownToOneElementIsAScalarTheNextKernelGathers) {
+    // Given
+    const uint32_t n = 256, window = 16;
+    const glcb::kernel::Type f32{Scalar::F32, 1};
+    std::vector<float> start(n);
+    for (uint32_t i = 0; i < n; ++i) start[i] = float(i);
+    std::string why;
+    const glcb::ArrayId x = dev_.createArray(f32, n, start.data(), Home::Texture, &why);
+    const glcb::ArrayId y = dev_.createArray(f32, n, nullptr, Home::Texture, &why);
+    const glcb::ArrayId parts = dev_.createArray(f32, n / window, nullptr, Home::Texture, &why);
+    const glcb::ArrayId sum = dev_.createArray(f32, 1, nullptr, Home::Texture, &why);
+    ASSERT_TRUE(x && y && parts && sum) << why;
+
+    glcb::kernel::Kernel products;  // the first stage: the terms are products
+    products.name = "products";
+    products.out = {{"acc", f32}};
+    products.gather = {{"a", f32}, {"b", f32}};
+    products.body = "s.acc = 0.0;\nfor (int k = 0; k < 16; ++k) { int i = gid * 16 + k; if (i < size_a()) s.acc += load_a(i) * load_b(i); }";
+    glcb::kernel::Kernel sums;  // every later stage
+    sums.name = "sums";
+    sums.out = {{"acc", f32}};
+    sums.gather = {{"part", f32}};
+    sums.body = "s.acc = 0.0;\nfor (int k = 0; k < 16; ++k) { int i = gid * 16 + k; if (i < size_part()) s.acc += load_part(i); }";
+    glcb::kernel::Kernel scale;
+    scale.name = "scale";
+    scale.in = {{"x", f32}};
+    scale.out = {{"y", f32}};
+    scale.gather = {{"alpha", f32}};
+    scale.body = "s.y = s.x * load_alpha(0);";
+    glcb::kernel::Layout outOnly, inAndOut;
+    outOnly.out = {Home::Texture};
+    inAndOut.in = inAndOut.out = {Home::Texture};
+    const glcb::ComputePipelineId first = dev_.createComputePipeline(glcb::kernel::Program{{&products}}, outOnly, &why);
+    const glcb::ComputePipelineId later = dev_.createComputePipeline(glcb::kernel::Program{{&sums}}, outOnly, &why);
+    const glcb::ComputePipelineId scaling = dev_.createComputePipeline(glcb::kernel::Program{{&scale}}, inAndOut, &why);
+    ASSERT_TRUE(first && later && scaling) << why;
+    const glcb::BindGroupId toParts = dev_.createBindGroup(first, {}, {{"acc", parts}}, {{"a", x}, {"b", x}}, &why);
+    const glcb::BindGroupId toSum = dev_.createBindGroup(later, {}, {{"acc", sum}}, {{"part", parts}}, &why);
+    const glcb::BindGroupId toY = dev_.createBindGroup(scaling, {{"x", x}}, {{"y", y}}, {{"alpha", sum}}, &why);
+    ASSERT_TRUE(toParts && toSum && toY) << why;
+    // When
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev_.caps().uboAlign);
+    cb.setComputePipeline(first);
+    cb.setBindGroup(toParts);
+    cb.dispatch(n / window, 1);
+    cb.setComputePipeline(later);
+    cb.setBindGroup(toSum);
+    cb.dispatch(1, 1);
+    cb.setComputePipeline(scaling);
+    cb.setBindGroup(toY);
+    cb.dispatch(n, 1);
+    dev_.submit(pass, cb);
+    const std::vector<float> scalar = texels<float>(dev_, sum, 1), scaled = texels<float>(dev_, y, n);
+    // Then
+    EXPECT_EQ(scalar[0], 5559680.0f);
+    uint32_t wrong = 0;
+    for (uint32_t i = 0; i < n; ++i) wrong += scaled[size_t(i) * 4] != float(i) * 5559680.0f ? 1 : 0;
+    EXPECT_EQ(wrong, 0u);
+    EXPECT_EQ(dev_.gatherCopies(), 0u);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
 }  // namespace
