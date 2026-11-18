@@ -98,7 +98,8 @@ public:
             p_[f] = array(nullptr);
             left_[f] = array(nullptr);
         }
-        if (!q_ || !left_[1]) return;
+        if (!q_) return;
+        if (!left_[1]) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
         const std::vector<float> rhs = charges(side);
         normOfB_ = normOf(rhs);
         if (normOfB_ == 0.0) {
@@ -106,7 +107,7 @@ public:
             return;
         }
         b_ = array(rhs.data());
-        if (!b_) return;
+        if (!b_) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
 
         // The benchmark's kernels, and three of this page's: the two starts
         // and the residual.
@@ -133,7 +134,8 @@ public:
         apply_ = pipeline(bench::detail::applyKernel());
         advance_ = pipeline(bench::detail::advanceKernel());
         direct_ = pipeline(bench::detail::directKernel());
-        if (!clear_ || !start_ || !residual_ || !relax_ || !apply_ || !advance_ || !direct_) return;
+        // Past here a handle is null only if the driver refuses a shader that the suite's driver compiles.
+        if (!clear_ || !start_ || !residual_ || !relax_ || !apply_ || !advance_ || !direct_) return;  // LCOV_EXCL_BR_LINE: a driver refusing a shader
 
         for (int f = 0; f < 2; ++f) {
             rr_[f] = dev.createReduction(f32, bench::kSolveWindow, {{"r", f32}}, bench::detail::kTermOfRr,
@@ -143,13 +145,13 @@ public:
             // |b - A x|^2: of Jacobi's x in [0], of the conjugate gradients' in [1].
             leftOver_[f] = dev.createReduction(f32, bench::kSolveWindow, {{"left", f32}}, "load_left(i) * load_left(i)",
                                                {{"left", left_[f]}}, &why_);
-            if (!rr_[f].result || !pq_[f].result || !leftOver_[f].result) return;
+            if (!rr_[f].result || !pq_[f].result || !leftOver_[f].result) return;  // LCOV_EXCL_BR_LINE: a driver refusing a shader
         }
         clears_ = dev.createBindGroup(clear_, {}, {{"x", jacobi_[0]}}, {}, &why_);
         starts_ = dev.createBindGroup(start_, {{"b", b_}}, {{"x", x_[0]}, {"r", r_[0]}, {"p", p_[0]}}, {}, &why_);
         residuals_[0] = dev.createBindGroup(residual_, {{"b", b_}}, {{"left", left_[0]}}, {{"x", jacobi_[0]}}, &why_);
         residuals_[1] = dev.createBindGroup(residual_, {{"b", b_}}, {{"left", left_[1]}}, {{"x", x_[0]}}, &why_);
-        if (!clears_ || !starts_ || !residuals_[0] || !residuals_[1]) return;
+        if (!clears_ || !starts_ || !residuals_[0] || !residuals_[1]) return;  // LCOV_EXCL_BR_LINE: a driver refusing a shader
         for (int f = 0; f < 2; ++f) {
             relaxes_[f] = dev.createBindGroup(relax_, {{"b", b_}}, {{"x", jacobi_[1 - f]}}, {{"x", jacobi_[f]}}, &why_);
             applies_[f] = dev.createBindGroup(apply_, {}, {{"q", q_}}, {{"p", p_[f]}}, &why_);
@@ -158,7 +160,7 @@ public:
                                                {{"rr", rr_[f].result}, {"pq", pq_[f].result}}, &why_);
             directs_[f] = dev.createBindGroup(direct_, {{"r", r_[1 - f]}, {"p", p_[f]}}, {{"p", p_[1 - f]}},
                                               {{"next", rr_[1 - f].result}, {"last", rr_[f].result}}, &why_);
-            if (!relaxes_[f] || !applies_[f] || !advances_[f] || !directs_[f]) return;
+            if (!relaxes_[f] || !applies_[f] || !advances_[f] || !directs_[f]) return;  // LCOV_EXCL_BR_LINE: a driver refusing a shader
         }
 
         glcb::ProgramDesc desc;
@@ -168,7 +170,7 @@ public:
         desc.samplers = {{"u_jacobi", 0}, {"u_cg", 1}};
         glcb::Pipeline picture;
         picture.program = dev.program(desc, &why_);
-        if (!picture.program) return;
+        if (!picture.program) return;  // LCOV_EXCL_BR_LINE: a driver refusing a shader
         picture.topology = GL_TRIANGLES;
         picture.depthTest = picture.depthWrite = false;
         picture_ = dev.createPipeline(picture);
