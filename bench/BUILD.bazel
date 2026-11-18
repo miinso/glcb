@@ -168,10 +168,12 @@ cc_binary(
 
 # Runs the program: one timed iteration of every benchmark, and a run that
 # must fail. The scenarios are in the source. Not small: the solves over four
-# million unknowns take a minute of an unoptimized build.
+# million unknowns take a minute of an unoptimized build, and under the
+# address sanitizer, where Eigen is slowest, close to three.
 cc_test(
     name = "dispatch_bench_test",
     size = "medium",
+    timeout = "long",
     srcs = ["dispatch_bench_test.cc"],
     copts = WARNINGS,
     data = [":dispatch_bench"],

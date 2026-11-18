@@ -46,7 +46,7 @@ inline Matrix stencil(uint32_t n, float diagonal) {
     }
     m.makeCompressed();
     return m;
-}
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
 }  // namespace detail
 
@@ -62,7 +62,7 @@ inline Vector rightHandSides(uint32_t n) {
     Vector b(n);
     for (uint32_t i = 0; i < n; ++i) b[i] = rightHandSide(i);
     return b;
-}
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
 // How far Eigen's x may be from the reference after a solve, in ulps of the
 // largest element of x (compareToLargest(), accuracy.h).
