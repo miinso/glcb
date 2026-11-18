@@ -138,7 +138,7 @@ private:
 // of zeros around it, and the stencil is written out a row at a time, each
 // row one expression over five segments. That is what the kernels do, and
 // about the best one thread does on a grid; with OpenMP on (_OPENMP) the rows
-// are shared out among the threads.
+// of a grid of 256 a side or more are shared out among the threads.
 //
 // Jacobi adds b and the four neighbours in the reference's order, so its x
 // is the reference's to the bit and is allowed nothing. Conjugate gradients
@@ -150,6 +150,10 @@ private:
 // driver's are (kCgUlpsOfLargest).
 class StencilSolve {
 public:
+    // The side from which the rows are shared out among threads: on a smaller
+    // grid waking them costs more than the rows do.
+    static constexpr Eigen::Index kSideWorthThreads = 256;
+
     StencilSolve(Solver solver, uint32_t n)
         : solver_(solver), n_(n), side_(Eigen::Index(sideOf(n))), b_(zeros()), x_(zeros()), next_(zeros()) {
         for (Eigen::Index row = 0; row < side_; ++row)
@@ -199,7 +203,7 @@ private:
         x_.setZero();
         for (uint32_t step = 0; step < kSolveSteps; ++step) {
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if (s >= kSideWorthThreads)
 #endif
             for (Eigen::Index row = 1; row <= s; ++row)
                 next_.row(row).segment(1, s) = (b_.row(row).segment(1, s) + x_.row(row).segment(0, s) +
@@ -216,13 +220,13 @@ private:
         r_ = b_;
         p_ = b_;
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if (s >= kSideWorthThreads)
 #endif
         for (Eigen::Index row = 1; row <= s; ++row) ofRow_[size_t(row)] = r_.row(row).segment(1, s).square().sum();
         float rr = ofRows();
         for (uint32_t k = 0; k < kSolveSteps; ++k) {
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if (s >= kSideWorthThreads)
 #endif
             for (Eigen::Index row = 1; row <= s; ++row) {
                 q_.row(row).segment(1, s) = 4.0f * p_.row(row).segment(1, s) - p_.row(row).segment(0, s) -
@@ -232,7 +236,7 @@ private:
             }
             const float alpha = rr / ofRows();
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if (s >= kSideWorthThreads)
 #endif
             for (Eigen::Index row = 1; row <= s; ++row) {
                 x_.row(row).segment(1, s) += alpha * p_.row(row).segment(1, s);
@@ -242,7 +246,7 @@ private:
             const float next = ofRows();
             const float beta = next / rr;
 #ifdef _OPENMP
-#pragma omp parallel for
+#pragma omp parallel for if (s >= kSideWorthThreads)
 #endif
             for (Eigen::Index row = 1; row <= s; ++row)
                 p_.row(row).segment(1, s) = r_.row(row).segment(1, s) + beta * p_.row(row).segment(1, s);

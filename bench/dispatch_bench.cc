@@ -36,10 +36,14 @@
 // timed.
 //
 // relax/eigen and cg/eigen are the same solves on the CPU, by Eigen
-// (bench/eigen_solve.h): no device, one thread, and a sparse matrix where a
-// device has a kernel. They are what a device's s/step is set against, on
-// the machine the program runs on; the context lines say which instruction
-// sets Eigen was compiled for and how many threads it takes. x is compared
+// (bench/eigen_solve.h): no device, and a sparse matrix where a device has a
+// kernel. relax/eigen_stencil and cg/eigen_stencil are Eigen with no matrix,
+// the stencil written out a row at a time, which is about the best a CPU does
+// on a grid. They are what a device's s/step is set against, on the machine
+// the program runs on; the context lines say which instruction sets Eigen
+// was compiled for and how many threads it takes. Both are one thread and
+// SSE2 unless the program is built with --config=cpu_best (AVX2 with fused
+// multiply-adds, and OpenMP). x is compared
 // with the same reference, to what Eigen is allowed, and the steps Eigen
 // says it took with the steps the time is divided by.
 //
@@ -186,10 +190,12 @@ void runSolve(benchmark::State& state, bench::Solver solver) {
     rates(state, n, steps);
 }
 
-// The same solves on the CPU, by Eigen: a frame is steps / 16 solves.
+// The same solves on the CPU, by Eigen with a matrix (eigen::Solve) or with
+// none (eigen::StencilSolve): a frame is steps / 16 solves.
+template <class AnySolve>
 void runEigen(benchmark::State& state, bench::Solver solver) {
     const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
-    bench::eigen::Solve solve(solver, n);
+    AnySolve solve(solver, n);
     const uint32_t solves = steps / bench::kSolveSteps;
     const auto frame = [&] {
         for (uint32_t i = 0; i < solves; ++i) solve.run();
@@ -230,12 +236,16 @@ benchmark::Benchmark* solves(benchmark::Benchmark* made) {
 }
 
 // On the device Jacobi's steps are one repeat command a solve, an iteration
-// of conjugate gradients is dispatches. Then the same solver by Eigen.
+// of conjugate gradients is dispatches. Then the same solver by Eigen, with
+// a matrix and with none.
 void add(bench::Solver solver) {
     const std::string name = bench::name(solver) + (solver == bench::Solver::Relax ? "/repeat" : "/dispatches");
     solves(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }));
     const std::string byEigen = std::string(solver == bench::Solver::Relax ? "relax" : "cg") + "/eigen";
-    solves(benchmark::RegisterBenchmark(byEigen, [=](benchmark::State& state) { runEigen(state, solver); }));
+    solves(benchmark::RegisterBenchmark(
+        byEigen, [=](benchmark::State& state) { runEigen<bench::eigen::Solve>(state, solver); }));
+    solves(benchmark::RegisterBenchmark(
+        byEigen + "_stencil", [=](benchmark::State& state) { runEigen<bench::eigen::StencilSolve>(state, solver); }));
 }
 
 // The name after --angle_backend= if `argument` is that flag, else null.
