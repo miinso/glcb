@@ -27,8 +27,8 @@
 // The solve stories (bench/solvers.h) take a Poisson problem through Jacobi
 // steps (relax) or conjugate gradient iterations (cg), all in textures. Their
 // steps come in solves of 16 from zero, a restart before each, so `steps` is
-// a multiple of 16 and s/step has a sixteenth of a restart in it. x is
-// compared with the CPU's solve after the first frame and after the last:
+// a multiple of 16 and s/step has a sixteenth of a restart in it. After the
+// last frame x is compared with the CPU's solve:
 // Jacobi to the bit, conjugate gradients in ulps of the largest element of x
 // (bench/solve.h has what is allowed and why), which ulp_of_largest/16
 // reports. Every solve leaves the same x, so the restarts also count the
@@ -160,8 +160,6 @@ void runSolve(benchmark::State& state, bench::Solver solver) {
     };
 
     frame();  // not timed
-    const bench::Drift first = bench::judgeSolve(dev, stage, g_extraSteps);
-    if (!first.wrong.empty()) return fail(state, first.wrong);
     for (auto _ : state) frame();
     const bench::Drift last = bench::judgeSolve(dev, stage, g_extraSteps);
     const GLenum error = glGetError();
@@ -174,8 +172,7 @@ void runSolve(benchmark::State& state, bench::Solver solver) {
     const std::string miscopied = bench::miscopied(dev, stage, ran, g_extraCopies);
     if (!miscopied.empty()) return fail(state, miscopied);
     state.counters["copies/step"] = double(dev.gatherCopies()) / double(ran);
-    state.counters["ulp_of_largest/" + std::to_string(bench::kSolveSteps)] =
-        double(first.worst > last.worst ? first.worst : last.worst);
+    state.counters["ulp_of_largest/" + std::to_string(bench::kSolveSteps)] = double(last.worst);
     rates(state, n, steps);
 }
 

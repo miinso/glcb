@@ -536,16 +536,19 @@ TEST(Solve, ARunIsHeldToTheSolvesItsStepsMake) {
 }
 
 // Scenario: one element of the tally that missed a restart is found
-//   Given a tally at 3 but for its last element, which stands at 2
-//   When it is judged for 48 steps, and judged for 48 expecting a solve more
+//   Given a tally at 3 but for its last element, which stands at 2, and one at 4 everywhere
+//   When the first is judged for 48 steps, and judged for 48 expecting a solve more, and the second for 48
 //   Then the last element is named, and expecting one more names the first
+//   And a tally that counts more solves than the steps make is as wrong as one that counts fewer
 TEST(Solve, OneElementOfTheTallyThatMissedARestartIsFound) {
     // Given
     const std::vector<uint32_t> tally = {3, 3, 3, 2};
     // When
     const std::string missed = bench::mistallied(tally, 4, 48, 0);
     const std::string oneMore = bench::mistallied(tally, 4, 48, 1);
+    const std::string tooMany = bench::mistallied({4, 4, 4, 4}, 4, 48, 0);
     // Then
+    EXPECT_EQ(tooMany, "over 48 steps element 0 of the tally counts 4 solves, not 3");
     EXPECT_EQ(missed, "over 48 steps element 3 of the tally counts 2 solves, not 3");
     EXPECT_EQ(oneMore, "over 48 steps element 0 of the tally counts 3 solves, not 4");
 }
