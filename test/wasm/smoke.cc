@@ -6,12 +6,14 @@
 // smoke.html. The page title starts with PASS or FAIL, followed by one part
 // per scenario.
 #include "glcb/glcb_flecs.h"
+#include "glcb/reduce.h"
 
 #include <emscripten/emscripten.h>
 #include <emscripten/html5.h>
 
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -23,9 +25,11 @@ namespace {
 constexpr int kCanvas = 16;      // smoke.html's canvas is 16 x 16
 constexpr int kMaxFrames = 120;  // a readback takes one to three submits
 constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot = 3, kCornerSlot = 4, kWireSlot = 5,
-                   kDepthSlot = 6, kComputeSlot = 7, kGridSlot = 8;
+                   kDepthSlot = 6, kComputeSlot = 7, kGridSlot = 8, kReduceSlot = 9;
 constexpr uint32_t kElements = 65536;         // of the compute scenario
 constexpr uint32_t kGridElements = 1u << 20;  // of the one over textures: 256 rows of 4096 texels
+// Of the sum and the dot product: folded 64 at a time, in stages of 16384, 256, 4 and 1 elements.
+constexpr uint32_t kReduceElements = 1u << 20, kReduceWindow = 64;
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
 constexpr uint8_t kOverlay[4] = {51, 153, 255, 255};
@@ -100,12 +104,16 @@ struct App {
     int timedAt = 0;             // the frame the drawing pass first had a GPU time
     double quickestEmptyMs = 0;  // the shortest GPU time the empty pass has had: one slow sample says little
     double startMs = 0;          // the page's clock when the main loop was set up
+    // What the CPU folds of the floats the device sums: their sum, and their dot
+    // product with every product rounded to a float, or fused into its addition.
+    float sumOnCpu = 0, dotOnCpu = 0, dotFusedOnCpu = 0;
     Verdict capabilities{"capabilities"}, pixel{"centre pixel"}, indexed{"indexed draw"}, multi{"multi-draw"},
         textured{"textures"}, wire{"wireframe"}, clip{"clip control"}, clamp{"depth clamp"}, bias{"depth bias clamp"},
-        feedback{"feedback buffer"}, compute{"compute dispatch"}, grid{"dispatch over textures"}, timer{"GPU timer"};
-    std::array<Verdict*, 13> verdicts() {
+        feedback{"feedback buffer"}, compute{"compute dispatch"}, grid{"dispatch over textures"},
+        reduce{"sum on the device"}, timer{"GPU timer"};
+    std::array<Verdict*, 14> verdicts() {
         return {{&capabilities, &pixel, &indexed, &multi, &textured, &wire, &clip, &clamp, &bias, &feedback, &compute,
-                 &grid, &timer}};
+                 &grid, &reduce, &timer}};
     }
 };
 
@@ -482,6 +490,97 @@ void checkGrid(App& app) {
                          std::to_string(firstWrong) + ": " + std::to_string(found);
 }
 
+// Floats in no pattern, of both signs and many magnitudes: a sum of them
+// depends on the order they are added in.
+std::vector<float> floatsInNoPattern(uint32_t n, uint32_t seed) {
+    std::vector<float> x(n);
+    uint32_t s = seed;
+    for (uint32_t i = 0; i < n; ++i) {
+        s ^= s << 13, s ^= s >> 17, s ^= s << 5;
+        const float unit = float(s >> 8) / 16777216.0f - 0.5f;  // in [-0.5, 0.5)
+        x[i] = unit * float(1u << (s % 20));
+    }
+    return x;
+}
+
+// The dot product as glcb::reduce folds it, with every product rounded to a
+// float before it is added.
+float dotFolded(const std::vector<float>& a, const std::vector<float>& b, uint32_t window) {
+    return glcb::reduce::folded<float>(uint32_t(a.size()), window, [&](uint32_t i) {
+        const volatile float product = a[i] * b[i];  // rounded here, not carried into the addition
+        return float(product);
+    });
+}
+
+// The same fold with no product rounded before it is added: what a driver
+// computes that turns the first stage's multiply and add into one fused
+// operation, which GLSL ES 3.0 has no way to forbid.
+float dotFoldedFused(const std::vector<float>& a, const std::vector<float>& b, uint32_t window) {
+    std::vector<float> part((a.size() + window - 1) / window, 0.0f);
+    for (size_t i = 0; i < a.size(); ++i) part[i / window] = std::fmaf(a[i], b[i], part[i / window]);
+    return glcb::reduce::folded<float>(uint32_t(part.size()), window, [&](uint32_t i) { return part[i]; });
+}
+
+std::string bitsOf(float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof bits);
+    char text[16];
+    std::snprintf(text, sizeof text, "0x%08x", unsigned(bits));
+    return text;
+}
+
+// Scenario: a sum and a dot product folded on the device have the bits the CPU folds
+//   Given a device on the WebGL2 context of the page's canvas
+//   And two arrays of 1048576 floats in no pattern, in float textures
+//   And a reduction of the first and one whose term is the product of the
+//     two, both with a window of 64: four stages each
+//   And a kernel planned over buffers that gathers the two results, an
+//     element each, into one element of a buffer
+//   And a system that records both reductions and that kernel, and asks for
+//     the buffer's bytes
+//   When the world progresses until the readback is delivered
+//   Then the sum has the bits of the CPU's fold of the same floats: the same
+//     terms were added in the same order
+//   And the dot product has the bits of the CPU's fold of the products, each
+//     rounded to a float before it is added, or those of the fold in which
+//     every product of the first stage is fused into its addition, which a
+//     driver is free to do; the title says which
+//   But in a browser without EXT_color_buffer_float the reduction is refused
+//     when it is asked for, with the extension named as the reason
+void checkReduce(App& app) {
+    const glcb::Readback r = app.dev.readback(kReduceSlot);
+    if (r.sequence == 0) return;
+
+    // Then
+    float got[2] = {};
+    const bool whole = r.size == sizeof got;
+    if (whole) std::memcpy(got, r.data, sizeof got);
+    const auto same = [](float x, float y) { return std::memcmp(&x, &y, sizeof x) == 0; };
+    const bool sum = whole && same(got[0], app.sumOnCpu);
+    const bool rounded = whole && same(got[1], app.dotOnCpu), fused = whole && same(got[1], app.dotFusedOnCpu);
+    app.reduce.known = true;
+    app.reduce.pass = sum && (rounded || fused);
+    app.reduce.text = "frame " + std::to_string(app.frames) + ": a sum and a dot product of " +
+                      std::to_string(kReduceElements) + " floats, folded " + std::to_string(kReduceWindow) +
+                      " at a time on the device, ";
+    if (!whole) {
+        app.reduce.text += "came back as " + std::to_string(r.size) + " bytes";
+        return;
+    }
+    if (app.reduce.pass) {
+        app.reduce.text += "have the bits the CPU folds: " + bitsOf(got[0]) + " and " + bitsOf(got[1]) + ", with ";
+        app.reduce.text += rounded && fused ? "the products rounded or fused alike"
+                           : rounded        ? "every product rounded before it is added"
+                                            : "every product fused into its addition";
+        return;
+    }
+    app.reduce.text += "differ from the CPU's:";
+    if (!sum) app.reduce.text += " the sum is " + bitsOf(got[0]) + ", folded on the CPU " + bitsOf(app.sumOnCpu) + ";";
+    if (!rounded && !fused)
+        app.reduce.text += " the dot product is " + bitsOf(got[1]) + ", folded on the CPU " + bitsOf(app.dotOnCpu) +
+                           " with the products rounded and " + bitsOf(app.dotFusedOnCpu) + " with them fused";
+}
+
 // Scenario: a timed pass reports how long the GPU took
 //   Given a device on the WebGL2 context of the page's canvas
 //   And a pass on timer slot 0 in which a system draws over the whole canvas
@@ -531,6 +630,7 @@ void frame(void* arg) {
     if (!app.feedback.known) checkFeedback(app);
     if (!app.compute.known) checkCompute(app);
     if (!app.grid.known) checkGrid(app);
+    if (!app.reduce.known) checkReduce(app);
     if (!app.timer.known) checkTimer(app);
     bool allKnown = true;
     for (const Verdict* v : app.verdicts()) allKnown = allKnown && v->known;
@@ -989,6 +1089,59 @@ int main() {
             cb.setBindGroup(flattens);
             cb.dispatch(kGridElements, 1);
             cb.readBuffer(kGridSlot, flatBuffer, 0, kGridElements * uint32_t(sizeof(float)));
+        });
+    }
+
+    // Given: the arrays, the reductions and the system of the scenario that sums on the device
+    if (!app.dev.caps().colorBufferFloat) {
+        std::string reason;
+        const glcb::Reduction none = app.dev.createReduction(f32, kReduceWindow, {{"a", f32}}, "load_a(i)",
+                                                             {{"a", app.dev.createArray(f32, 4)}}, &reason);
+        app.reduce.known = true;
+        app.reduce.pass = none.result == 0 && reason.find("EXT_color_buffer_float") != std::string::npos;
+        app.reduce.text = "no EXT_color_buffer_float: a sum of floats on the device was " +
+                          (app.reduce.pass ? std::string("refused") : "not refused for it: " + reason);
+    } else {
+        const std::vector<float> xs = floatsInNoPattern(kReduceElements, 2463534242u);
+        const std::vector<float> ys = floatsInNoPattern(kReduceElements, 88172645u);
+        app.sumOnCpu = glcb::reduce::folded<float>(kReduceElements, kReduceWindow, [&](uint32_t i) { return xs[i]; });
+        app.dotOnCpu = dotFolded(xs, ys, kReduceWindow);
+        app.dotFusedOnCpu = dotFoldedFused(xs, ys, kReduceWindow);
+        std::string reason;
+        const glcb::kernel::Home inTexture = glcb::kernel::Home::Texture;
+        const glcb::ArrayId ta = app.dev.createArray(f32, kReduceElements, xs.data(), inTexture, &reason);
+        const glcb::ArrayId tb = app.dev.createArray(f32, kReduceElements, ys.data(), inTexture, &reason);
+        const glcb::Reduction sum =
+            app.dev.createReduction(f32, kReduceWindow, {{"a", f32}}, "load_a(i)", {{"a", ta}}, &reason);
+        const glcb::Reduction dot = app.dev.createReduction(f32, kReduceWindow, {{"a", f32}, {"b", f32}},
+                                                            "load_a(i) * load_b(i)", {{"a", ta}, {"b", tb}}, &reason);
+        glcb::kernel::Kernel scalars;
+        scalars.name = "scalars";
+        scalars.gather = {{"total", f32}, {"inner", f32}};
+        scalars.out = {{"both", {glcb::kernel::Scalar::F32, 2}}};
+        scalars.body = "s.both = vec2(load_total(0), load_inner(0));";
+        const glcb::ComputePipelineId pScalars =
+            app.dev.createComputePipeline({{&scalars}}, {{}, {glcb::kernel::Home::Buffer}}, &reason);
+        const glcb::ArrayId both = app.dev.createArray({glcb::kernel::Scalar::F32, 2}, 1);
+        const glcb::BindGroupId gathersScalars = sum.result && dot.result
+            ? app.dev.createBindGroup(pScalars, {}, {{"both", both}}, {{"total", sum.result}, {"inner", dot.result}}, &reason)
+            : 0;
+        if (!gathersScalars) {
+            emscripten_set_window_title(("FAIL | sum on the device: " + reason).c_str());
+            return 1;
+        }
+        const GLuint bothBuffer = app.dev.buffer(both);
+        // Once, in the second frame, after the dispatches over textures.
+        const std::shared_ptr<int> turn = std::make_shared<int>(0);
+        app.world.system("SumOnTheDevice").kind(flecs::OnStore).run([=](flecs::iter& it) {
+            if (++*turn != 2) return;
+            glcb::CommandBuffer& cb = glcb::stream(it, simPass);
+            cb.reduce(sum);
+            cb.reduce(dot);
+            cb.setComputePipeline(pScalars);
+            cb.setBindGroup(gathersScalars);
+            cb.dispatch(1, 1);
+            cb.readBuffer(kReduceSlot, bothBuffer, 0, 2 * uint32_t(sizeof(float)));
         });
     }
 
