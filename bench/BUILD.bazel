@@ -73,6 +73,7 @@ cc_library(
     visibility = ["//test/unit:__pkg__"],
     deps = [
         ":accuracy",
+        ":rounding",
         ":story",
         "//glcb:reduce",
     ],

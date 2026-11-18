@@ -469,4 +469,39 @@ inline std::string said(const Probe& found) {
            said("r + beta p", found.pUpdate, "rounded", "fused");
 }
 
+// Which rounding a device's solve took: one solve by conjugate gradients
+// from zero, and how far it lands from the CPU's with each of solve.h's
+// roundings. The probe says what one operation does; this says whether that
+// accounts for the whole solve, which it does where a distance is 0.
+struct Taken {
+    uint32_t n = 0;
+    std::vector<Distance> from;  // a distance a rounding, in ulps of the largest element
+    std::string why;             // why there is none, when ok() is false
+
+    [[nodiscard]] bool ok() const { return why.empty(); }
+};
+
+inline Taken taken(glcb::Device& dev, uint32_t n) {
+    Taken found;
+    found.n = n;
+    const SolveStage stage = solveStage(dev, Solver::Cg, n);
+    if (!stage.ok()) {
+        found.why = "no solve: " + stage.why;
+        return found;
+    }
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    record(cb, stage, 0, 1);
+    dev.submit(pass, cb);
+    found.from = ulpsFromEach(n, solution(dev, stage), kSolveSteps);
+    dev.invalidate();  // the read bound things of its own
+    return found;
+}
+
+// What was found, a line a rounding; or why there is nothing.
+inline std::string said(const Taken& found) {
+    return found.ok() ? saidOfEach(found.n, kSolveSteps, found.from) : found.why;
+}
+
 }  // namespace bench

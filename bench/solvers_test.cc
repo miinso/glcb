@@ -324,6 +324,68 @@ TEST_F(Solvers, AProbeOverMoreElementsThanATextureHoldsIsRefused) {
     EXPECT_NE(probe.why, "");
 }
 
+// Scenario: a device's solve is held against every way a CPU might round it
+//   Given a Poisson problem on a grid of 128 by 128
+//   When one solve by conjugate gradients on this tier's driver is held against the CPU's with each rounding
+//   Then there are eight distances, each named after its rounding
+//   And it is 0 from the CPU's that rounds every operation, and more from each of the others
+//   And the driver raised no error
+TEST_F(Solvers, ADevicesSolveIsHeldAgainstEveryWayACpuMightRoundIt) {
+    // Given / When
+    const bench::Taken taken = bench::taken(dev_, 128 * 128);
+    ASSERT_TRUE(taken.ok()) << taken.why;
+    // Then
+    const std::vector<bench::Rounding> roundings = bench::roundings();
+    EXPECT_EQ(taken.n, 128u * 128u);
+    ASSERT_EQ(taken.from.size(), roundings.size());
+    EXPECT_EQ(taken.from[0].ulps, 0u);
+    for (size_t i = 0; i < roundings.size(); ++i) {
+        EXPECT_EQ(taken.from[i].from, roundings[i].name);
+        if (i > 0) EXPECT_GT(taken.from[i].ulps, 0u) << roundings[i].name;
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: the solve that is held against the roundings is one solve from zero
+//   Given a device that has taken a solve on a grid of 32 by 32 before
+//   When another is held against the roundings
+//   Then it is still 0 from the CPU's that rounds every operation: nothing of the first is left in it
+//   And what was found is said in nine lines, the first naming the solve
+TEST_F(Solvers, TheSolveHeldAgainstTheRoundingsIsOneSolveFromZero) {
+    // Given
+    const bench::Taken before = bench::taken(dev_, 1024);
+    ASSERT_TRUE(before.ok()) << before.why;
+    // When
+    const bench::Taken taken = bench::taken(dev_, 1024);
+    ASSERT_TRUE(taken.ok()) << taken.why;
+    const std::string lines = bench::said(taken);
+    // Then
+    EXPECT_EQ(taken.from[0].ulps, 0u);
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), '\n'), 8);
+    EXPECT_EQ(lines.rfind("cg over 1024 after 16 iterations, in ulps of the largest element from a CPU's with\n"
+                          "  every operation rounded: 0\n",
+                          0),
+              0u)
+        << lines;
+}
+
+// Scenario: a solve over more elements than a texture holds is held against nothing
+//   Given a grid with more elements than the largest texture of this device has texels
+//   When its solve is to be held against the roundings
+//   Then there are no distances, and what is said is why
+TEST_F(Solvers, ASolveThatCannotBeMadeIsHeldAgainstNothing) {
+    // Given
+    const uint64_t side = uint64_t(dev_.caps().textureSize) + 1;
+    if (side * side > std::numeric_limits<uint32_t>::max()) GTEST_SKIP() << "no such grid in 32 bits";
+    // When
+    const bench::Taken taken = bench::taken(dev_, uint32_t(side * side));
+    // Then
+    EXPECT_FALSE(taken.ok());
+    EXPECT_TRUE(taken.from.empty());
+    EXPECT_EQ(bench::said(taken).rfind("no solve: ", 0), 0u) << bench::said(taken);
+    EXPECT_EQ(bench::said(taken), taken.why);
+}
+
 // Scenario: a solve over more elements than a texture holds is refused
 //   Given a grid with more elements than the largest texture of this device has texels
 //   When a stage is asked for either solver

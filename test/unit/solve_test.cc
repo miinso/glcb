@@ -343,6 +343,109 @@ TEST(Solve, WhatADriverMayDoDifferentlyStaysFarInsideWhatIsAllowed) {
     }
 }
 
+// Scenario: a division by the reciprocal is a leeway of its own
+//   Given a pair of numbers whose quotient by the reciprocal is not the rounded one
+//   When a division that goes by the reciprocal divides them, and 16 iterations on 32 by 32 divide so
+//   Then the quotient is the product with the rounded reciprocal
+//   And x is another than the reference's, though judged right
+TEST(Solve, ADivisionByTheReciprocalIsALeewayOfItsOwn) {
+    // Given
+    float a = 1.0f;
+    const float b = 3.0f;
+    while (bench::quotientByReciprocal(a, b) == a / b) a += 1.0f;
+    bench::Division byReciprocal{0, false, true};
+    Leeway reciprocal;
+    reciprocal.reciprocal = true;
+    // When
+    const float quotient = byReciprocal(a, b);
+    const std::vector<float> x = conjugate(1024, kSolveSteps, reciprocal);
+    // Then
+    EXPECT_EQ(quotient, bench::quotientByReciprocal(a, b));
+    EXPECT_NE(quotient, a / b);
+    EXPECT_NE(x, conjugate(1024, kSolveSteps));
+    EXPECT_EQ(judgeSolve(Solver::Cg, 1024, x, 0).wrong, "");
+}
+
+// Scenario: the ways a CPU might round an iteration are every combination of three choices
+//   Given the roundings a device's solve is held against
+//   When they are listed, and each solves a grid of 32 by 32
+//   Then there are eight, the first the reference's own
+//   And each has a name and an x of its own
+TEST(Solve, TheRoundingsAreEveryCombinationOfThreeChoices) {
+    // Given / When
+    const std::vector<bench::Rounding> roundings = bench::roundings();
+    std::set<std::string> names;
+    std::set<std::vector<float>> solutions;
+    for (const bench::Rounding& rounding : roundings) {
+        names.insert(rounding.name);
+        solutions.insert(conjugate(1024, kSolveSteps, rounding.leeway));
+    }
+    // Then
+    ASSERT_EQ(roundings.size(), 8u);
+    EXPECT_EQ(roundings[0].name, "every operation rounded");
+    EXPECT_EQ(conjugate(1024, kSolveSteps, roundings[0].leeway), conjugate(1024, kSolveSteps));
+    EXPECT_EQ(roundings[1].name, "quotients by the reciprocal");
+    EXPECT_EQ(roundings[2].name, "fused updates");
+    EXPECT_EQ(roundings[4].name, "fused dot products");
+    EXPECT_EQ(roundings[7].name, "quotients by the reciprocal, fused updates, fused dot products");
+    EXPECT_TRUE(roundings[7].leeway.reciprocal && roundings[7].leeway.fuseUpdates && roundings[7].leeway.fuseDots);
+    EXPECT_EQ(roundings[7].leeway.divisionUlps, 0u);
+    EXPECT_EQ(names.size(), 8u);
+    EXPECT_EQ(solutions.size(), 8u);
+}
+
+// Scenario: a solve is no distance from the rounding it took, and some from every other
+//   Given a solve of 16 iterations on 32 by 32 worked out with each of the roundings in turn
+//   When its distance from every rounding is taken, in ulps of the largest element
+//   Then it is 0 from its own and more from each of the others: the distances tell which it took
+TEST(Solve, ASolveIsNoDistanceFromTheRoundingItTook) {
+    const std::vector<bench::Rounding> roundings = bench::roundings();
+    for (size_t took = 0; took < roundings.size(); ++took) {
+        // Given
+        const std::vector<float> x = conjugate(1024, kSolveSteps, roundings[took].leeway);
+        // When
+        const std::vector<bench::Distance> distances = bench::ulpsFromEach(1024, x, kSolveSteps);
+        // Then
+        ASSERT_EQ(distances.size(), roundings.size());
+        for (size_t other = 0; other < distances.size(); ++other) {
+            EXPECT_EQ(distances[other].from, roundings[other].name);
+            if (other == took) EXPECT_EQ(distances[other].ulps, 0u) << roundings[took].name;
+            else EXPECT_GT(distances[other].ulps, 0u) << roundings[took].name << " from " << roundings[other].name;
+        }
+    }
+}
+
+// Scenario: the distances are those of the iterations the solve took
+//   Given the reference's solve of 15 iterations on 32 by 32
+//   When its distances are taken from solves of 15 iterations, and from solves of 16
+//   Then the first of them is 0 for 15 and far more than a rounding makes for 16
+TEST(Solve, TheDistancesAreThoseOfTheIterationsTheSolveTook) {
+    // Given
+    const std::vector<float> x = conjugate(1024, kSolveSteps - 1);
+    // When
+    const std::vector<bench::Distance> same = bench::ulpsFromEach(1024, x, kSolveSteps - 1);
+    const std::vector<bench::Distance> another = bench::ulpsFromEach(1024, x, kSolveSteps);
+    // Then
+    EXPECT_EQ(same[0].ulps, 0u);
+    EXPECT_GT(another[0].ulps, 1000u);
+}
+
+// Scenario: the distances are said a line a rounding
+//   Given the distances of a solve over 1024 elements from two roundings: 0 and 3
+//   When they are said
+//   Then the first line names the solve and each of the others a rounding and its distance
+TEST(Solve, TheDistancesAreSaidALineARounding) {
+    // Given
+    const std::vector<bench::Distance> distances = {{"every operation rounded", 0}, {"fused updates", 3}};
+    // When
+    const std::string said = bench::saidOfEach(1024, kSolveSteps, distances);
+    // Then
+    EXPECT_EQ(said,
+              "cg over 1024 after 16 iterations, in ulps of the largest element from a CPU's with\n"
+              "  every operation rounded: 0\n"
+              "  fused updates: 3");
+}
+
 // Scenario: an iteration too many or too few is far outside what is allowed
 //   Given solves on grids of 32 by 32 and of 256 by 256
 //   When a solve of 15 or of 17 iterations is judged as one of 16, by either solver
@@ -581,6 +684,17 @@ TEST(Solve, UnknownsThatAreNoSquareDie) {
     EXPECT_DEATH((void)bench::sideOf(n), "the unknowns of a solve are a square grid");
     EXPECT_DEATH((void)relaxed(n, 1), "the unknowns of a solve are a square grid");
     EXPECT_DEATH((void)conjugate(n, 1), "the unknowns of a solve are a square grid");
+}
+
+// Scenario: a solution of another size has no distance from the roundings
+//   Given 1023 numbers offered as the solution of 1024 unknowns
+//   When their distances from the roundings are asked for
+//   Then the program dies on the assertion
+TEST(Solve, ASolutionOfAnotherSizeHasNoDistanceFromTheRoundings) {
+    // Given
+    const std::vector<float> x(1023, 0.0f);
+    // When / Then
+    EXPECT_DEATH((void)bench::ulpsFromEach(1024, x, 1), "a solution has an element for every unknown");
 }
 #endif
 
