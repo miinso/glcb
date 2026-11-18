@@ -1,6 +1,7 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 
 # Demo: a galaxy stepped by one kernel on WebGL2 (galaxy.h says what it shows).
 #
@@ -20,6 +21,31 @@ cc_library(
     deps = [
         "//glcb",
         "//glcb:kernel",
+    ],
+)
+
+# Sorting with a network of compares, and the table of each key's run.
+cc_library(
+    name = "sort",
+    hdrs = ["sort.h"],
+    deps = ["//glcb:kernel"],
+)
+
+# What the case studies under studies/ took from reading, run on a real driver.
+cc_test(
+    name = "checks_test",
+    size = "medium",
+    srcs = ["checks_test.cc"],
+    copts = WARNINGS,
+    tags = ["real_gl"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":sort",
+        "//glcb",
+        "//glcb:angle",
+        "//glcb:kernel",
+        "//test/real_gl:headless",
+        "@googletest//:gtest_main",
     ],
 )
 
