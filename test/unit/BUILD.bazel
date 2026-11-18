@@ -18,6 +18,7 @@ UNITS = {
     "arena_test": "//glcb:arena",
     "cache_test": "//glcb:cache",
     "cached_test": "//glcb:cached",
+    "eigen_solve_test": "//bench:eigen_solve",
     "ext_names_test": "//glcb:ext_names",
     "hash_test": "//glcb:hash",
     "kernel_test": "//glcb:kernel",
