@@ -266,7 +266,9 @@ TEST_F(Solvers, AnIterationIsTakenApartOperationByOperation) {
     ASSERT_TRUE(probe.ok()) << probe.why;
     // Then
     EXPECT_EQ(probe.n, 65536u);
-    EXPECT_EQ(probe.applyOff, 0u);
+    EXPECT_EQ(probe.apply.count, 65536u);
+    EXPECT_EQ(probe.apply.open, 0u);
+    EXPECT_EQ(probe.apply.neither, 0u);
     for (const bench::Choice* dot : {&probe.pq, &probe.rr}) {
         EXPECT_EQ(dot->count, 1024u);
         EXPECT_GT(dot->open, 102u);

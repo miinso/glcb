@@ -310,7 +310,7 @@ inline std::string miscopied(const glcb::Device& dev, const SolveStage& s, uint6
 //                  gets right: the product rounded and then added, or fused
 struct Probe {
     uint32_t n = 0;
-    size_t applyOff = 0;  // elements of A p that are not the CPU's
+    Choice apply;         // A p, which has one candidate: `neither` of its `count` are not the CPU's
     Choice pq, rr;        // the windows of the two dot products: rounded or fused
     Choice quotient;      // rounded or by the reciprocal
     Choice xUpdate, rUpdate, pUpdate;  // x + alpha p, r - alpha q, r + beta p: rounded or fused
@@ -427,7 +427,7 @@ inline Probe probe(glcb::Device& dev, uint32_t n) {
         first[i] = 4.0f * p[i] - around.l - around.r - around.d - around.u;
     }
     second = first;
-    found.applyOff = chosen(applied).neither;
+    found.apply = chosen(applied);
     const auto windowsChosen = [&](glcb::ArrayId sums, const std::vector<float>& a, const std::vector<float>& b) {
         std::vector<float> rounded(windows, 0.0f), fused(windows, 0.0f);
         for (uint32_t i = 0; i < n; ++i) {
@@ -460,7 +460,7 @@ inline Probe probe(glcb::Device& dev, uint32_t n) {
 
 // What a probe found, a line an operation.
 inline std::string said(const Probe& found) {
-    return "A p: " + std::to_string(found.applyOff) + " of " + std::to_string(found.n) +
+    return "A p: " + std::to_string(found.apply.neither) + " of " + std::to_string(found.apply.count) +
            " elements are not the CPU's\n" + said("p.q by 64", found.pq, "rounded", "fused") + "\n" +
            said("r.r by 64", found.rr, "rounded", "fused") + "\n" +
            said("a / b", found.quotient, "rounded", "by the reciprocal") + "\n" +
