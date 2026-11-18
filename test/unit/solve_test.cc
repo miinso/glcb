@@ -520,6 +520,52 @@ TEST(Solve, ASolveCopiesNothingAndIsHeldToThat) {
     }
 }
 
+// Scenario: a run is held to the solves its steps make
+//   Given a tally of four elements that each restart of a solve adds 1 to, standing at 3 everywhere
+//   When it is judged for 48 steps, which are 3 solves of 16, and for 64
+//   Then 48 is right, and for 64 the first element is named with both counts and the steps
+TEST(Solve, ARunIsHeldToTheSolvesItsStepsMake) {
+    // Given
+    const std::vector<uint32_t> tally = {3, 3, 3, 3};
+    // When
+    const std::string ran = bench::mistallied(tally, 4, 48, 0);
+    const std::string claimed = bench::mistallied(tally, 4, 64, 0);
+    // Then
+    EXPECT_EQ(ran, "");
+    EXPECT_EQ(claimed, "over 64 steps element 0 of the tally counts 3 solves, not 4");
+}
+
+// Scenario: one element of the tally that missed a restart is found
+//   Given a tally at 3 but for its last element, which stands at 2
+//   When it is judged for 48 steps, and judged for 48 expecting a solve more
+//   Then the last element is named, and expecting one more names the first
+TEST(Solve, OneElementOfTheTallyThatMissedARestartIsFound) {
+    // Given
+    const std::vector<uint32_t> tally = {3, 3, 3, 2};
+    // When
+    const std::string missed = bench::mistallied(tally, 4, 48, 0);
+    const std::string oneMore = bench::mistallied(tally, 4, 48, 1);
+    // Then
+    EXPECT_EQ(missed, "over 48 steps element 3 of the tally counts 2 solves, not 3");
+    EXPECT_EQ(oneMore, "over 48 steps element 0 of the tally counts 3 solves, not 4");
+}
+
+// Scenario: steps that are no whole number of solves are not a run
+//   Given a tally at 3
+//   When it is judged for 40 steps, which a time would be divided by though only solves of 16 are ever run
+//   Then that is said, whatever the tally holds
+//   And a tally of another size than the grid is said to be one
+TEST(Solve, StepsThatAreNoWholeSolvesAreNotARun) {
+    // Given
+    const std::vector<uint32_t> tally = {3, 3, 3, 3};
+    // When
+    const std::string ragged = bench::mistallied(tally, 4, 40, 0);
+    const std::string resized = bench::mistallied(tally, 9, 48, 0);
+    // Then
+    EXPECT_EQ(ragged, "40 steps are no whole number of solves of 16");
+    EXPECT_EQ(resized, "the tally holds 4 elements, not 9");
+}
+
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 // Scenario: a number of unknowns that is no square is a contract violation
 //   Given 1000 elements, which no square grid has

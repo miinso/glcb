@@ -96,6 +96,36 @@ cc_test(
     ],
 )
 
+# The solve stories on a device, for the program and the page alike.
+cc_library(
+    name = "solvers",
+    hdrs = ["solvers.h"],
+    deps = [
+        ":solve",
+        ":stories",
+        "//glcb",
+        "//glcb:kernel",
+    ],
+)
+
+# The solve stories on the real driver: Jacobi to the bit, conjugate gradients
+# against the CPU's, the restart between solves, and the copies.
+cc_test(
+    name = "solvers_test",
+    size = "small",
+    srcs = ["solvers_test.cc"],
+    copts = WARNINGS,
+    tags = ["real_gl"],
+    target_compatible_with = LINUX,
+    deps = [
+        ":solve",
+        ":solvers",
+        "//glcb:angle",
+        "//test/real_gl:headless",
+        "@googletest//:gtest_main",
+    ],
+)
+
 cc_binary(
     name = "dispatch_bench",
     testonly = True,
@@ -103,6 +133,7 @@ cc_binary(
     copts = WARNINGS,
     target_compatible_with = ANGLE_HOSTS,
     deps = [
+        ":solvers",
         ":stories",
         "//glcb:angle",
         "//test/real_gl:headless",

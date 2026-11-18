@@ -1,0 +1,270 @@
+// Feature: the solve stories on a real GLES 3.0 driver with WebGL2's rules
+// on. A Poisson problem is taken through Jacobi steps and through conjugate
+// gradient iterations whose vectors and scalars all stay on the device: the
+// dot products are reductions, and their one-element results are gathered by
+// the kernels that need them. What the device leaves is held against the
+// CPU's solve (bench/solve.h).
+#include "bench/solvers.h"
+
+#include "bench/solve.h"
+#include "glcb/angle.h"
+#include "test/real_gl/headless.h"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+using bench::kSolveSteps;
+using bench::Solver;
+
+// How many elements of the two do not have the same bits.
+size_t differing(const std::vector<float>& got, const std::vector<float>& want) {
+    if (got.size() != want.size()) return std::max(got.size(), want.size());
+    size_t wrong = 0;
+    for (size_t i = 0; i < want.size(); ++i) wrong += std::memcmp(&got[i], &want[i], sizeof(float)) != 0;
+    return wrong;
+}
+
+// The largest |b - A x| over the grid, in doubles: infinite if an element of
+// x is not a number, which no comparison would notice.
+double residual(const std::vector<float>& x) {
+    const uint32_t n = uint32_t(x.size()), side = bench::sideOf(n);
+    double worst = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!std::isfinite(x[i])) return std::numeric_limits<double>::infinity();
+        const uint32_t col = i % side, row = i / side;
+        double ax = 4.0 * double(x[i]);
+        if (col > 0) ax -= double(x[i - 1]);
+        if (col < side - 1) ax -= double(x[i + 1]);
+        if (row > 0) ax -= double(x[i - side]);
+        if (row < side - 1) ax -= double(x[i + side]);
+        worst = std::max(worst, std::fabs(double(bench::rightHandSide(i)) - ax));
+    }
+    return worst;
+}
+
+class Solvers : public ::testing::Test {
+protected:
+    void SetUp() override {
+        ASSERT_TRUE(context_.ok()) << context_.error();
+        ASSERT_TRUE(dev_.profile().floatTargets);
+    }
+    // `solves` solves of the stage, submitted in one pass, after `done` that it has run before.
+    void solve(const bench::SolveStage& stage, uint32_t solves, uint32_t done = 0) {
+        glcb::CommandBuffer cb(dev_.caps().uboAlign);
+        bench::record(cb, stage, done, solves);
+        submit(cb);
+    }
+    void submit(const glcb::CommandBuffer& cb) {
+        glcb::PassDesc pass;
+        pass.raster = false;
+        dev_.submit(pass, cb);
+    }
+    realgl::Headless context_{/*webglCompatible=*/true, 64, 64};
+    glcb::Device dev_{glcb::angle::api([](const char* name) { return eglGetProcAddress(name); })};
+};
+
+// Scenario: a solve by Jacobi on the device is the CPU's, to the bit
+//   Given a Poisson problem on a grid of 128 by 128, its right-hand side in no pattern
+//   When one solve is submitted: x set to zero, then 16 steps as one repeated dispatch between two arrays
+//   Then every element of x has the bits of the same 16 steps on the CPU, and the solve is judged right
+//   And no gathered array was copied, and the driver raised no error
+TEST_F(Solvers, ASolveByJacobiIsTheCpusToTheBit) {
+    // Given
+    const uint32_t n = 128 * 128;
+    const bench::SolveStage stage = bench::solveStage(dev_, Solver::Relax, n);
+    ASSERT_TRUE(stage.ok()) << stage.why;
+    // When
+    solve(stage, 1);
+    const std::vector<float> x = bench::solution(dev_, stage);
+    // Then
+    EXPECT_EQ(differing(x, bench::relaxed(n, kSolveSteps)), 0u) << "of " << n << " elements";
+    EXPECT_EQ(bench::judgeSolve(dev_, stage, 0).wrong, "");
+    EXPECT_EQ(dev_.gatherCopies(), 0u);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: a solve by conjugate gradients on the device follows the CPU's
+//   Given the same problem on a grid of 128 by 128
+//   When one solve is submitted in one pass: x, r and p set from b, then 16 iterations, their dot products
+//     reduced on the device and their scalars gathered from the one element each reduction ends in
+//   Then every element of x has the bits of the CPU's x after 16 iterations of the same arithmetic,
+//     in which a product is rounded to a float before it is added, as this tier's driver does
+//   And the solve is judged right, with nothing off
+//   And nothing was copied between a buffer and a texture on the way, and the driver raised no error
+TEST_F(Solvers, ASolveByConjugateGradientsFollowsTheCpus) {
+    // Given
+    const uint32_t n = 128 * 128;
+    const bench::SolveStage stage = bench::solveStage(dev_, Solver::Cg, n);
+    ASSERT_TRUE(stage.ok()) << stage.why;
+    // When
+    solve(stage, 1);
+    const std::vector<float> x = bench::solution(dev_, stage);
+    // Then
+    EXPECT_EQ(differing(x, bench::conjugate(n, kSolveSteps)), 0u) << "of " << n << " elements";
+    const bench::Drift drift = bench::judgeSolve(dev_, stage, 0);
+    EXPECT_EQ(drift.wrong, "");
+    EXPECT_EQ(drift.off, 0u);
+    EXPECT_EQ(dev_.gatherCopies(), 0u);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: every solve of a run starts again from zero
+//   Given either solver on a grid of 32 by 32
+//   When three solves are submitted in one pass
+//   Then x is what one solve leaves, to the bit: the second and third did not go on from the first
+TEST_F(Solvers, EverySolveOfARunStartsAgainFromZero) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const uint32_t n = 1024;
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, n);
+        ASSERT_TRUE(stage.ok()) << stage.why;
+        // When
+        solve(stage, 3);
+        const std::vector<float> x = bench::solution(dev_, stage);
+        // Then
+        EXPECT_EQ(differing(x, bench::solved(solver, n, kSolveSteps)), 0u) << bench::name(solver);
+        EXPECT_NE(differing(x, bench::solved(solver, n, 3 * kSolveSteps)), 0u) << bench::name(solver);
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
+// Scenario: a solve is held to the steps it took
+//   Given either solver on a grid of 32 by 32, after one solve
+//   When the solve is judged against a CPU that takes one step more
+//   Then it is wrong
+TEST_F(Solvers, ASolveIsHeldToTheStepsItTook) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, 1024);
+        ASSERT_TRUE(stage.ok()) << stage.why;
+        solve(stage, 1);
+        // When
+        const bench::Drift right = bench::judgeSolve(dev_, stage, 0);
+        const bench::Drift oneMore = bench::judgeSolve(dev_, stage, 1);
+        // Then
+        EXPECT_EQ(right.wrong, "") << bench::name(solver);
+        EXPECT_NE(oneMore.wrong, "") << bench::name(solver);
+    }
+}
+
+// Scenario: a run is held to the solves it took
+//   Given either solver on a grid of 32 by 32, after three solves in one pass: 48 steps
+//   When the run is judged for 48 steps, and for 64, and for 48 expecting a solve more
+//   Then 48 is right: every restart added 1 to every element of the tally
+//   And the other two name the tally's count, 3, and the 4 they expected
+TEST_F(Solvers, ARunIsHeldToTheSolvesItTook) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, 1024);
+        ASSERT_TRUE(stage.ok()) << stage.why;
+        solve(stage, 3);
+        // When
+        const std::string ran = bench::mistallied(dev_, stage, 3 * kSolveSteps, 0);
+        const std::string claimed = bench::mistallied(dev_, stage, 4 * kSolveSteps, 0);
+        const std::string oneMore = bench::mistallied(dev_, stage, 3 * kSolveSteps, 1);
+        // Then
+        EXPECT_EQ(ran, "") << bench::name(solver);
+        EXPECT_EQ(claimed, "over 64 steps element 0 of the tally counts 3 solves, not 4") << bench::name(solver);
+        EXPECT_EQ(oneMore, "over 48 steps element 0 of the tally counts 3 solves, not 4") << bench::name(solver);
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
+// Scenario: the solves of one pass carry on from those of the pass before
+//   Given either solver on a grid of 32 by 32, after one solve in a pass of its own
+//   When two more are submitted in a second pass, recorded as the second and third
+//   Then the tally counts three solves, and x is what one solve leaves
+TEST_F(Solvers, TheSolvesOfOnePassCarryOnFromThoseOfThePassBefore) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const uint32_t n = 1024;
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, n);
+        ASSERT_TRUE(stage.ok()) << stage.why;
+        solve(stage, 1);
+        // When
+        solve(stage, 2, /*done=*/1);
+        // Then
+        EXPECT_EQ(bench::mistallied(dev_, stage, 3 * kSolveSteps, 0), "") << bench::name(solver);
+        EXPECT_EQ(bench::judgeSolve(dev_, stage, 0).wrong, "") << bench::name(solver);
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
+// Scenario: a solve is held to the copies the device made, which are none
+//   Given either solver on a grid of 32 by 32, after two solves: 32 steps
+//   When its copies are judged, and then judged expecting one
+//   Then nothing is said at first
+//   And expecting one names the device's count: none
+TEST_F(Solvers, ASolveIsHeldToTheCopiesTheDeviceMade) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, 1024);
+        ASSERT_TRUE(stage.ok()) << stage.why;
+        solve(stage, 2);
+        // When
+        const std::string ran = bench::miscopied(dev_, stage, 2 * kSolveSteps, 0);
+        const std::string oneMore = bench::miscopied(dev_, stage, 2 * kSolveSteps, 1);
+        // Then
+        EXPECT_EQ(ran, "") << bench::name(solver);
+        EXPECT_EQ(oneMore, "over 32 steps the device copied a gathered array into its texture 0 times, not 1");
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
+// Scenario: conjugate gradients on the device solve the system
+//   Given a Poisson problem on a grid of 16 by 16
+//   When a restart and 40 iterations are submitted in one pass, and the same of Jacobi
+//   Then what conjugate gradients leave of b - A x, worked out in doubles on the CPU from the x read back,
+//     is nowhere more than a ten-thousandth
+//   And 40 steps of Jacobi from the same start leave a hundred times as much, though less than b itself
+TEST_F(Solvers, ConjugateGradientsOnTheDeviceSolveTheSystem) {
+    // Given
+    const uint32_t n = 256, steps = 40;
+    const bench::SolveStage cg = bench::solveStage(dev_, Solver::Cg, n);
+    const bench::SolveStage jacobi = bench::solveStage(dev_, Solver::Relax, n);
+    ASSERT_TRUE(cg.ok()) << cg.why;
+    ASSERT_TRUE(jacobi.ok()) << jacobi.why;
+    // When
+    glcb::CommandBuffer cb(dev_.caps().uboAlign);
+    for (const bench::SolveStage* stage : {&cg, &jacobi}) {
+        bench::recordRestart(cb, *stage, 0);
+        bench::recordSteps(cb, *stage, steps);
+    }
+    submit(cb);
+    const std::vector<float> x = bench::solution(dev_, cg);
+    const std::vector<float> relaxed = bench::solution(dev_, jacobi);
+    // Then
+    EXPECT_LE(residual(x), 1e-4);
+    EXPECT_GE(residual(relaxed), 100 * residual(x));
+    EXPECT_LT(residual(relaxed), residual(std::vector<float>(n, 0.0f)));
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: a solve over more elements than a texture holds is refused
+//   Given a grid with more elements than the largest texture of this device has texels
+//   When a stage is asked for either solver
+//   Then there is none, and why is said
+TEST_F(Solvers, ASolveOverMoreElementsThanATextureHoldsIsRefused) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const uint64_t side = uint64_t(dev_.caps().textureSize) + 1;
+        if (side * side > std::numeric_limits<uint32_t>::max()) GTEST_SKIP() << "no such grid in 32 bits";
+        // When
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, uint32_t(side * side));
+        // Then
+        EXPECT_FALSE(stage.ok());
+        EXPECT_NE(stage.why, "");
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
+}  // namespace
