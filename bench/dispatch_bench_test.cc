@@ -19,13 +19,15 @@ int run(const std::string& flags) {
 }  // namespace
 
 // Scenario: every benchmark runs and computes what it times
-//   Given the dispatch benchmarks, over buffers and over textures
+//   Given the dispatch benchmarks, over buffers and over textures, the solves with a part taken again
+//     at their smallest size only: the larger ones are the same rows over more elements, each with a
+//     reference solve of its own to wait for, and CI's windows job runs them all
 //   When each runs for one timed iteration
 //   Then the program exits with 0: the arrays hold what the steps add up to
 //     and the context reported no error
 TEST(DispatchBench, EveryBenchmarkComputesWhatItTimes) {
     // Given / When
-    const int status = run("");
+    const int status = run("--benchmark_filter='-cg/grid/again/.*/n:(65536|1048576|4194304)/'");
 
     // Then
     EXPECT_EQ(status, 0);
