@@ -158,3 +158,28 @@ cc_binary(
         "//test/real_gl:headless",
     ],
 )
+
+# Only ever built through :race_wasm.
+cc_binary(
+    name = "race_page",
+    srcs = ["race_page.cc"],
+    copts = WARNINGS + ["-Wno-dollar-in-identifier-extension"],
+    linkopts = [
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        "-sALLOW_MEMORY_GROWTH=1",
+    ],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = [":race"],
+)
+
+wasm_cc_binary(
+    name = "race_wasm",
+    cc_target = ":race_page",
+    outputs = [
+        "race_page.js",
+        "race_page.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
+)

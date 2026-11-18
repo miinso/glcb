@@ -14,7 +14,7 @@ glcb의 여러 면을 보여 줄 데모 후보 목록, 그리고 케이스 스�
 | saxpy | 한 줄짜리 커널, 같은 커널을 버퍼(transform feedback)와 텍스처 양쪽에서 실행, CPU와 ulp 비교 | 없음. 벤치의 `blend` 스토리와 거의 겹쳐 데모보다는 README 첫 예제감 |
 | Jacobi 반복 (2D Poisson/열) | 이웃 gather로 스텐실, `repeat`로 한 프레임에 수백 스텝, 복사 0회, 히트맵 | 잔차 노름을 내려면 reduction 필요 |
 | (P)CG | 내적을 gather 피라미드로 줄이기, α·β를 1원소 배열에 두고 다음 커널이 gather(리드백 없이 GPU 안에서만 순환), `x += αp`와 `r -= αAp`를 한 드로우로 퓨전 | reduction 헬퍼. float32뿐이라 수렴은 1e-6 근처까지 |
-| Jacobi vs CG 수렴 비교 | 위 둘을 같은 문제에 나란히: 잔차 곡선과 GPU ms | 잔차 스칼라 리드백 경로 |
+| Jacobi vs CG 수렴 비교 (스파이크 있음: `race.h`) | 위 둘을 같은 문제에 나란히: 잔차 곡선과 GPU ms. 벤치의 solve 스토리 커널(`bench/solvers.h`)을 그대로 쓰고, 잔차 `b - A x`는 이 페이지의 커널과 리덕션으로 원소 하나로 줄여 프레임마다 float 두 개만 읽는다 | 잔차 리드백이 동기 `readPixels`라 프레임마다 GPU를 기다린다(Chrome이 "GPU stall due to ReadPixels"라고 알린다). 커맨드 버퍼의 비동기 리드백은 RGBA8뿐 |
 | prefix sum / reduce / dot | `iter`를 쓰는 `repeat`(스텝 k가 `i - 2^iter`를 gather), 다른 데모의 부품 | 없음 |
 | bitonic 정렬 | scatter 없이 gather만으로 정렬, U32 키의 비트 단위 정확성 | 없음 (스파이크 있음: `sort.h`). 100만 쌍에 210패스, Radeon에서 약 100 ms |
 

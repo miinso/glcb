@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- Demo: //demo:race_wasm, one Poisson problem solved by Jacobi steps and by
+     conjugate gradient iterations side by side, with glcb kernels on this
+     browser's WebGL2. Serve the workspace root and open /demo/race.html;
+     ?side= sets the grid, ?report= makes it report to tools/wasm/page.js. -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>glcb: Jacobi against conjugate gradients on WebGL2</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #030308; overflow: hidden; }
+  #canvas { display: block; width: 100vw; height: calc(100vh - 190px); }
+  #curve { display: block; width: 100vw; height: 190px; }
+  .says { position: fixed; top: 10px; margin: 0; color: #cfd6ff; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace;
+          text-shadow: 0 0 4px #000; white-space: pre; pointer-events: none; }
+  #jacobi { left: 12px; }
+  #cg { left: calc(50vw + 12px); }
+  #sizes { position: fixed; right: 12px; top: 10px; font: 13px ui-monospace, Menlo, Consolas, monospace; }
+  #sizes a { color: #8fa2ff; margin-left: 14px; text-decoration: none; }
+  #sizes a:hover { color: #fff; }
+</style>
+<canvas id="canvas"></canvas>
+<canvas id="curve"></canvas>
+<pre class="says" id="jacobi">starting</pre>
+<pre class="says" id="cg"></pre>
+<div id="sizes">
+  <a href="?side=128">128</a><a href="?side=256">256</a><a href="?side=512">512</a><a href="?side=1024">1024 a side</a>
+</div>
+<script>
+  const canvas = document.getElementById("canvas"), curve = document.getElementById("curve");
+  const fit = () => {
+    canvas.width = canvas.clientWidth; canvas.height = canvas.clientHeight;
+    curve.width = curve.clientWidth; curve.height = curve.clientHeight;
+  };
+  fit();
+  addEventListener("resize", fit);
+
+  // The residuals so far: [steps, residual] of each solver.
+  let jacobi = [], cg = [], said = ["starting", ""];
+  function raceRestarts() { jacobi = []; cg = []; }
+  function racePoint(jacobiSteps, jacobiLeft, cgIterations, cgLeft) {
+    if (!jacobi.length || jacobi[jacobi.length - 1][0] !== jacobiSteps) jacobi.push([jacobiSteps, jacobiLeft]);
+    if (!cg.length || cg[cg.length - 1][0] !== cgIterations) cg.push([cgIterations, cgLeft]);
+    draw();
+  }
+  function raceSays(left, right) {
+    said = [left, right];
+    document.getElementById("jacobi").textContent = left;
+    document.getElementById("cg").textContent = right;
+  }
+  // Both axes are logarithms: steps from 1 to the most taken, the residual from 1 down to 1e-4 of |b|.
+  function draw() {
+    const g = curve.getContext("2d"), w = curve.width, h = curve.height, pad = 34;
+    g.clearRect(0, 0, w, h);
+    const most = Math.max(1000, jacobi.length ? jacobi[jacobi.length - 1][0] : 1);
+    const x = (steps) => pad + (w - 2 * pad) * Math.log10(Math.max(steps, 1)) / Math.log10(most);
+    const y = (left) => 12 + (h - 40) * Math.min(Math.max(-Math.log10(Math.max(left, 1e-30)), 0), 4) / 4;
+    g.font = "11px ui-monospace, Menlo, Consolas, monospace";
+    g.strokeStyle = "#1c2140"; g.fillStyle = "#6f7ab0"; g.lineWidth = 1;
+    for (let decade = 0; decade <= 4; ++decade) {
+      g.beginPath(); g.moveTo(pad, y(10 ** -decade)); g.lineTo(w - pad, y(10 ** -decade)); g.stroke();
+      g.fillText(decade ? "1e-" + decade : "1", 4, y(10 ** -decade) + 4);
+    }
+    for (let steps = 1; steps <= most; steps *= 10) {
+      g.beginPath(); g.moveTo(x(steps), 12); g.lineTo(x(steps), h - 28); g.stroke();
+      g.fillText(String(steps), x(steps) - 8, h - 12);
+    }
+    const caption = "the residual |b - A x| / |b| against the steps taken, both as logarithms";
+    g.fillText(caption, w - pad - g.measureText(caption).width - 8, 24);
+    const line = (points, colour) => {
+      g.strokeStyle = colour; g.lineWidth = 2; g.beginPath();
+      points.forEach(([steps, left], i) => (i ? g.lineTo(x(steps), y(left)) : g.moveTo(x(steps), y(left))));
+      g.stroke();
+    };
+    line(jacobi, "#5b8cff");
+    line(cg, "#ff9a3d");
+  }
+
+  window.onerror = (message) => raceSays("error: " + message, "");
+  canvas.addEventListener("webglcontextlost", () => raceSays("the WebGL context was lost", ""));
+  // ?report=8: after that many seconds, what the page says goes to the server
+  // that opened it (tools/wasm/page.js), under PASS if conjugate gradients
+  // are ahead of Jacobi.
+  const report = new URLSearchParams(location.search).get("report");
+  if (report) setTimeout(() => {
+    const gl = canvas.getContext("webgl2");
+    const info = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "no WebGL2 context";
+    const ahead = cg.length > 1 && jacobi.length > 1 && cg[cg.length - 1][1] < jacobi[jacobi.length - 1][1];
+    document.title = (ahead ? "PASS" : "FAIL") + " | " + canvas.width + "x" + canvas.height + " on " + renderer;
+    fetch("/result", { method: "POST", body: document.title + "\n" + said.join("\n") }).catch(() => {});
+  }, Number(report) * 1000);
+  var Module = { canvas };
+</script>
+<script src="../bazel-bin/demo/race_page.js"></script>
