@@ -346,27 +346,30 @@ TEST_F(Solvers, ADevicesSolveIsHeldAgainstEveryWayACpuMightRoundIt) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
-// Scenario: the solve that is held against the roundings is one solve from zero
-//   Given a device that has taken a solve on a grid of 32 by 32 before
-//   When another is held against the roundings
-//   Then it is still 0 from the CPU's that rounds every operation: nothing of the first is left in it
-//   And what was found is said in nine lines, the first naming the solve
-TEST_F(Solvers, TheSolveHeldAgainstTheRoundingsIsOneSolveFromZero) {
+// Scenario: what a solve was found to be from the roundings is said a line a rounding
+//   Given a solve on a grid of 32 by 32 held against the roundings, on a device that was asked once before
+//   When what was found is said
+//   Then there are nine lines: the first names the solve, the second the CPU's that rounds every operation, at 0
+//   And the last is the CPU's that takes all three other choices
+TEST_F(Solvers, WhatASolveIsFromTheRoundingsIsSaidALineARounding) {
     // Given
     const bench::Taken before = bench::taken(dev_, 1024);
     ASSERT_TRUE(before.ok()) << before.why;
-    // When
     const bench::Taken taken = bench::taken(dev_, 1024);
     ASSERT_TRUE(taken.ok()) << taken.why;
+    // When
     const std::string lines = bench::said(taken);
     // Then
-    EXPECT_EQ(taken.from[0].ulps, 0u);
     EXPECT_EQ(std::count(lines.begin(), lines.end(), '\n'), 8);
     EXPECT_EQ(lines.rfind("cg over 1024 after 16 iterations, in ulps of the largest element from a CPU's with\n"
                           "  every operation rounded: 0\n",
                           0),
               0u)
         << lines;
+    const std::string last = "\n  quotients by the reciprocal, fused updates, fused dot products: " +
+                             std::to_string(taken.from.back().ulps);
+    ASSERT_GE(lines.size(), last.size());
+    EXPECT_EQ(lines.compare(lines.size() - last.size(), last.size(), last), 0) << lines;
 }
 
 // Scenario: a solve over more elements than a texture holds is held against nothing
