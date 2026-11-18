@@ -30,6 +30,7 @@ WARNINGS = [
         "extensions_test",
         "program_test",
         "readback_test",
+        "reduce_test",
         "transform_feedback_test",
     ]
 ]

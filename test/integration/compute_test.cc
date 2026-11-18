@@ -22,6 +22,7 @@ using gltest::firstIndex;
 using gltest::inOrder;
 using gltest::js;
 using gltest::trace;
+using gltest::uploaded;
 
 const Type f32{Scalar::F32, 1}, vec3{Scalar::F32, 3}, vec4{Scalar::F32, 4};
 const Type u32{Scalar::U32, 1}, ivec2{Scalar::I32, 2};
@@ -112,21 +113,6 @@ Kernel twice() {
     return k;
 }
 
-// The bytes of the first upload of the frame's uniform buffer logged from `from` on.
-std::vector<int> uploaded(size_t from) {
-    std::vector<int> bytes;
-    const std::string open = "gl.bufferData(" + std::to_string(GL_UNIFORM_BUFFER) + ",new Uint8Array([";
-    const std::ptrdiff_t at = firstIndex(open, from);
-    if (at < 0) return bytes;
-    const std::string& line = g_log[size_t(at)];
-    for (size_t i = open.size(); i < line.size() && line[i] != ']'; ++i) {
-        if (line[i] == ',') continue;
-        size_t used = 0;
-        bytes.push_back(std::stoi(line.substr(i), &used));
-        i += used - 1;
-    }
-    return bytes;
-}
 // The four numbers of the launch that starts at byte `at` of an upload, each from its low byte.
 std::vector<int> launchAt(const std::vector<int>& bytes, size_t at) {
     if (at + 16 > bytes.size()) return {};

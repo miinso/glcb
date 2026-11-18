@@ -64,6 +64,11 @@
 // triangle drawn into the bind group's framebuffer, a fragment per element:
 // submit it in a pass with raster = false, which then leaves the canvas bound.
 //
+// A sum, or a dot product, is folded on the device and stays there
+// (reduce.h): its result is an array of one element for a kernel to gather.
+//   glcb::Reduction dot = dev.createReduction(f32, 64, {{"r", f32}, {"z", f32}}, "load_r(i) * load_z(i)", {{"r", r}, {"z", z}});
+//   cb.reduce(dot);                                    // a dispatch per stage; then gather dot.result at index 0
+//
 // Readback never waits for the GPU: the request copies into a staging buffer
 // and leaves a fence; a later submit fetches the bytes once it has signaled.
 //   cb.readBuffer(0, bufB, 0, bytes);                  // or cb.readPixels(slot, x, y, w, h)
@@ -93,6 +98,7 @@
 #include "program.h"
 #include "program_desc.h"
 #include "readback.h"
+#include "reduce.h"
 #include "ring.h"
 #include "stream.h"
 
@@ -238,6 +244,22 @@ using BindGroupId = uint32_t;
 struct Bind {
     const char* name;
     ArrayId array;
+};
+
+// A sum over an array that the device folds on its own: what
+// Device::createReduction made and CommandBuffer::reduce records. The stages
+// run in order, each a dispatch over `count` elements that folds a window of
+// the stage before into every one of them, and `result` is the array of one
+// element the last stage writes: a scalar for a later kernel to gather, with
+// nothing read back. A refused reduction has no stages and no result.
+struct Reduction {
+    struct Stage {
+        ComputePipelineId pipeline = 0;
+        BindGroupId group = 0;
+        uint32_t count = 0;
+    };
+    std::vector<Stage> stages;
+    ArrayId result = 0;
 };
 
 // ---------------------------------------------------------------- commands
@@ -395,6 +417,16 @@ public:
     // Either may come first; nothing is bound until a dispatch.
     void setComputePipeline(ComputePipelineId id) { push(Op::SetComputePipeline, cmd::SetComputePipeline{id}); }
     void setBindGroup(BindGroupId id) { push(Op::SetBindGroup, cmd::SetBindGroup{id}); }
+    // Runs the stages of a reduction, a dispatch each, and leaves the last
+    // stage's pipeline and bind group set. Its result is then the sum of the
+    // terms as they are when the commands run.
+    void reduce(const Reduction& r) {
+        for (const Reduction::Stage& stage : r.stages) {
+            setComputePipeline(stage.pipeline);
+            setBindGroup(stage.group);
+            dispatch(stage.count, 1);
+        }
+    }
     // Runs the pipeline's kernels over x * y elements, gid counting along the
     // rows of x. `params` are the parameter structs of the kernels that have
     // parameters, in the program's order, each laid out as std140 does.
@@ -719,6 +751,52 @@ public:
         return createBindGroup(pipeline, in, out, std::vector<Bind>{}, why);
     }
 
+    // A sum the device folds on its own, of `term` over the elements of the
+    // first array `gather` names. `term` is a GLSL expression of `type` for
+    // element `i`, which loads from the arrays `gather` names as a kernel's
+    // body does (load_x(i)), and `from` binds those names: load_x(i) sums x,
+    // load_x(i) * load_y(i) is a dot product.
+    //
+    // The device makes the stages of reduce::stages, each with an array in a
+    // texture and a bind group: the first folds `window` terms into every
+    // element it writes, a later one `window` elements of the stage before.
+    // CommandBuffer::reduce records them. The sum is the one reduce::folded
+    // gives: the same terms, added in the same order.
+    //
+    // Refused, with the reason in `why`, unless every name is bound to an
+    // array of its type that fits a texture, and the stages can be planned,
+    // built and drawn into on this context: a sum of floats takes
+    // EXT_color_buffer_float.
+    [[nodiscard]] Reduction createReduction(kernel::Type type, uint32_t window, const std::vector<kernel::Var>& gather,
+                                            const std::string& term, const std::vector<Bind>& from,
+                                            std::string* why = nullptr) {
+        const kernel::Kernel first = reduce::stage("terms", type, gather, term, window);
+        const kernel::Kernel later = reduce::sumStage("parts", type, window);
+        kernel::Layout textures;
+        textures.out = {kernel::Home::Texture};
+        std::vector<ArrayId> terms;
+        std::string reason = resolve(gather, from, "gathers", terms);
+        if (reason.empty()) reason = unheld(gather, terms);
+        std::vector<uint32_t> counts;
+        if (reason.empty()) counts = reduce::stages(arrays_[terms[0]].count, window);
+
+        Reduction made;
+        ComputePipelineId pipeline = 0;
+        for (size_t s = 0; s < counts.size(); ++s) {
+            if (s < 2) pipeline = createComputePipeline(kernel::Program{{s == 0 ? &first : &later}}, textures, &reason);
+            if (!pipeline) break;
+            const ArrayId sum = createArray(type, counts[s], nullptr, kernel::Home::Texture);
+            const std::vector<Bind> part{{"part", made.result}};
+            const BindGroupId group = createBindGroup(pipeline, {}, {{"sum", sum}}, s == 0 ? from : part, &reason);
+            if (!group) break;
+            made.stages.push_back({pipeline, group, counts[s]});
+            made.result = sum;
+        }
+        if (!counts.empty() && made.stages.size() == counts.size()) return made;
+        if (why) *why = reason;
+        return {};
+    }
+
     // Clip-space depth in [0,1] instead of [-1,1]: what reverse-Z needs.
     // Returns false (and changes nothing) without EXT_clip_control.
     bool setDepthZeroToOne(bool on) {
@@ -890,13 +968,19 @@ private:
                 reason = p.arrays.out[j].name +
                          " is written into an array the same dispatch reads; write to a second array and swap";
         if (reason.empty() && p.grid) reason = unfit(p, ins, outs, gathers);
-        for (size_t u = 0; reason.empty() && u < gathers.size(); ++u)
-            if (arrays_[gathers[u]].fold.width == 0)
-                reason = p.gathers[u].name + " is bound to an array of " + std::to_string(arrays_[gathers[u]].count) +
-                         " elements and a texture of this context holds " +
-                         std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
+        if (reason.empty()) reason = unheld(p.gathers, gathers);
         return reason;
     }  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
+    // Why a gathered array has no texture to be read from, or "": one in a
+    // buffer may hold more elements than a texture of this context.
+    std::string unheld(const std::vector<kernel::Var>& names, const std::vector<ArrayId>& ids) const {
+        for (size_t u = 0; u < ids.size(); ++u)
+            if (arrays_[ids[u]].fold.width == 0)
+                return names[u].name + " is bound to an array of " + std::to_string(arrays_[ids[u]].count) +
+                       " elements and a texture of this context holds " +
+                       std::to_string(uint64_t(caps_.textureSize) * caps_.textureSize);
+        return "";
+    }
     // Why an array bound to one of `names` does not live where the program
     // was planned to have its arrays (in textures if `grid`, else in buffers), or "".
     std::string misplaced(const std::vector<kernel::Var>& names, const std::vector<ArrayId>& ids, bool grid,
