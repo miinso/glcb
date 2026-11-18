@@ -152,6 +152,25 @@ cc_library(
     ],
 )
 
+# The race on the real driver: its residuals against the CPU's, the solvers,
+# the restart and the picture.
+cc_test(
+    name = "race_test",
+    size = "medium",
+    srcs = ["race_test.cc"],
+    copts = WARNINGS,
+    tags = ["real_gl"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":race",
+        ":race_problem",
+        "//glcb",
+        "//glcb:angle",
+        "//test/real_gl:headless",
+        "@googletest//:gtest_main",
+    ],
+)
+
 # The same header on a native context: says how the residuals fall and writes
 # a frame as a picture.
 #

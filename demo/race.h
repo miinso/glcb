@@ -13,10 +13,11 @@
 //
 // The problem is the benchmark's (4 on the diagonal, -1 for each neighbour,
 // zero beyond the edge of a square grid); the right-hand side is a few
-// charges, so that x is a picture: the potential around them.
+// charges (race_problem.h), so that x is a picture: the potential around them.
 #pragma once
 
 #include "bench/solvers.h"
+#include "demo/race_problem.h"
 #include "glcb/glcb.h"
 #include "glcb/kernel.h"
 
@@ -26,27 +27,6 @@
 #include <vector>
 
 namespace race {
-
-// The right-hand side: discs of +1 and of -1 on a grid of `side` by `side`.
-inline std::vector<float> charges(uint32_t side) {
-    struct Charge {
-        float x, y, radius, value;
-    };
-    // As much charge above zero as below, so the potential is of both colours.
-    const Charge all[] = {{0.30f, 0.34f, 0.040f, 1.0f},
-                          {0.70f, 0.28f, 0.035f, -1.0f},
-                          {0.60f, 0.72f, 0.035f, 1.0f},
-                          {0.24f, 0.76f, 0.030f, -1.0f},
-                          {0.50f, 0.50f, 0.026f, -1.0f}};
-    std::vector<float> b(size_t(side) * side, 0.0f);
-    for (uint32_t row = 0; row < side; ++row)
-        for (uint32_t col = 0; col < side; ++col)
-            for (const Charge& c : all) {
-                const float dx = (float(col) + 0.5f) / float(side) - c.x, dy = (float(row) + 0.5f) / float(side) - c.y;
-                if (dx * dx + dy * dy < c.radius * c.radius) b[size_t(row) * side + col] = c.value;
-            }
-    return b;
-}
 
 // What the picture's draw reads from the uniform block View.
 struct View {
@@ -109,11 +89,7 @@ public:
         };
         const auto array = [&](const float* data) { return dev.createArray(f32, n_, data, Home::Texture, &why_); };
 
-        const std::vector<float> rhs = charges(side);
-        double bb = 0.0;
-        for (const float v : rhs) bb += double(v) * double(v);
-        normOfB_ = std::sqrt(bb);
-        b_ = array(rhs.data());
+        // An array that cannot be made says so before a right-hand side of that size is laid out.
         q_ = array(nullptr);
         for (int f = 0; f < 2; ++f) {
             jacobi_[f] = array(nullptr);
@@ -122,7 +98,15 @@ public:
             p_[f] = array(nullptr);
             left_[f] = array(nullptr);
         }
-        if (!b_ || !q_ || !left_[1]) return;
+        if (!q_ || !left_[1]) return;
+        const std::vector<float> rhs = charges(side);
+        normOfB_ = normOf(rhs);
+        if (normOfB_ == 0.0) {
+            why_ = "a grid of " + std::to_string(side) + " by " + std::to_string(side) + " is too coarse to hold the charges";
+            return;
+        }
+        b_ = array(rhs.data());
+        if (!b_) return;
 
         // The benchmark's kernels, and three of this page's: the two starts
         // and the residual.
@@ -258,6 +242,14 @@ public:
     [[nodiscard]] double residual(int which) const {
         return std::sqrt(double(bench::first<float>(dev_, leftOver_[which].result, 1))) / normOfB_;
     }
+
+    // x as the steps recorded so far leave it, of Jacobi (0) or of conjugate
+    // gradients (1), and b - A x as the last recordResiduals() left it. Both
+    // wait for the GPU and leave the framebuffer unbound, as residual() does.
+    [[nodiscard]] std::vector<float> x(int which) const {
+        return bench::all<float>(dev_, which == 0 ? jacobi_[0] : x_[0], n_);
+    }
+    [[nodiscard]] std::vector<float> leftOver(int which) const { return bench::all<float>(dev_, left_[which], n_); }
 
     // Jacobi's x on the left, the conjugate gradients' on the right.
     void recordDraw(glcb::CommandBuffer& cb, int width, int height, float brightest) {
