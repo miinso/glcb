@@ -178,10 +178,8 @@ public:
     [[nodiscard]] uint32_t n() const { return n_; }
     // x without its border, counted along its rows.
     [[nodiscard]] std::vector<float> values() const {
-        std::vector<float> x(n_);
-        for (Eigen::Index row = 0; row < side_; ++row)
-            for (Eigen::Index col = 0; col < side_; ++col) x[size_t(row * side_ + col)] = x_(row + 1, col + 1);
-        return x;
+        const Grid inside = x_.block(1, 1, side_, side_);
+        return std::vector<float>(inside.data(), inside.data() + inside.size());
     }
     [[nodiscard]] uint32_t allowed() const { return solver_ == Solver::Relax ? 0 : kCgUlpsOfLargest; }
     [[nodiscard]] uint64_t steps() const { return steps_; }
