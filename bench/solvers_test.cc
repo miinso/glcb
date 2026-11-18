@@ -220,6 +220,63 @@ TEST_F(Solvers, ASolveIsHeldToTheCopiesTheDeviceMade) {
     }
 }
 
+// Scenario: a part of an iteration taken again leaves the solve as it was, and is drawn
+//   Given conjugate gradients on a grid of 64 by 64, after one plain solve
+//   When another solve is submitted for each of the five parts, that part taken twice more in every iteration
+//   Then every such solve leaves the bits of the plain one in x
+//   And the device drew the plain solve's dispatches and the part's own, 32 times
+//   And the run is judged to have drawn what it called for, and the driver raised no error
+TEST_F(Solvers, APartTakenAgainLeavesTheSolveAsItWasAndIsDrawn) {
+    // Given
+    const uint32_t n = 64 * 64;
+    const bench::SolveStage stage = bench::solveStage(dev_, Solver::Cg, n);
+    ASSERT_TRUE(stage.ok()) << stage.why;
+    solve(stage, 1);
+    const std::vector<float> plain = bench::solution(dev_, stage);
+    const uint64_t aSolve = dev_.dispatches();
+    ASSERT_EQ(aSolve, bench::draws(Solver::Cg, n, kSolveSteps));
+    uint32_t done = 1;
+    for (const bench::Part part : bench::kParts) {
+        // When
+        const bench::Again again{part, 2};
+        const uint64_t before = dev_.dispatches();
+        glcb::CommandBuffer cb(dev_.caps().uboAlign);
+        bench::record(cb, stage, done++, 1, again);
+        submit(cb);
+        const std::vector<float> x = bench::solution(dev_, stage);
+        dev_.invalidate();
+        // Then
+        EXPECT_EQ(differing(x, plain), 0u) << bench::name(part);
+        EXPECT_EQ(dev_.dispatches() - before, aSolve + 32u * bench::draws(part, n)) << bench::name(part);
+        EXPECT_EQ(dev_.dispatches() - before, bench::draws(Solver::Cg, n, kSolveSteps, again)) << bench::name(part);
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
+// Scenario: a run is held to the dispatches the device drew
+//   Given either solver on a grid of 32 by 32, after two solves: 32 steps
+//   When its dispatches are judged, and then judged expecting one more
+//   Then nothing is said at first
+//   And expecting one more names both counts: 34 and 35 for Jacobi, 230 and 231 for conjugate gradients
+TEST_F(Solvers, ARunIsHeldToTheDispatchesTheDeviceDrew) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        const uint64_t before = dev_.dispatches();
+        const bench::SolveStage stage = bench::solveStage(dev_, solver, 1024);
+        ASSERT_TRUE(stage.ok()) << stage.why;
+        solve(stage, 2);
+        // When
+        const uint64_t drew = dev_.dispatches() - before;
+        const std::string ran = bench::misdrawn(solver, 1024, 2 * kSolveSteps, drew, bench::Again{}, 0);
+        const std::string oneMore = bench::misdrawn(solver, 1024, 2 * kSolveSteps, drew, bench::Again{}, 1);
+        // Then
+        EXPECT_EQ(ran, "") << bench::name(solver);
+        EXPECT_EQ(oneMore, solver == Solver::Relax ? "over 32 steps the device drew 34 dispatches, not 35"
+                                                   : "over 32 steps the device drew 230 dispatches, not 231");
+        EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    }
+}
+
 // Scenario: conjugate gradients on the device solve the system
 //   Given a Poisson problem on a grid of 16 by 16
 //   When a restart and 40 iterations are submitted in one pass, and the same of Jacobi
