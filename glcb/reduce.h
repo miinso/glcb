@@ -28,13 +28,11 @@ namespace reduce {
 // one element holds zero.
 inline std::vector<uint32_t> stages(uint32_t count, uint32_t window) {
     assert(window >= 2 && "a window folds at least two terms into one");
-    std::vector<uint32_t> left;
-    do {
-        count = std::max(1u, count / window + (count % window != 0));
-        left.push_back(count);
-    } while (count > 1);
+    const auto fold = [window](uint32_t terms) { return std::max(1u, terms / window + (terms % window != 0)); };
+    std::vector<uint32_t> left{fold(count)};
+    while (left.back() > 1) left.push_back(fold(left.back()));
     return left;
-}
+}  // LCOV_EXCL_LINE: gcov puts only the unwind cleanup on this brace
 
 // One stage as a kernel. It reads no array of its own: element g of the
 // launch is the sum, for k from 0 to window - 1, of `term` at i = g * window
