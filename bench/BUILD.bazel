@@ -110,6 +110,7 @@ cc_library(
     name = "solvers",
     hdrs = ["solvers.h"],
     deps = [
+        ":rounding",
         ":solve",
         ":stories",
         "//glcb",

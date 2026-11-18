@@ -249,6 +249,81 @@ TEST_F(Solvers, ConjugateGradientsOnTheDeviceSolveTheSystem) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
+// Scenario: an iteration of conjugate gradients is taken apart, operation by operation
+//   Given a device, and arrays of 65536 numbers in no pattern
+//   When each operation of an iteration is run once by the kernels of the solve and held against the CPU's:
+//     A p, the two dot products, a division an element, and the three updates with an alpha and a beta
+//     whose quotients are exact
+//   Then on this tier's driver A p is the CPU's everywhere
+//   And every window of 64 of both dot products is the sum of rounded products, where more than a tenth
+//     would show fused ones
+//   And every quotient is the rounded one, where more than a tenth would show a product by the reciprocal
+//   And every update is the rounded product added, where more than a tenth would show a fused one
+//   And the driver raised no error
+TEST_F(Solvers, AnIterationIsTakenApartOperationByOperation) {
+    // Given / When
+    const bench::Probe probe = bench::probe(dev_, 65536);
+    ASSERT_TRUE(probe.ok()) << probe.why;
+    // Then
+    EXPECT_EQ(probe.n, 65536u);
+    EXPECT_EQ(probe.applyOff, 0u);
+    for (const bench::Choice* dot : {&probe.pq, &probe.rr}) {
+        EXPECT_EQ(dot->count, 1024u);
+        EXPECT_GT(dot->open, 102u);
+        EXPECT_EQ(dot->first, dot->open);
+        EXPECT_EQ(dot->second, 0u);
+        EXPECT_EQ(dot->neither, 0u);
+    }
+    for (const bench::Choice* each : {&probe.quotient, &probe.xUpdate, &probe.rUpdate, &probe.pUpdate}) {
+        EXPECT_EQ(each->count, 65536u);
+        EXPECT_GT(each->open, 6553u);
+        EXPECT_EQ(each->first, each->open);
+        EXPECT_EQ(each->second, 0u);
+        EXPECT_EQ(each->neither, 0u);
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: what the probe found is said a line an operation
+//   Given the probe of this tier's driver
+//   When it is said
+//   Then there are seven lines, the first of A p and the last of the direction's update,
+//     each naming its operation and what the elements that can tell chose
+TEST_F(Solvers, WhatTheProbeFoundIsSaidALineAnOperation) {
+    // Given
+    const bench::Probe probe = bench::probe(dev_, 65536);
+    ASSERT_TRUE(probe.ok()) << probe.why;
+    // When
+    const std::string lines = bench::said(probe);
+    // Then
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), '\n'), 6);
+    EXPECT_EQ(lines.rfind("A p: 0 of 65536 elements are not the CPU's\n", 0), 0u) << lines;
+    EXPECT_NE(lines.find("\np.q by 64: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nr.r by 64: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find(" of 1024 that can tell\n"), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\na / b: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find(" rounded, 0 by the reciprocal of the "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nx + alpha p: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nr - alpha q: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nr + beta p: "), std::string::npos) << lines;
+    EXPECT_EQ(lines.find("neither"), std::string::npos) << lines;
+}
+
+// Scenario: a probe over more elements than a texture holds is refused
+//   Given a grid with more elements than the largest texture of this device has texels
+//   When the probe is asked for
+//   Then there is none, and why is said
+TEST_F(Solvers, AProbeOverMoreElementsThanATextureHoldsIsRefused) {
+    // Given
+    const uint64_t side = uint64_t(dev_.caps().textureSize) + 1;
+    if (side * side > std::numeric_limits<uint32_t>::max()) GTEST_SKIP() << "no such grid in 32 bits";
+    // When
+    const bench::Probe probe = bench::probe(dev_, uint32_t(side * side));
+    // Then
+    EXPECT_FALSE(probe.ok());
+    EXPECT_NE(probe.why, "");
+}
+
 // Scenario: a solve over more elements than a texture holds is refused
 //   Given a grid with more elements than the largest texture of this device has texels
 //   When a stage is asked for either solver
