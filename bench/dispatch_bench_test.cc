@@ -19,13 +19,15 @@ int run(const std::string& flags) {
 }  // namespace
 
 // Scenario: every benchmark runs and computes what it times
-//   Given the dispatch benchmarks, over buffers and over textures
+//   Given the dispatch benchmarks, over buffers and over textures, the solves with a part taken again
+//     at their smallest size only: the larger ones are the same rows over more elements, each with a
+//     reference solve of its own to wait for, and CI's windows job runs them all
 //   When each runs for one timed iteration
 //   Then the program exits with 0: the arrays hold what the steps add up to
 //     and the context reported no error
 TEST(DispatchBench, EveryBenchmarkComputesWhatItTimes) {
     // Given / When
-    const int status = run("");
+    const int status = run("--benchmark_filter='-cg/grid/again/.*/n:(65536|1048576|4194304)/'");
 
     // Then
     EXPECT_EQ(status, 0);
@@ -338,6 +340,77 @@ TEST(DispatchBench, ASolveByEigenWithNoMatrixIsHeldToTheReferenceAndToItsSteps) 
         EXPECT_EQ(run(filter + " --expect_extra_copy"), 0) << solve;
         EXPECT_EQ(run(filter + " --expect_extra_last_step"), 0) << solve;
     }
+}
+
+// Scenario: a row of a solve on the device says how many dispatches a step was
+//   Given the solve benchmarks on the device over 1024 unknowns, a frame of which is four solves: 64 steps
+//   When each runs for one timed iteration and its row is read
+//   Then Jacobi's row says 1.0625 dispatches a step: 16 steps and a restart a solve
+//   And the conjugate gradients' says 7.1875: seven an iteration, and the restart with its dot product
+TEST(DispatchBench, ARowOfASolveOnTheDeviceSaysHowManyDispatchesAStepWas) {
+    // Given
+    const std::string jacobi = "--benchmark_filter=relax/grid/repeat/n:1024/";
+    const std::string cg = "--benchmark_filter=cg/grid/dispatches/n:1024/";
+
+    // When / Then: grep exits with 0 if a row has the words and with 1 if none has
+    EXPECT_EQ(run(jacobi + " | grep -q 'draws/step=1.0625 '"), 0);
+    EXPECT_EQ(run(cg + " | grep -q 'draws/step=7.1875 '"), 0);
+}
+
+// Scenario: each part of an iteration is timed by a solve that takes it four times more
+//   Given the benchmarks of conjugate gradients with a part taken again, over 1024 unknowns
+//   When each runs for one timed iteration, by itself and then after the plain solve
+//   Then the program exits with 0 every time: the solve is the CPU's whichever part is taken again
+//   And a row says its dispatches a step: four more for a kernel, eight more for a dot product of two stages
+//   And a row says what its part takes only when the plain solve ran before it, which is what it is taken from
+TEST(DispatchBench, EachPartOfAnIterationIsTimedByASolveThatTakesItFourTimesMore) {
+    for (const char* part : {"apply", "pq", "advance", "rr", "direct"}) {
+        // Given
+        const bool dot = std::string(part) == "pq" || std::string(part) == "rr";
+        const std::string alone = std::string("--benchmark_filter=cg/grid/again/") + part + "/n:1024/";
+        const std::string after = std::string("--benchmark_filter='cg/grid/(dispatches|again/") + part + ")/n:1024/'";
+
+        // When / Then
+        EXPECT_EQ(run(alone), 0) << part;
+        EXPECT_EQ(run(alone + (dot ? " | grep -q 'draws/step=15.1875 '" : " | grep -q 'draws/step=11.1875 '")), 0) << part;
+        EXPECT_EQ(run(alone + " | grep -q 's/part='"), 1) << part;
+        EXPECT_EQ(run(after), 0) << part;
+        EXPECT_EQ(run(after + " | grep -q 's/part='"), 0) << part;
+    }
+}
+
+// Scenario: a solve on the device is held to the dispatches it drew
+//   Given the solve benchmarks on the device over 1024 unknowns, plain and with a part taken again
+//   When each runs expecting one dispatch more than its steps call for
+//   Then the program exits with 1 every time
+//   And the solves by Eigen, which have no device, exit with 0
+TEST(DispatchBench, ASolveOnTheDeviceIsHeldToTheDispatchesItDrew) {
+    // Given
+    const std::string flag = " --expect_extra_draw";
+
+    // When / Then
+    EXPECT_EQ(run("--benchmark_filter=relax/grid/repeat/n:1024/" + flag), 1);
+    EXPECT_EQ(run("--benchmark_filter=cg/grid/dispatches/n:1024/" + flag), 1);
+    EXPECT_EQ(run("--benchmark_filter=cg/grid/again/pq/n:1024/" + flag), 1);
+    EXPECT_EQ(run("--benchmark_filter=cg/eigen/n:1024/" + flag), 0);
+    EXPECT_EQ(run("--benchmark_filter=relax/eigen_stencil/n:1024/" + flag), 0);
+}
+
+// Scenario: the parts are timed on the grids the solve is timed on
+//   Given the names of the benchmarks with a part taken again over 1024, 65536, 1048576 and 4194304 unknowns
+//   When the program is asked to list them, without running them
+//   Then it exits with 0 for each part at each size, and with 1 for a part an iteration does not have
+//   And with 1 for Jacobi, a step of which has no parts to take again
+TEST(DispatchBench, ThePartsAreTimedOnTheGridsTheSolveIsTimedOn) {
+    // Given
+    const std::string list = "--benchmark_list_tests --benchmark_filter=cg/grid/again/";
+
+    // When / Then
+    for (const char* part : {"apply", "pq", "advance", "rr", "direct"})
+        for (const char* n : {"1024", "65536", "1048576", "4194304"})
+            EXPECT_EQ(run(list + part + "/n:" + n + "/"), 0) << part << " " << n;
+    EXPECT_EQ(run(list + "restart/n:1024/"), 1);
+    EXPECT_EQ(run("--benchmark_list_tests --benchmark_filter=relax/grid/again/"), 1);
 }
 
 // Scenario: a device and Eigen are timed on the same four grids

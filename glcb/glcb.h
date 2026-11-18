@@ -655,6 +655,11 @@ public:
     // several times the step (README has the numbers): a count that grows with
     // the steps says that array belongs in a texture (Home::Texture).
     uint64_t gatherCopies() const { return gatherCopies_; }
+    // How many dispatches the device has drawn since it was made: one a
+    // dispatch command, one a step of a repeat, one a stage of a reduction.
+    // A draw has a cost of its own whatever it runs over, so on small arrays
+    // this count is what a program's time follows.
+    uint64_t dispatches() const { return dispatches_; }
 
     // Plans the program for this context and builds it. Returns 0, with the
     // reason in `why`, when the program cannot be planned (kernel::plan) or
@@ -1456,6 +1461,7 @@ private:
         if (g.shapes) on(ctx, cmd::BindUniforms{kernel::kShapeSlot, g.shape, 0, g.shapes * uint32_t(sizeof(kernel::Shape))});
         if (p.grid) drawGrid(ctx, p, g, c);
         else        capture(g, c);
+        ++dispatches_;
     }
     // The draw of a dispatch over buffers.
     void capture(const BindGroup& g, const cmd::Dispatch& c) {
@@ -1511,6 +1517,7 @@ private:
     std::vector<BindGroup> bindGroups_ = std::vector<BindGroup>(1);
     uint64_t clock_ = 1;  // counts writes to arrays: Array::written, Array::copied
     uint64_t gatherCopies_ = 0;
+    uint64_t dispatches_ = 0;
     KeyedCache<GLuint> programs_;
     GLuint frameUbo_ = 0;
     std::vector<uint8_t> scratch_;

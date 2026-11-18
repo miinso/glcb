@@ -223,39 +223,52 @@ inline void recordRestart(glcb::CommandBuffer& cb, const SolveStage& s, uint64_t
     if (s.solver == Solver::Cg) cb.reduce(s.rr[0]);
 }
 
+// One part of an iteration of conjugate gradients in phase f: a kernel's
+// dispatch, or a dot product's reduction.
+inline void recordPart(glcb::CommandBuffer& cb, const SolveStage& s, Part part, int f) {
+    switch (part) {
+        case Part::Apply:
+            cb.setComputePipeline(s.apply);
+            cb.setBindGroup(s.applies[f]);
+            cb.dispatch(s.n, 1, Side{s.side, {}});
+            break;
+        case Part::Pq: cb.reduce(s.pq[f]); break;
+        case Part::Advance:
+            cb.setComputePipeline(s.advance);
+            cb.setBindGroup(s.advances[f]);
+            cb.dispatch(s.n, 1);
+            break;
+        case Part::Rr: cb.reduce(s.rr[1 - f]); break;
+        default:
+            cb.setComputePipeline(s.direct);
+            cb.setBindGroup(s.directs[f]);
+            cb.dispatch(s.n, 1);
+            break;
+    }
+}
+
 // An even number of steps from where the arrays [0] are, which is where they
 // end: Jacobi's as one repeat command, an iteration of conjugate gradients
-// as its kernels and reductions in turn.
-inline void recordSteps(glcb::CommandBuffer& cb, const SolveStage& s, uint32_t steps) {
+// as its parts in turn, the one that is taken again that many times more.
+inline void recordSteps(glcb::CommandBuffer& cb, const SolveStage& s, uint32_t steps, Again again = Again{}) {
     assert(steps % 2 == 0 && "an odd number of steps ends in the other arrays");
-    const Side side{s.side, {}};
     if (s.solver == Solver::Relax) {
         cb.setComputePipeline(s.relax);
-        cb.repeat(steps, {s.relaxes[0], s.relaxes[1]}, s.n, 1, side);
+        cb.repeat(steps, {s.relaxes[0], s.relaxes[1]}, s.n, 1, Side{s.side, {}});
         return;
     }
-    for (uint32_t k = 0; k < steps; ++k) {
-        const int f = int(k % 2);
-        cb.setComputePipeline(s.apply);
-        cb.setBindGroup(s.applies[f]);
-        cb.dispatch(s.n, 1, side);
-        cb.reduce(s.pq[f]);
-        cb.setComputePipeline(s.advance);
-        cb.setBindGroup(s.advances[f]);
-        cb.dispatch(s.n, 1);
-        cb.reduce(s.rr[1 - f]);
-        cb.setComputePipeline(s.direct);
-        cb.setBindGroup(s.directs[f]);
-        cb.dispatch(s.n, 1);
-    }
+    for (uint32_t k = 0; k < steps; ++k)
+        for (const Part part : kParts)
+            for (uint32_t take = 0; take <= (part == again.part ? again.extra : 0); ++take)
+                recordPart(cb, s, part, int(k % 2));
 }
 
 // `solves` solves, each a restart and kSolveSteps steps, after the `done`
 // solves the stage has run before.
-inline void record(glcb::CommandBuffer& cb, const SolveStage& s, uint64_t done, uint32_t solves) {
+inline void record(glcb::CommandBuffer& cb, const SolveStage& s, uint64_t done, uint32_t solves, Again again = Again{}) {
     for (uint32_t solve = 0; solve < solves; ++solve) {
         recordRestart(cb, s, done + solve);
-        recordSteps(cb, s, kSolveSteps);
+        recordSteps(cb, s, kSolveSteps, again);
     }
 }
 

@@ -199,6 +199,27 @@ TEST_F(ReductionTest, ASumOnTheDeviceMovesNoNumbersBetweenTheCpuAndTheDriver) {
     EXPECT_EQ(dev.gatherCopies(), 0u);
 }
 
+// Scenario: a stage of a reduction is a dispatch the device drew
+//   Given a sum of 100000 floats in windows of 64, which takes three stages
+//   When it is submitted twice
+//   Then the device has drawn six dispatches
+TEST_F(ReductionTest, AStageOfAReductionIsADispatchTheDeviceDrew) {
+    // Given
+    glcb::Device dev;
+    const glcb::ArrayId x = dev.createArray(f32, 100000, nullptr, Home::Texture);
+    const glcb::Reduction sum = dev.createReduction(f32, 64, {{"x", f32}}, "load_x(i)", {{"x", x}});
+    ASSERT_EQ(sum.stages.size(), 3u);
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.reduce(sum);
+
+    // When
+    dev.submit(compute(), cb);
+    dev.submit(compute(), cb);
+
+    // Then
+    EXPECT_EQ(dev.dispatches(), 6u);
+}
+
 // Scenario: terms that live in a buffer are copied into their texture when they were written
 //   Given a reduction of 100 uints that live in a buffer
 //   When it is submitted twice, the buffer is said to have been written, and it is submitted again
