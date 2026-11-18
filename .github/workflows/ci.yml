@@ -144,6 +144,14 @@ jobs:
           path: |
             bazel-bin/bench/dispatch_page.js
             bazel-bin/bench/dispatch_page.wasm
+      # PROBE: the sort demo, for the gpu job.
+      - run: bazel build --config=wasm //demo:sort_wasm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: demo-page
+          path: |
+            bazel-bin/demo/sort_page.js
+            bazel-bin/demo/sort_page.wasm
 
   # The benchmark program for Windows, built by MSVC on a hosted runner. That
   # machine has no graphics card: the program is run once there, on Direct3D's
@@ -223,6 +231,10 @@ jobs:
         with:
           name: bench-page
           path: bazel-bin/bench
+      - uses: actions/download-artifact@v8
+        with:
+          name: demo-page
+          path: bazel-bin/demo
       - uses: actions/setup-node@v7
         with:
           node-version: 24

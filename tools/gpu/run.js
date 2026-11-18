@@ -88,7 +88,8 @@ const PAGES = [
     { page: 'tools/gpu/renderer.html', needs: [] },
     { page: 'tools/replay/index.html', needs: ['tools/replay/trace.js'] },
     { page: 'test/wasm/smoke.html', needs: ['bazel-bin/test/wasm/smoke.js', 'bazel-bin/test/wasm/smoke.wasm'] },
-    { page: 'bench/dispatch_page.html', needs: ['bazel-bin/bench/dispatch_page.js', 'bazel-bin/bench/dispatch_page.wasm'] },
+    // PROBE: the sort demo, in place of the benchmark page.
+    { page: 'demo/sort.html', needs: ['bazel-bin/demo/sort_page.js'] },
 ];
 
 const found = browsers();
