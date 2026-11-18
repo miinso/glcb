@@ -283,6 +283,24 @@ TEST(DispatchBench, TheFlagsAboutADeviceLeaveTheSolvesByEigenAlone) {
     EXPECT_EQ(last, 0);
 }
 
+// Scenario: a row by Eigen says how Eigen took the solve, and it is the solver of the row's name
+//   Given the Jacobi and the conjugate gradient benchmarks that Eigen takes over 1024 unknowns
+//   When each runs and its row is read
+//   Then Jacobi's row says the product with the sparse matrix, and no row of conjugate gradients does
+//   And the conjugate gradients' row names Eigen's solver, and no row of Jacobi does
+TEST(DispatchBench, ARowByEigenSaysHowEigenTookTheSolve) {
+    // Given
+    const std::string jacobi = "--benchmark_filter=relax/eigen/n:1024/", cg = "--benchmark_filter=cg/eigen/n:1024/";
+    const std::string product = " | grep -q 'x = (b - R x) / 4, R sparse'";
+    const std::string solver = " | grep -q 'Eigen::ConjugateGradient, no preconditioner'";
+
+    // When / Then: grep exits with 0 if a row has the words and with 1 if none has
+    EXPECT_EQ(run(jacobi + product), 0);
+    EXPECT_EQ(run(jacobi + solver), 1);
+    EXPECT_EQ(run(cg + solver), 0);
+    EXPECT_EQ(run(cg + product), 1);
+}
+
 // Scenario: a device and Eigen are timed on the same four grids
 //   Given the names of the solve benchmarks over 1024, 65536, 1048576 and 4194304 unknowns
 //   When the program is asked to list those of the device and those by Eigen, without running them

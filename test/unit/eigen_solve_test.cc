@@ -209,6 +209,21 @@ TEST(EigenSolve, TheStepsATimeIsDividedByAreTheStepsTaken) {
     EXPECT_EQ(extra, "Eigen took 64 steps, not 80");
 }
 
+// Scenario: a solve says how Eigen takes it
+//   Given either solver over 1024 unknowns
+//   When it is asked for its method
+//   Then Jacobi's names the product with the sparse matrix, and conjugate gradients' name Eigen's solver
+//   And the two are not the same words
+TEST(EigenSolve, ASolveSaysHowEigenTakesIt) {
+    // Given
+    const bench::eigen::Solve jacobi(Solver::Relax, 1024), cg(Solver::Cg, 1024);
+    // When
+    const std::string ofJacobi = jacobi.method(), ofCg = cg.method();
+    // Then
+    EXPECT_EQ(ofJacobi, "Eigen: x = (b - R x) / 4, R sparse");
+    EXPECT_EQ(ofCg, "Eigen::ConjugateGradient, no preconditioner");
+}
+
 // Scenario: Jacobi is held closely, conjugate gradients loosely, and both far inside a step
 //   Given what Eigen is allowed for each solver, in ulps of the largest element
 //   When the two are compared with what a driver's conjugate gradients are allowed

@@ -204,6 +204,7 @@ void runEigen(benchmark::State& state, bench::Solver solver) {
     const std::string miscounted = bench::eigen::miscounted(solve.steps(), ran, g_extraSolves);
     if (!miscounted.empty()) return fail(state, miscounted);
     state.counters["ulp_of_largest/" + std::to_string(bench::kSolveSteps)] = double(last.worst);
+    state.SetLabel(solve.method());  // the row says what ran, whatever its name
     rates(state, n, steps);
 }
 

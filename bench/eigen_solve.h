@@ -113,6 +113,10 @@ public:
     }
 
     [[nodiscard]] Solver solver() const { return solver_; }
+    // How run() takes a solve, for a benchmark's row to say.
+    [[nodiscard]] const char* method() const {
+        return solver_ == Solver::Relax ? "Eigen: x = (b - R x) / 4, R sparse" : "Eigen::ConjugateGradient, no preconditioner";
+    }
     [[nodiscard]] uint32_t n() const { return n_; }
     [[nodiscard]] const Vector& x() const { return x_; }
     // Steps taken over every solve so far.
