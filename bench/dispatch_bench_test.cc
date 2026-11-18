@@ -398,6 +398,7 @@ TEST(DispatchBench, ASolveOnTheDeviceIsHeldToTheDispatchesItDrew) {
 //   Given the names of the benchmarks with a part taken again over 1024, 65536, 1048576 and 4194304 unknowns
 //   When the program is asked to list them, without running them
 //   Then it exits with 0 for each part at each size, and with 1 for a part an iteration does not have
+//   And with 1 for Jacobi, a step of which has no parts to take again
 TEST(DispatchBench, ThePartsAreTimedOnTheGridsTheSolveIsTimedOn) {
     // Given
     const std::string list = "--benchmark_list_tests --benchmark_filter=cg/grid/again/";
@@ -407,6 +408,7 @@ TEST(DispatchBench, ThePartsAreTimedOnTheGridsTheSolveIsTimedOn) {
         for (const char* n : {"1024", "65536", "1048576", "4194304"})
             EXPECT_EQ(run(list + part + "/n:" + n + "/"), 0) << part << " " << n;
     EXPECT_EQ(run(list + "restart/n:1024/"), 1);
+    EXPECT_EQ(run("--benchmark_list_tests --benchmark_filter=relax/grid/again/"), 1);
 }
 
 // Scenario: a device and Eigen are timed on the same four grids
