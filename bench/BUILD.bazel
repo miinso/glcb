@@ -55,6 +55,20 @@ cc_library(
     deps = [":accuracy"],
 )
 
+# What Jacobi steps and conjugate gradient iterations leave of a Poisson
+# problem, worked out on the CPU, and how a device's result is judged against
+# it. GL-free: its suite is //test/unit:solve_test.
+cc_library(
+    name = "solve",
+    hdrs = ["solve.h"],
+    visibility = ["//test/unit:__pkg__"],
+    deps = [
+        ":accuracy",
+        ":story",
+        "//glcb:reduce",
+    ],
+)
+
 # What the benchmarks compute, on the native driver and in the browser alike.
 cc_library(
     name = "stories",

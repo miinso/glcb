@@ -12,6 +12,7 @@ namespace {
 
 using bench::Accuracy;
 using bench::compare;
+using bench::compareToLargest;
 using bench::mulAdd;
 using bench::ulps;
 
@@ -195,6 +196,136 @@ TEST(Compare, IntegersThatAreAllTheSameAreFine) {
     // Then
     EXPECT_TRUE(a.ok());
     EXPECT_EQ(a.count, 3u);
+    EXPECT_EQ(a.off, 0u);
+}
+
+// Scenario: floats judged by the largest of them are measured in its ulps
+//   Given expected floats 1, 2^-20 and -0.5, whose largest is 1, an ulp of which is 2^-23
+//   And results that are one such ulp off at the first, three off at the second and exact at the third
+//   When they are compared with 2 ulps of the largest allowed
+//   Then three were compared, two are off and one is wrong
+//   And the worst is 3 ulps of the largest, at element 1, though that is thousands of the element's own
+TEST(CompareToLargest, ElementsAreMeasuredInUlpsOfTheLargestExpected) {
+    // Given
+    const float ulp = std::ldexp(1.0f, -23), small = std::ldexp(1.0f, -20);
+    const std::vector<float> want = {1.0f, small, -0.5f};
+    const std::vector<float> got = {1.0f + ulp, small + 3 * ulp, -0.5f};
+    // When
+    const Accuracy a = compareToLargest(got.data(), want.data(), want.size(), 2);
+    // Then
+    EXPECT_EQ(a.count, 3u);
+    EXPECT_EQ(a.off, 2u);
+    EXPECT_EQ(a.wrong, 1u);
+    EXPECT_EQ(a.worst, 3u);
+    EXPECT_EQ(a.at, 1u);
+    EXPECT_FALSE(a.ok());
+    EXPECT_GT(bench::ulps(got[1], want[1]), 1000u);
+}
+
+// Scenario: the largest is the largest magnitude, whatever its sign
+//   Given expected floats -4 and 0.25: an ulp of the largest is 2^-21
+//   And results exact at the first and 2^-21 above at the second
+//   When they are compared with no ulp allowed, and then with one
+//   Then the second is 1 ulp of the largest off: wrong with none allowed, fine with one
+TEST(CompareToLargest, TheLargestIsTheLargestMagnitude) {
+    // Given
+    const std::vector<float> want = {-4.0f, 0.25f};
+    const std::vector<float> got = {-4.0f, 0.25f + std::ldexp(1.0f, -21)};
+    // When
+    const Accuracy strict = compareToLargest(got.data(), want.data(), want.size(), 0);
+    const Accuracy lenient = compareToLargest(got.data(), want.data(), want.size(), 1);
+    // Then
+    EXPECT_EQ(strict.worst, 1u);
+    EXPECT_EQ(strict.wrong, 1u);
+    EXPECT_EQ(strict.at, 1u);
+    EXPECT_TRUE(lenient.ok());
+    EXPECT_EQ(lenient.off, 1u);
+}
+
+// Scenario: any difference at all is at least one ulp of the largest
+//   Given expected floats 1024 and 1, and a result one of its own ulps above 1
+//   When they are compared with no ulp allowed
+//   Then the second element is off by 1 ulp of the largest, not by none: a difference is never rounded away
+TEST(CompareToLargest, AnyDifferenceIsAtLeastOneUlp) {
+    // Given
+    const std::vector<float> want = {1024.0f, 1.0f};
+    const std::vector<float> got = {1024.0f, std::nextafter(1.0f, 2.0f)};
+    // When
+    const Accuracy a = compareToLargest(got.data(), want.data(), want.size(), 0);
+    // Then
+    EXPECT_EQ(a.off, 1u);
+    EXPECT_EQ(a.worst, 1u);
+    EXPECT_EQ(a.wrong, 1u);
+}
+
+// Scenario: a result that is not a number is as far off as can be
+//   Given expected floats 1 and 2, and results NaN and infinity
+//   When they are compared with a million ulps allowed
+//   Then both are wrong, as far as a distance goes, the first of them reported
+//   And a NaN where a NaN was expected is no distance, nor an infinity where that one was
+TEST(CompareToLargest, AResultThatIsNotANumberIsAsFarOffAsCanBe) {
+    // Given
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> want = {1.0f, 2.0f}, got = {nan, inf};
+    const std::vector<float> wantOdd = {nan, inf, 1.0f}, gotOdd = {nan, inf, 1.0f};
+    // When
+    const Accuracy a = compareToLargest(got.data(), want.data(), want.size(), 1000000);
+    const Accuracy same = compareToLargest(gotOdd.data(), wantOdd.data(), wantOdd.size(), 0);
+    const Accuracy lost = compareToLargest(want.data(), got.data(), want.size(), 1000000);
+    // Then
+    EXPECT_EQ(a.wrong, 2u);
+    EXPECT_EQ(a.worst, std::numeric_limits<uint32_t>::max());
+    EXPECT_EQ(a.at, 0u);
+    EXPECT_TRUE(same.ok());
+    EXPECT_EQ(same.off, 0u);
+    EXPECT_EQ(lost.wrong, 2u);
+}
+
+// Scenario: an expected value that is not finite is not the largest
+//   Given expected floats infinity and 1, and results infinity and the float after 1
+//   When they are compared with 1 ulp allowed
+//   Then the second is 1 ulp off and right: the ulp is that of 1, the largest number expected
+TEST(CompareToLargest, AnExpectedValueThatIsNotFiniteIsNotTheLargest) {
+    // Given
+    const float inf = std::numeric_limits<float>::infinity();
+    const std::vector<float> want = {inf, 1.0f}, got = {inf, std::nextafter(1.0f, 2.0f)};
+    // When
+    const Accuracy a = compareToLargest(got.data(), want.data(), want.size(), 1);
+    // Then
+    EXPECT_EQ(a.off, 1u);
+    EXPECT_EQ(a.worst, 1u);
+    EXPECT_EQ(a.at, 1u);
+    EXPECT_TRUE(a.ok());
+}
+
+// Scenario: against nothing but zeros every difference is as far as can be counted
+//   Given expected zeros, and results that are zero, minus zero and 1e-30
+//   When they are compared with a thousand ulps allowed
+//   Then the zeros are exact, and 1e-30 is wrong: an ulp of zero is the smallest float there is
+TEST(CompareToLargest, AgainstZerosADifferenceIsCountedInTheSmallestFloats) {
+    // Given
+    const std::vector<float> want = {0.0f, 0.0f, 0.0f}, got = {0.0f, -0.0f, 1e-30f};
+    // When
+    const Accuracy a = compareToLargest(got.data(), want.data(), want.size(), 1000);
+    // Then
+    EXPECT_EQ(a.off, 1u);
+    EXPECT_EQ(a.wrong, 1u);
+    EXPECT_EQ(a.at, 2u);
+    EXPECT_EQ(a.worst, std::numeric_limits<uint32_t>::max());
+}
+
+// Scenario: nothing compared by the largest is nothing wrong
+//   Given no floats at all
+//   When they are compared
+//   Then nothing is off
+TEST(CompareToLargest, NothingComparedIsNothingWrong) {
+    // Given
+    const float none = 0.0f;
+    // When
+    const Accuracy a = compareToLargest(&none, &none, 0, 0);
+    // Then
+    EXPECT_TRUE(a.ok());
+    EXPECT_EQ(a.count, 0u);
     EXPECT_EQ(a.off, 0u);
 }
 

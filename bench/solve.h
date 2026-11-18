@@ -1,0 +1,216 @@
+// The solve stories: a Poisson problem on a square grid taken through Jacobi
+// steps or conjugate gradient iterations, worked out on the CPU, and how what
+// a device computed is judged against that. No GL here: the suite is
+// //test/unit:solve_test. The kernels and the device side are in solvers.h.
+//
+// The system is A x = b over n unknowns, a grid of side by side counted along
+// its rows: A has 4 on the diagonal and -1 for each of an element's four
+// neighbours, and nothing beyond the edge of the grid. b is in no pattern
+// (rightHandSide()). A solve starts from x = 0 and takes kSolveSteps steps:
+// too few to converge at any size the benchmarks run, so the numbers a step
+// moves stay arbitrary and a step too many or too few is far from the result.
+#pragma once
+
+#include "bench/accuracy.h"
+#include "bench/story.h"
+#include "glcb/reduce.h"
+
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace bench {
+
+// relax: a Jacobi step is one kernel, x = (b + the four neighbours of x) / 4.
+// cg: a conjugate gradient iteration is three kernels and two dot products,
+// whose scalars stay on the device.
+enum class Solver { Relax, Cg };
+
+// Every array of a solve lives in a texture.
+inline std::string name(Solver solver) { return solver == Solver::Relax ? "relax/grid" : "cg/grid"; }
+
+constexpr uint32_t kSolveSteps = 16;   // steps a solve takes from its start
+constexpr uint32_t kSolveWindow = 64;  // terms a stage of a dot product folds into one
+
+// The side of the grid of n unknowns.
+inline uint32_t sideOf(uint32_t n) {
+    const uint32_t side = uint32_t(std::lround(std::sqrt(double(n))));
+    assert(side * side == n && "the unknowns of a solve are a square grid");
+    return side;
+}
+
+// Element i of b: in [-0.5, 0.5), from the number a counted story starts its
+// element from (countStart(), story.h, which says why not a ramp).
+inline float rightHandSide(uint32_t i) { return float(countStart(i) >> 8) / 16777216.0f - 0.5f; }
+
+namespace detail {
+
+inline std::vector<float> rightHandSides(uint32_t n) {
+    std::vector<float> b(n);
+    for (uint32_t i = 0; i < n; ++i) b[i] = rightHandSide(i);
+    return b;
+}
+
+// The neighbours of element i of v to its left and right, below and above.
+struct Neighbours {
+    float l, r, d, u;
+};
+inline Neighbours neighbours(const std::vector<float>& v, uint32_t side, uint32_t i) {
+    const uint32_t col = i % side, row = i / side;
+    return {col > 0 ? v[i - 1] : 0.0f, col < side - 1 ? v[i + 1] : 0.0f, row > 0 ? v[i - side] : 0.0f,
+            row < side - 1 ? v[i + side] : 0.0f};
+}
+
+}  // namespace detail
+
+// x after `steps` Jacobi steps from zero. The kernel adds b and the four
+// neighbours in this order and multiplies by a quarter: additions in a fixed
+// order and a product by a power of two, which no driver computes otherwise.
+inline std::vector<float> relaxed(uint32_t n, uint32_t steps) {
+    const uint32_t side = sideOf(n);
+    const std::vector<float> b = detail::rightHandSides(n);
+    std::vector<float> x(n, 0.0f), next(n);
+    for (uint32_t step = 0; step < steps; ++step) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const detail::Neighbours around = detail::neighbours(x, side, i);
+            next[i] = (b[i] + around.l + around.r + around.d + around.u) * 0.25f;
+        }
+        x.swap(next);
+    }
+    return x;
+}
+
+// What a driver may do differently in a conjugate gradient iteration. GLSL
+// ES 3.0 has no way to forbid fusing a product into the addition that
+// follows it, which is one rounding where the reference has two, and a
+// division is allowed a few ulps by the conformance suites. The reference
+// does none of it; conjugate() takes a Leeway so that the suite can measure
+// how far all of it together moves a solve (kCgUlpsOfLargest).
+struct Leeway {
+    bool fuseDots = false;      // the first stage of a dot product: sum = fma(a, b, sum)
+    bool fuseUpdates = false;   // x + alpha p, r - alpha q and r + beta p
+    uint32_t divisionUlps = 0;  // every quotient lands this many floats off (Division)
+};
+
+// A driver's division: the quotient, `ulps` floats from where it rounds to,
+// above it the first time, below it the next, and so on in turn.
+struct Division {
+    uint32_t ulps = 0;
+    bool up = false;
+    float operator()(float a, float b) {
+        float quotient = a / b;
+        up = !up;
+        const float towards = up ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity();
+        for (uint32_t i = 0; i < ulps; ++i) quotient = std::nextafter(quotient, towards);
+        return quotient;
+    }
+};
+
+namespace detail {
+
+// x * a + b with two roundings, or with one.
+inline float madd(float x, float a, float b, bool fused) { return fused ? std::fma(x, a, b) : mulAdd(x, a, b); }
+
+// a . b folded as the device folds it (glcb/reduce.h): the first stage adds
+// kSolveWindow products into each of its elements, the later ones sum.
+inline float dot(const std::vector<float>& a, const std::vector<float>& b, bool fused) {
+    std::vector<float> part((a.size() + kSolveWindow - 1) / kSolveWindow, 0.0f);
+    for (size_t i = 0; i < a.size(); ++i) part[i / kSolveWindow] = madd(a[i], b[i], part[i / kSolveWindow], fused);
+    return glcb::reduce::folded<float>(uint32_t(part.size()), kSolveWindow, [&](uint32_t i) { return part[i]; });
+}
+
+}  // namespace detail
+
+// x after `iterations` conjugate gradient iterations from zero, where the
+// residual r and the first direction p are b:
+//
+//   q = A p                      4 p - l - r - d - u: a product by a power of two
+//   alpha = r.r / p.q            the dot products folded as the device folds them
+//   x = x + alpha p,  r = r - alpha q
+//   beta = the new r.r / the old
+//   p = r + beta p
+//
+// Every product is rounded to a float before it is added, and every quotient
+// is the rounded one, unless `leeway` says otherwise.
+inline std::vector<float> conjugate(uint32_t n, uint32_t iterations, Leeway leeway = {}) {
+    const uint32_t side = sideOf(n);
+    std::vector<float> x(n, 0.0f), r = detail::rightHandSides(n), p = r, q(n);
+    Division divide{leeway.divisionUlps};
+    const auto dot = [&](const std::vector<float>& a, const std::vector<float>& b) {
+        return detail::dot(a, b, leeway.fuseDots);
+    };
+    const auto madd = [&](float a, float v, float to) { return detail::madd(a, v, to, leeway.fuseUpdates); };
+    float rr = dot(r, r);
+    for (uint32_t k = 0; k < iterations; ++k) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const detail::Neighbours around = detail::neighbours(p, side, i);
+            q[i] = 4.0f * p[i] - around.l - around.r - around.d - around.u;
+        }
+        const float alpha = divide(rr, dot(p, q));
+        for (uint32_t i = 0; i < n; ++i) {
+            x[i] = madd(alpha, p[i], x[i]);
+            r[i] = madd(-alpha, q[i], r[i]);
+        }
+        const float next = dot(r, r);
+        const float beta = divide(next, rr);
+        for (uint32_t i = 0; i < n; ++i) p[i] = madd(beta, p[i], r[i]);
+        rr = next;
+    }
+    return x;
+}
+
+// x after `steps` steps of the solver from zero, by the reference.
+inline std::vector<float> solved(Solver solver, uint32_t n, uint32_t steps) {
+    return solver == Solver::Relax ? relaxed(n, steps) : conjugate(n, steps);
+}
+
+// How far a device's conjugate gradients may be from the reference after a
+// solve, in ulps of the largest element of x (compareToLargest(),
+// accuracy.h). Worked out on the CPU with every product fused and every
+// quotient 8 floats off, which is more than a driver is allowed, a solve
+// stays within 33 on grids of 32 to 2048 a side. An iteration too many or too
+// few is about a million. Jacobi is allowed nothing: see relaxed().
+constexpr uint32_t kCgUlpsOfLargest = 256;
+
+// Floats judged by the largest of those expected: `wrong` is empty if every
+// element is within `allowed` ulps of it.
+inline Drift judgeToLargest(const char* which, const std::vector<float>& got, const std::vector<float>& want,
+                            uint32_t allowed) {
+    if (got.size() != want.size())
+        return Drift{std::string(which) + " holds " + std::to_string(got.size()) + " elements, not " +
+                         std::to_string(want.size()),
+                     0, 0};
+    const Accuracy found = compareToLargest(got.data(), want.data(), want.size(), allowed);
+    if (found.ok()) return Drift{std::string(), found.worst, found.off};
+    char values[64];
+    std::snprintf(values, sizeof values, "%.9g, not %.9g", double(got[found.at]), double(want[found.at]));
+    return Drift{std::to_string(found.wrong) + " of " + std::to_string(want.size()) + " elements of " + which +
+                     " are more than " + std::to_string(allowed) +
+                     " ulps of the largest element from the CPU's, the worst " + std::to_string(found.worst) + " at " +
+                     std::to_string(found.at) + ": " + values,
+                 found.worst, found.off};
+}
+
+// The x a device read back after a solve of kSolveSteps steps over n
+// unknowns, against the reference's: Jacobi to the bit, conjugate gradients
+// to within kCgUlpsOfLargest. `extraSteps` makes the reference take that
+// many more, for the run that has to fail.
+inline Drift judgeSolve(Solver solver, uint32_t n, const std::vector<float>& x, uint32_t extraSteps) {
+    const std::vector<float> want = solved(solver, n, kSolveSteps + extraSteps);
+    return solver == Solver::Relax ? judge("x", x, want, 0) : judgeToLargest("x", x, want, kCgUlpsOfLargest);
+}
+
+// A solve gathers arrays that live in textures only: the device copies none.
+inline uint64_t copies(Solver, uint64_t) { return 0; }
+
+// Empty if the device made no copy over `steps` steps of a solve; else both
+// numbers. `extra` makes the story expect that many, for the run that has to fail.
+inline std::string miscopied(Solver solver, uint64_t steps, uint64_t made, uint64_t extra) {
+    return miscopied(steps, made, copies(solver, steps) + extra);
+}
+
+}  // namespace bench
