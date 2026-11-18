@@ -47,16 +47,16 @@
     document.getElementById("jacobi").textContent = left;
     document.getElementById("cg").textContent = right;
   }
-  // Both axes are logarithms: steps from 1 to the most taken, the residual from 1 down to 1e-4 of |b|.
+  // Both axes are logarithms: steps from 1 to the most taken, the residual from 1 down to 1e-6 of |b|.
   function draw() {
     const g = curve.getContext("2d"), w = curve.width, h = curve.height, pad = 34;
     g.clearRect(0, 0, w, h);
     const most = Math.max(1000, jacobi.length ? jacobi[jacobi.length - 1][0] : 1);
     const x = (steps) => pad + (w - 2 * pad) * Math.log10(Math.max(steps, 1)) / Math.log10(most);
-    const y = (left) => 12 + (h - 40) * Math.min(Math.max(-Math.log10(Math.max(left, 1e-30)), 0), 4) / 4;
+    const y = (left) => 12 + (h - 40) * Math.min(Math.max(-Math.log10(Math.max(left, 1e-30)), 0), 6) / 6;
     g.font = "11px ui-monospace, Menlo, Consolas, monospace";
     g.strokeStyle = "#1c2140"; g.fillStyle = "#6f7ab0"; g.lineWidth = 1;
-    for (let decade = 0; decade <= 4; ++decade) {
+    for (let decade = 0; decade <= 6; decade += 2) {
       g.beginPath(); g.moveTo(pad, y(10 ** -decade)); g.lineTo(w - pad, y(10 ** -decade)); g.stroke();
       g.fillText(decade ? "1e-" + decade : "1", 4, y(10 ** -decade) + 4);
     }
