@@ -239,7 +239,7 @@ TEST_F(RaceOnADevice, ThePictureShowsJacobiOnTheLeftAndConjugateGradientsOnTheRi
 // Scenario: once Jacobi has run too, its panel shows the same charges, fainter
 //   Given a race on a grid of 64 a side in which both solvers took 200 steps
 //   When the picture is drawn
-//   Then the middle of a disc above zero is warm in both panels, and warmer on the right
+//   Then the middle of a disc above zero is warm in both panels, and brighter on the right
 TEST_F(RaceOnADevice, OnceJacobiHasRunItsPanelShowsTheSameChargesFainter) {
     // Given
     race::Race sim(dev_, 64);
@@ -253,7 +253,7 @@ TEST_F(RaceOnADevice, OnceJacobiHasRunItsPanelShowsTheSameChargesFainter) {
     const unsigned char* right = at(pixels, true, above.x, above.y);
     EXPECT_GT(left[0], left[2] + 30);
     EXPECT_GT(right[0], right[2] + 30);
-    EXPECT_GE(right[0], left[0]);
+    EXPECT_GT(right[0], left[0] + 10) << int(right[0]) << " " << int(left[0]);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 

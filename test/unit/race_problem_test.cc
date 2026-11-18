@@ -79,6 +79,33 @@ TEST(RaceProblem, TheChargesAreDiscsThatDoNotCoverEachOther) {
     EXPECT_NEAR(double(c.below), below, below / 50.0);
 }
 
+// Scenario: a disc is where it says it is
+//   Given the first disc, which no other is near, on a grid of 256 a side
+//   When the middles of the cells it charges are averaged
+//   Then the average is the disc's middle, to a quarter of a cell: a cell is charged by where its middle is
+TEST(RaceProblem, ADiscIsWhereItSaysItIs) {
+    // Given
+    const uint32_t side = 256;
+    const race::Charge disc = race::discs()[0];
+    const std::vector<float> b = charges(side);
+    // When
+    double x = 0.0, y = 0.0, cells = 0.0;
+    for (uint32_t row = 0; row < side; ++row)
+        for (uint32_t col = 0; col < side; ++col) {
+            const double cx = (col + 0.5) / side, cy = (row + 0.5) / side;
+            if (b[size_t(row) * side + col] != disc.value || std::fabs(cx - disc.x) > 2.0 * disc.radius ||
+                std::fabs(cy - disc.y) > 2.0 * disc.radius)
+                continue;
+            x += cx;
+            y += cy;
+            cells += 1.0;
+        }
+    // Then
+    ASSERT_GT(cells, 100.0);
+    EXPECT_NEAR(x / cells, double(disc.x), 0.25 / side);
+    EXPECT_NEAR(y / cells, double(disc.y), 0.25 / side);
+}
+
 // Scenario: the charges keep their place and their share when the grid is finer
 //   Given grids of 64 and of 256 a side
 //   When the charges are laid out on both
@@ -243,6 +270,11 @@ TEST(RaceProblem, TheResidualIsWhatIsLeftOverAgainstTheSizeOfB) {
     const double residual = race::residualOf(b, x, side);
     // Then: what is left is b, and -4, 1, 1, 1, 1 round cell 27, none of them where b is
     EXPECT_EQ(race::normOf(b), 6.0);
+    // The squares of b are added in doubles: three tenths, whose squares a float sum would round.
+    const std::vector<float> tenths = {0.1f, 0.2f, 0.3f};
+    EXPECT_EQ(race::normOf(tenths),
+              std::sqrt(double(0.1f) * double(0.1f) + double(0.2f) * double(0.2f) + double(0.3f) * double(0.3f)));
+    EXPECT_NE(race::normOf(tenths), std::sqrt(double(0.1f * 0.1f + 0.2f * 0.2f + 0.3f * 0.3f)));
     EXPECT_DOUBLE_EQ(residual, std::sqrt(36.0 + 16.0 + 4.0) / 6.0);
 }
 
