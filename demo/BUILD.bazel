@@ -156,7 +156,7 @@ cc_library(
 # the restart and the picture.
 cc_test(
     name = "race_test",
-    size = "medium",
+    size = "small",
     srcs = ["race_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
@@ -164,8 +164,10 @@ cc_test(
     deps = [
         ":race",
         ":race_problem",
+        "//bench:solve",
         "//glcb",
         "//glcb:angle",
+        "//glcb:reduce",
         "//test/real_gl:headless",
         "@googletest//:gtest_main",
     ],

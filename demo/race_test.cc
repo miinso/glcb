@@ -1,10 +1,12 @@
 // Feature: demo/race.h on a real driver (headless ANGLE with WebGL2's
 // validation on): Jacobi and conjugate gradients on one Poisson problem, the
 // residual of both worked out on the device, and the picture of both
+#include "bench/solve.h"
 #include "demo/race.h"
 #include "demo/race_problem.h"
 #include "glcb/angle.h"
 #include "glcb/glcb.h"
+#include "glcb/reduce.h"
 #include "test/real_gl/headless.h"
 
 #include <gtest/gtest.h>
@@ -142,6 +144,30 @@ TEST_F(RaceOnADevice, WhatTheDeviceSaysIsLeftOverIsTheCpusOfItsX) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
+// Scenario: the sum behind a residual is folded in the device's windows, where another window gives another sum
+//   Given a race on a grid of 256 a side, whose 65536 squares fold three times in windows of 64
+//   When Jacobi takes 10 steps and conjugate gradients 10 iterations, and the residuals are taken
+//   Then for each solver the squares of what is left come to another float in windows of 32 than in windows of 64
+//   And the residual read back is the CPU's in windows of 64, to the last bit of a double
+TEST_F(RaceOnADevice, TheSquaresOfALargeGridAreFoldedAsTheCpuFoldsThem) {
+    // Given
+    const uint32_t side = 256;
+    race::Race sim(dev_, side);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    // When
+    run(sim, 10, 10);
+    // Then
+    const std::vector<float> b = race::charges(side);
+    for (int which = 0; which < 2; ++which) {
+        const std::vector<float> x = sim.x(which), left = race::leftOver(b, x, side);
+        const float halved = glcb::reduce::folded<float>(uint32_t(left.size()), bench::kSolveWindow / 2,
+                                                         [&](uint32_t i) { return left[i] * left[i]; });
+        ASSERT_NE(halved, race::foldedSquares(left)) << which;
+        EXPECT_EQ(sim.residual(which), race::residualOf(b, x, side)) << which;
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
 // Scenario: conjugate gradients solve the problem where Jacobi has hardly begun
 //   Given a race on a grid of 64 a side
 //   When each solver takes 200 steps
@@ -254,6 +280,34 @@ TEST_F(RaceOnADevice, OnceJacobiHasRunItsPanelShowsTheSameChargesFainter) {
     EXPECT_GT(left[0], left[2] + 30);
     EXPECT_GT(right[0], right[2] + 30);
     EXPECT_GT(right[0], left[0] + 10) << int(right[0]) << " " << int(left[0]);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: a grid of more cells than 16 bits count is drawn up to its last row
+//   Given a race on a grid of 256 a side, whose upper half holds the cells from number 32768 on
+//   And Jacobi has taken 4 steps, so that x has the sign of the charge in the middle of every disc
+//   When the picture is drawn
+//   Then in Jacobi's panel a disc in the upper half is warm where it is above zero and cold where it is below
+//   And so is a disc in the lower half
+TEST_F(RaceOnADevice, AGridOfMoreCellsThan16BitsCountIsDrawnToItsLastRow) {
+    // Given
+    race::Race sim(dev_, 256);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    run(sim, 4, 0);
+    // When
+    const std::vector<unsigned char> pixels = picture(sim, 0.5f);
+    // Then
+    int upper = 0;
+    for (const race::Charge& disc : race::discs()) {
+        if (disc.y > 0.5f + disc.radius) ++upper;
+        const unsigned char* pixel = at(pixels, false, disc.x, disc.y);
+        if (disc.value > 0.0f) {
+            EXPECT_GT(pixel[0], pixel[2] + 60) << disc.x << " " << disc.y;
+        } else {
+            EXPECT_GT(pixel[2], pixel[0] + 60) << disc.x << " " << disc.y;
+        }
+    }
+    EXPECT_GE(upper, 2);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
