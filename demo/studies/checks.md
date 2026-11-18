@@ -16,6 +16,8 @@
 | 래스터 패스가 배열의 텍스처를 타깃으로 삼고 그 뒤 커널이 gather | dli, austinEng, gpu-io | 된다. 호출자가 만든 FBO를 `PassDesc::fbo`에. 가산 블렌드 점 100개의 합이 정확하고, 이어지는 커널이 그 값을 읽는다 | `Checks.PointsAddedIntoAnArraysTextureAreWhatAKernelGathers` |
 | float·정수 텍스처의 `readPixels` (`RGBA/FLOAT`, `RGBA_INTEGER/INT·UNSIGNED_INT`) | gpu-io, tfjs | WebGL 검증이 켜진 컨텍스트에서 된다. R32F 1레인 배열도 `RGBA/FLOAT`로 읽힌다 | 위 테스트들. Radeon의 두 브라우저에서는 벤치 페이지의 `blend/grid`가 이미 이 경로로 읽고 있었다 |
 | 같은 배열을 두 gather 이름에 묶기, 원소 하나짜리 실행, 1원소 배열을 `load_alpha(0)`으로 | tfjs | 셋 다 된다. 256개 제곱합 5,559,680이 정확하고 그 스칼라로 스케일한 결과도 정확 | `Checks.ASumFoldedDownToOneElementIsAScalarTheNextKernelGathers` |
+| 기기에서 접은 합과 내적이 CPU의 fold와 비트 단위로 같은가 (그래픽카드) | tfjs | 같다. 패턴 없는 float 1,048,576개, 윈도 64. Radeon(Direct3D 11)의 Brave와 Firefox, SwiftShader 모두 합 `0xcc6fda30`, 내적 `0x5425630e`. 곱은 덧셈 전에 float로 반올림된다: 융합(FMA)했다면 `0x54256310`이었을 것 | `test/wasm/smoke.html`의 14번째 시나리오 (main, miinso/glcb#47), run 44247606926의 `gpu` 잡 |
+| CG 한 반복을 스칼라 readback 없이 명령 시퀀스로 | austinEng, tfjs | 된다. 커널 셋(`apply`, `advance`, `direct`)과 리덕션 넷, 128 x 128에서 반복당 드로우 9번. 10반복 뒤 x 16,384개와 r·r이 CPU와 비트 단위로 같다 (llvmpipe). 16 x 16에서 40반복이면 잔차가 b의 1/10000 아래 | `test/real_gl/solver_test.cc` (miinso/glcb#48) |
 
 처음부터 통과한 테스트들이라 결함을 심어 봤다: 10개 중 10개가 잡혔다
 (동률 비교, 짝 거리, 방향, 범위 끝, 블렌드 끔, 패스 하나 부족, 둘째 gather 무시, 마지막 부분합 누락, 스칼라 값, 한 원소 실행 누락).
@@ -35,5 +37,6 @@
 
 - 대상 리포의 페이지를 실행해 보는 것: fps, 수렴 정도, half-float 누적 오차, 배포된 번들이 소스와 같은지.
 - gpu-io에서 크기가 다른 레이어 사이의 `step`으로 reduction을 짤 수 있는지: glcb 쪽 설계에는 필요 없어졌다.
-- 가산 블렌드 scatter와 gather 합산의 그래픽카드에서의 결과: llvmpipe에서만 돌렸다.
+- 가산 블렌드 scatter(래스터 패스가 배열의 텍스처에 점을 더하는 것)의 그래픽카드에서의 결과: llvmpipe에서만 돌렸다. gather 합산은 위 표의 스모크 시나리오로 Radeon에서 확인됐다.
+- CG 반복의 그래픽카드에서의 결과: `test/real_gl`은 llvmpipe뿐이다. 합과 내적은 Radeon에서 비트까지 같았지만 `x + alpha * p` 같은 갱신이 융합되는지는 보지 못했다.
 - 정렬 페이지의 시간은 프로그램의 첫 드로우(드라이버의 컴파일)를 포함한다. 2^20을 두 번 돌린 값이 비슷해 지배적이지는 않다.
