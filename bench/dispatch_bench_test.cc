@@ -166,3 +166,63 @@ TEST(DispatchBench, TheFloatStoryIsHeldToItsCopiesAsWell) {
     // Then
     EXPECT_EQ(status, 1);
 }
+
+// Scenario: a solve that is not the CPU's fails the run
+//   Given the Jacobi and the conjugate gradient benchmarks over 1024 elements
+//   When each runs with a CPU that takes one step more in its solve
+//   Then the program exits with 1, for either
+TEST(DispatchBench, ASolveThatIsNotTheCpusFailsTheRun) {
+    // Given / When
+    const int jacobi = run("--benchmark_filter=relax/grid/repeat/n:1024/ --expect_extra_step");
+    const int cg = run("--benchmark_filter=cg/grid/dispatches/n:1024/ --expect_extra_step");
+
+    // Then
+    EXPECT_EQ(jacobi, 1);
+    EXPECT_EQ(cg, 1);
+}
+
+// Scenario: a solve is held to copying nothing
+//   Given the same two benchmarks, whose arrays all live in textures
+//   When each runs expecting one copy
+//   Then the program exits with 1, for either: the solves were right, the copies were not
+TEST(DispatchBench, ASolveIsHeldToCopyingNothing) {
+    // Given / When
+    const int jacobi = run("--benchmark_filter=relax/grid/repeat/n:1024/ --expect_extra_copy");
+    const int cg = run("--benchmark_filter=cg/grid/dispatches/n:1024/ --expect_extra_copy");
+
+    // Then
+    EXPECT_EQ(jacobi, 1);
+    EXPECT_EQ(cg, 1);
+}
+
+// Scenario: the solve benchmarks are there to be run, and the last-step flag leaves them alone
+//   Given the same two benchmarks, and a name no benchmark has
+//   When the two run with the flag that fails the blend story's step after the timing
+//   Then the program exits with 0: both ran and were right
+//   And for the name no benchmark has it exits with 1, so a filter that matches nothing cannot pass for a run
+TEST(DispatchBench, TheSolveBenchmarksRunAndAreRight) {
+    // Given / When
+    const int solves = run("--benchmark_filter='(relax|cg)/grid/.*/n:1024/' --expect_extra_last_step");
+    const int none = run("--benchmark_filter=relaxed/grid/");
+
+    // Then
+    EXPECT_EQ(solves, 0);
+    EXPECT_EQ(none, 1);
+}
+
+// Scenario: a run that took fewer solves than its steps make fails
+//   Given the Jacobi and the conjugate gradient benchmarks over 1024 elements
+//   When each runs expecting one solve more than it restarts
+//   Then the program exits with 1, for either: the last solve was right, the count of solves was not
+//   And the step benchmark, which has no solves, runs with that flag and exits with 0
+TEST(DispatchBench, ARunThatTookFewerSolvesThanItsStepsMakeFails) {
+    // Given / When
+    const int jacobi = run("--benchmark_filter=relax/grid/repeat/n:1024/ --expect_extra_solve");
+    const int cg = run("--benchmark_filter=cg/grid/dispatches/n:1024/ --expect_extra_solve");
+    const int counted = run("--benchmark_filter=step/grid/repeat/n:1024/ --expect_extra_solve");
+
+    // Then
+    EXPECT_EQ(jacobi, 1);
+    EXPECT_EQ(cg, 1);
+    EXPECT_EQ(counted, 0);
+}

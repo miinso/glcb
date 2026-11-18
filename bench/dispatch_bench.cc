@@ -24,6 +24,17 @@
 // CPU's result: ulp/64 after 64 steps from the start, ulp/step in the one step
 // after the timed ones (bench/story.h has what is allowed and why).
 //
+// The solve stories (bench/solvers.h) take a Poisson problem through Jacobi
+// steps (relax) or conjugate gradient iterations (cg), all in textures. Their
+// steps come in solves of 16 from zero, a restart before each, so `steps` is
+// a multiple of 16 and s/step has a sixteenth of a restart in it. After the
+// last frame x is compared with the CPU's solve:
+// Jacobi to the bit, conjugate gradients in ulps of the largest element of x
+// (bench/solve.h has what is allowed and why), which ulp_of_largest/16
+// reports. Every solve leaves the same x, so the restarts also count the
+// solves on the device, and the count is compared with the steps that were
+// timed.
+//
 // copies/step is how often a step had the device copy a gathered array's
 // buffer into its texture (Device::gatherCopies): 1 for the gather story over
 // buffers, which is why that one is slow, and 0 for the others.
@@ -34,8 +45,11 @@
 // nothing. --expect_extra_step makes every benchmark expect one step more
 // than it runs, --expect_extra_last_step does the same to the blend story's
 // step after the timing alone, and --expect_extra_copy makes every benchmark
-// expect one copy more than its steps call for; dispatch_bench_test uses them
-// to see that exit status.
+// expect one copy more than its steps call for, and --expect_extra_solve
+// makes a solve story expect one solve more than it restarted;
+// dispatch_bench_test uses them to see that exit status. The program also
+// exits with 1 if no benchmark has
+// the name asked for: a run of nothing has checked nothing.
 //
 // --angle_backend=gl makes ANGLE draw with the desktop OpenGL driver instead
 // of what it picks itself (on Windows, Direct3D 11): the same card, another
@@ -46,6 +60,7 @@
 // The driver decides what the numbers mean. On Mesa llvmpipe (this
 // repository's CI, any machine without a graphics card) they time a CPU
 // rasterizer.
+#include "bench/solvers.h"
 #include "bench/stories.h"
 #include "glcb/angle.h"
 #include "test/real_gl/headless.h"
@@ -65,10 +80,18 @@ int g_wrong = 0;            // benchmarks whose result was not what was computed
 uint32_t g_extraSteps = 0;  // steps expected beyond the ones run: --expect_extra_step
 uint32_t g_extraLastSteps = 0;  // and in the blend story's step after the timing: --expect_extra_last_step
 uint32_t g_extraCopies = 0;     // copies expected beyond the ones the steps call for: --expect_extra_copy
+uint32_t g_extraSolves = 0;     // solves expected beyond the ones a solve story restarted: --expect_extra_solve
 
 void fail(benchmark::State& state, const std::string& why) {
     ++g_wrong;
     state.SkipWithError(why);
+}
+
+// Elements a second through the steps, and the time of a step.
+void rates(benchmark::State& state, uint32_t n, uint32_t steps) {
+    state.SetItemsProcessed(int64_t(state.iterations()) * n * steps);
+    state.counters["s/step"] = benchmark::Counter(double(state.iterations()) * steps,
+                                                  benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
 }
 
 void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
@@ -114,20 +137,65 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
         state.counters["ulp/" + std::to_string(bench::kAccuracySteps)] = double(drift.worst);
         state.counters["ulp/step"] = double(last.worst);
     }
-    state.SetItemsProcessed(int64_t(state.iterations()) * n * steps);
-    state.counters["s/step"] = benchmark::Counter(double(state.iterations()) * steps,
-                                                  benchmark::Counter::kIsRate | benchmark::Counter::kInvert);
+    rates(state, n, steps);
+}
+
+// A solve story: a frame is steps / 16 solves.
+void runSolve(benchmark::State& state, bench::Solver solver) {
+    const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
+    glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }));
+    const bench::SolveStage stage = bench::solveStage(dev, solver, n);
+    if (!stage.ok()) return fail(state, stage.why);
+
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const uint32_t solves = steps / bench::kSolveSteps;
+    uint64_t frames = 0;
+    const auto frame = [&] {
+        cb.reset();
+        bench::record(cb, stage, frames++ * solves, solves);
+        dev.submit(pass, cb);
+        glFinish();
+    };
+
+    frame();  // not timed
+    for (auto _ : state) frame();
+    const bench::Drift last = bench::judgeSolve(dev, stage, g_extraSteps);
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) return fail(state, "GL error " + std::to_string(error));
+    if (!last.wrong.empty()) return fail(state, last.wrong);
+    // The steps the time is divided by, and the solves the device counted.
+    const uint64_t ran = (uint64_t(state.iterations()) + 1) * steps;
+    const std::string mistallied = bench::mistallied(dev, stage, ran, g_extraSolves);
+    if (!mistallied.empty()) return fail(state, mistallied);
+    const std::string miscopied = bench::miscopied(dev, stage, ran, g_extraCopies);
+    if (!miscopied.empty()) return fail(state, miscopied);
+    state.counters["copies/step"] = double(dev.gatherCopies()) / double(ran);
+    state.counters["ulp_of_largest/" + std::to_string(bench::kSolveSteps)] = double(last.worst);
+    rates(state, n, steps);
+}
+
+benchmark::Benchmark* timed(benchmark::Benchmark* made) {
+    return made->ArgNames({"n", "steps"})->UseRealTime()->Unit(benchmark::kMicrosecond);
 }
 
 void add(bench::Story story, bool oneRepeat) {
     const std::string name = bench::name(story) + (oneRepeat ? "/repeat" : "/dispatches");
-    benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { run(state, story, oneRepeat); })
-        ->ArgNames({"n", "steps"})
+    timed(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { run(state, story, oneRepeat); }))
         ->Args({1 << 10, 64})   // what a step costs
         ->Args({1 << 16, 16})
-        ->Args({1 << 20, 4})    // how fast elements go through
-        ->UseRealTime()
-        ->Unit(benchmark::kMicrosecond);
+        ->Args({1 << 20, 4});   // how fast elements go through
+}
+
+// Jacobi's steps are one repeat command a solve, an iteration of conjugate
+// gradients is dispatches. The grids are 32, 256 and 1024 a side.
+void add(bench::Solver solver) {
+    const std::string name = bench::name(solver) + (solver == bench::Solver::Relax ? "/repeat" : "/dispatches");
+    timed(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }))
+        ->Args({1 << 10, 4 * bench::kSolveSteps})  // what a step costs
+        ->Args({1 << 16, bench::kSolveSteps})
+        ->Args({1 << 20, bench::kSolveSteps});     // how fast elements go through
 }
 
 // The name after --angle_backend= if `argument` is that flag, else null.
@@ -171,20 +239,24 @@ int main(int argc, char** argv) {
         add({grid, /*gathers=*/true}, /*oneRepeat=*/true);
         add({grid, /*gathers=*/false, /*floats=*/true}, /*oneRepeat=*/true);
     }
+    add(bench::Solver::Relax);
+    add(bench::Solver::Cg);
     // The program's own flag, taken out before the library reads the rest.
     int kept = 1;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
         else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
         else if (std::strcmp(argv[i], "--expect_extra_copy") == 0) g_extraCopies = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_solve") == 0) g_extraSolves = 1;
         else if (backendIn(argv[i])) continue;  // read above
         else argv[kept++] = argv[i];
     }
     argc = kept;
     benchmark::Initialize(&argc, argv);
     if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
-    benchmark::RunSpecifiedBenchmarks();
+    const size_t matched = benchmark::RunSpecifiedBenchmarks();
     benchmark::Shutdown();
     if (g_wrong != 0) std::fprintf(stderr, "%d benchmark(s) did not compute what they timed\n", g_wrong);
-    return g_wrong == 0 ? 0 : 1;
+    if (matched == 0) std::fprintf(stderr, "no benchmark has that name: nothing was run\n");
+    return g_wrong == 0 && matched != 0 ? 0 : 1;
 }

@@ -204,6 +204,25 @@ inline Drift judgeSolve(Solver solver, uint32_t n, const std::vector<float>& x, 
     return solver == Solver::Relax ? judge("x", x, want, 0) : judgeToLargest("x", x, want, kCgUlpsOfLargest);
 }
 
+// A run is held to its solves. Every solve starts again from zero, so x says
+// nothing of how many there were: the restart of a solve therefore adds 1 to
+// every element of a tally, which is read after the run. Empty if `steps`
+// steps are whole solves of kSolveSteps and every element of the tally counts
+// that many; else what is not so. `extraSolves` makes the run expect that
+// many more, for the run that has to fail.
+inline std::string mistallied(const std::vector<uint32_t>& tally, size_t n, uint64_t steps, uint64_t extraSolves) {
+    if (steps % kSolveSteps != 0)
+        return std::to_string(steps) + " steps are no whole number of solves of " + std::to_string(kSolveSteps);
+    if (tally.size() != n)
+        return "the tally holds " + std::to_string(tally.size()) + " elements, not " + std::to_string(n);
+    const uint64_t want = steps / kSolveSteps + extraSolves;
+    for (size_t i = 0; i < n; ++i)
+        if (tally[i] != want)
+            return "over " + std::to_string(steps) + " steps element " + std::to_string(i) + " of the tally counts " +
+                   std::to_string(tally[i]) + " solves, not " + std::to_string(want);
+    return std::string();
+}
+
 // A solve gathers arrays that live in textures only: the device copies none.
 inline uint64_t copies(Solver, uint64_t) { return 0; }
 

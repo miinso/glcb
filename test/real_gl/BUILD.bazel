@@ -132,23 +132,6 @@ cc_test(
 )
 
 cc_test(
-    name = "solver_test",
-    size = "small",
-    srcs = ["solver_test.cc"],
-    copts = WARNINGS,
-    tags = ["real_gl"],
-    target_compatible_with = LINUX,
-    deps = [
-        ":headless",
-        "//glcb",
-        "//glcb:angle",
-        "//glcb:kernel",
-        "//glcb:reduce",
-        "@googletest//:gtest_main",
-    ],
-)
-
-cc_test(
     name = "angle_ext_test",
     size = "small",
     srcs = ["angle_ext_test.cc"],

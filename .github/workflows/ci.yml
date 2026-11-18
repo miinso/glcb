@@ -167,7 +167,8 @@ jobs:
       # directory of their own: what is run here is what is handed over.
       # Each check the program makes has a run that must fail by it alone, as
       # in dispatch_bench_test: counted steps, the floats after a run of steps,
-      # the floats of the last step, and the copies the device counted.
+      # the floats of the last step, the copies the device counted, and the
+      # solves of Jacobi and of conjugate gradients with how many there were.
       - name: One iteration of every benchmark, and the runs that must fail
         shell: pwsh
         run: |
@@ -179,7 +180,11 @@ jobs:
             @('--benchmark_filter=step/feedback/repeat/n:1024/', '--expect_extra_step'),
             @('--benchmark_filter=blend/grid/repeat/n:1024/', '--expect_extra_step'),
             @('--benchmark_filter=blend/feedback/repeat/n:1024/', '--expect_extra_last_step'),
-            @('--benchmark_filter=gather/feedback/repeat/n:1024/', '--expect_extra_copy')
+            @('--benchmark_filter=gather/feedback/repeat/n:1024/', '--expect_extra_copy'),
+            @('--benchmark_filter=relax/grid/repeat/n:1024/', '--expect_extra_step'),
+            @('--benchmark_filter=cg/grid/dispatches/n:1024/', '--expect_extra_step'),
+            @('--benchmark_filter=cg/grid/dispatches/n:1024/', '--expect_extra_copy'),
+            @('--benchmark_filter=relax/grid/repeat/n:1024/', '--expect_extra_solve')
           )
           foreach ($flags in $mustFail) {
             ./bench-windows/dispatch_bench.exe --benchmark_min_time=1x @flags
