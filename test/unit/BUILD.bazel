@@ -25,6 +25,7 @@ UNITS = {
     "readback_queue_test": "//glcb:readback",
     "reduce_test": "//glcb:reduce",
     "ring_test": "//glcb:ring",
+    "rounding_test": "//bench:rounding",
     "sampling_test": "//bench:sampling",
     "shader_test": "//glcb:shader",
     "solve_test": "//bench:solve",

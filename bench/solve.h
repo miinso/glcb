@@ -12,6 +12,7 @@
 #pragma once
 
 #include "bench/accuracy.h"
+#include "bench/rounding.h"
 #include "bench/story.h"
 #include "glcb/reduce.h"
 
@@ -94,15 +95,18 @@ struct Leeway {
     bool fuseDots = false;      // the first stage of a dot product: sum = fma(a, b, sum)
     bool fuseUpdates = false;   // x + alpha p, r - alpha q and r + beta p
     uint32_t divisionUlps = 0;  // every quotient lands this many floats off (Division)
+    bool reciprocal = false;    // every quotient is a product with the reciprocal: two roundings
 };
 
 // A driver's division: the quotient, `ulps` floats from where it rounds to,
-// above it the first time, below it the next, and so on in turn.
+// above it the first time, below it the next, and so on in turn. The
+// quotient is the rounded one, or the product with the rounded reciprocal.
 struct Division {
     uint32_t ulps = 0;
     bool up = false;
+    bool reciprocal = false;
     float operator()(float a, float b) {
-        float quotient = a / b;
+        float quotient = reciprocal ? quotientByReciprocal(a, b) : a / b;
         up = !up;
         const float towards = up ? std::numeric_limits<float>::infinity() : -std::numeric_limits<float>::infinity();
         for (uint32_t i = 0; i < ulps; ++i) quotient = std::nextafter(quotient, towards);
@@ -139,7 +143,7 @@ inline float dot(const std::vector<float>& a, const std::vector<float>& b, bool 
 inline std::vector<float> conjugate(uint32_t n, uint32_t iterations, Leeway leeway = {}) {
     const uint32_t side = sideOf(n);
     std::vector<float> x(n, 0.0f), r = detail::rightHandSides(n), p = r, q(n);
-    Division divide{leeway.divisionUlps};
+    Division divide{leeway.divisionUlps, false, leeway.reciprocal};
     const auto dot = [&](const std::vector<float>& a, const std::vector<float>& b) {
         return detail::dot(a, b, leeway.fuseDots);
     };
@@ -161,6 +165,62 @@ inline std::vector<float> conjugate(uint32_t n, uint32_t iterations, Leeway leew
         rr = next;
     }
     return x;
+}
+
+// A way a CPU might round an iteration, and what to call it.
+struct Rounding {
+    std::string name;
+    Leeway leeway;
+};
+
+// The roundings a device's solve is held against to tell which it took:
+// every combination of quotients by the reciprocal, fused updates and fused
+// dot products. The first is the reference's, which does none of them.
+inline std::vector<Rounding> roundings() {
+    std::vector<Rounding> all;
+    for (uint32_t choice = 0; choice < 8; ++choice) {
+        Rounding rounding;
+        rounding.leeway.reciprocal = (choice & 1u) != 0;
+        rounding.leeway.fuseUpdates = (choice & 2u) != 0;
+        rounding.leeway.fuseDots = (choice & 4u) != 0;
+        const auto named = [&](bool taken, const char* what) {
+            if (taken) rounding.name += (rounding.name.empty() ? "" : ", ") + std::string(what);
+        };
+        named(rounding.leeway.reciprocal, "quotients by the reciprocal");
+        named(rounding.leeway.fuseUpdates, "fused updates");
+        named(rounding.leeway.fuseDots, "fused dot products");
+        if (choice == 0) rounding.name = "every operation rounded";
+        all.push_back(rounding);
+    }
+    return all;
+}
+
+// How far a solve is from the CPU's with one of the roundings, in ulps of
+// the largest element.
+struct Distance {
+    std::string from;
+    uint32_t ulps = 0;
+};
+
+// How far x, a solve of `iterations` iterations over n unknowns, is from the
+// CPU's with each of the roundings: 0 from the one it took.
+inline std::vector<Distance> ulpsFromEach(uint32_t n, const std::vector<float>& x, uint32_t iterations) {
+    assert(x.size() == n && "a solution has an element for every unknown");
+    std::vector<Distance> distances;
+    for (const Rounding& rounding : roundings()) {
+        const std::vector<float> want = conjugate(n, iterations, rounding.leeway);
+        const uint32_t ulps = compareToLargest(x.data(), want.data(), n, std::numeric_limits<uint32_t>::max()).worst;
+        distances.push_back({rounding.name, ulps});
+    }
+    return distances;
+}
+
+// Those distances, a line a rounding.
+inline std::string saidOfEach(uint32_t n, uint32_t iterations, const std::vector<Distance>& distances) {
+    std::string said = "cg over " + std::to_string(n) + " after " + std::to_string(iterations) +
+                       " iterations, in ulps of the largest element from a CPU's with";
+    for (const Distance& distance : distances) said += "\n  " + distance.from + ": " + std::to_string(distance.ulps);
+    return said;
 }
 
 // x after `steps` steps of the solver from zero, by the reference.

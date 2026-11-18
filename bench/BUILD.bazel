@@ -46,6 +46,15 @@ cc_library(
     visibility = ["//test/unit:__pkg__"],
 )
 
+# Which of two ways of rounding a device took for an operation. GL-free: its
+# suite is //test/unit:rounding_test.
+cc_library(
+    name = "rounding",
+    hdrs = ["rounding.h"],
+    visibility = ["//test/unit:__pkg__"],
+    deps = [":accuracy"],
+)
+
 # What a story leaves in its arrays, worked out on the CPU. GL-free: its suite
 # is //test/unit:story_test.
 cc_library(
@@ -64,6 +73,7 @@ cc_library(
     visibility = ["//test/unit:__pkg__"],
     deps = [
         ":accuracy",
+        ":rounding",
         ":story",
         "//glcb:reduce",
     ],
@@ -101,6 +111,7 @@ cc_library(
     name = "solvers",
     hdrs = ["solvers.h"],
     deps = [
+        ":rounding",
         ":solve",
         ":stories",
         "//glcb",

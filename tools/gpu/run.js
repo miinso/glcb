@@ -22,8 +22,8 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '../..');
 // Nothing here waits without a limit: a look for a browser, and a page, which
-// tools/wasm/page.js gives the browser 30 s to start, the page 60 s to report, and takes 5 s more to leave.
-const PROBE_MS = 10000, PAGE_MS = 100000;
+// tools/wasm/page.js gives the browser 30 s to start, the page 180 s to report, and takes 5 s more to leave.
+const PROBE_MS = 10000, PAGE_MS = 220000;
 
 // name, the executable on Windows with its directory under an install root,
 // the application on macOS, and the names it goes by on a PATH.

@@ -20,12 +20,15 @@
 // run is held to that (mistallied()).
 #pragma once
 
+#include "bench/rounding.h"
 #include "bench/solve.h"
 #include "bench/stories.h"
 #include "glcb/glcb.h"
 #include "glcb/kernel.h"
+#include "glcb/reduce.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -48,6 +51,58 @@ inline std::string neighboursOf(const std::string& from) {
            "float d = row > 0 ? load_" + from + "(gid - P.side) : 0.0;\n"
            "float u = row < P.side - 1 ? load_" + from + "(gid + P.side) : 0.0;\n";
 }
+
+// A Jacobi step: x = (b + the four neighbours of the x it gathers) / 4.
+inline glcb::kernel::Kernel relaxKernel() {
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1}, i32{glcb::kernel::Scalar::I32, 1};
+    glcb::kernel::Kernel k;
+    k.name = "relax";
+    k.in = {{"b", f32}};
+    k.gather = {{"x", f32}};
+    k.out = {{"x", f32}};
+    k.params = {{"side", i32}};
+    k.body = neighboursOf("x") + "s.x = (s.b + l + r + d + u) * 0.25;";
+    return k;
+}
+
+// The three kernels of a conjugate gradient iteration.
+// q = A p
+inline glcb::kernel::Kernel applyKernel() {
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1}, i32{glcb::kernel::Scalar::I32, 1};
+    glcb::kernel::Kernel k;
+    k.name = "apply";
+    k.gather = {{"p", f32}};
+    k.out = {{"q", f32}};
+    k.params = {{"side", i32}};
+    k.body = neighboursOf("p") + "s.q = 4.0 * load_p(gid) - l - r - d - u;";
+    return k;
+}
+// x += alpha p, r -= alpha q, with alpha = r.r / p.q
+inline glcb::kernel::Kernel advanceKernel() {
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1};
+    glcb::kernel::Kernel k;
+    k.name = "advance";
+    k.in = {{"x", f32}, {"r", f32}, {"p", f32}, {"q", f32}};
+    k.gather = {{"rr", f32}, {"pq", f32}};
+    k.out = {{"x", f32}, {"r", f32}};
+    k.body = "float alpha = load_rr(0) / load_pq(0);\ns.x = s.x + alpha * s.p;\ns.r = s.r - alpha * s.q;";
+    return k;
+}
+// p = r + beta p, with beta = the new r.r / the old
+inline glcb::kernel::Kernel directKernel() {
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1};
+    glcb::kernel::Kernel k;
+    k.name = "direct";
+    k.in = {{"r", f32}, {"p", f32}};
+    k.gather = {{"next", f32}, {"last", f32}};
+    k.out = {{"p", f32}};
+    k.body = "float beta = load_next(0) / load_last(0);\ns.p = s.r + beta * s.p;";
+    return k;
+}
+
+// The two dot products of an iteration, as terms of a reduction.
+constexpr const char* kTermOfRr = "load_r(i) * load_r(i)";
+constexpr const char* kTermOfPq = "load_p(i) * load_q(i)";
 
 }  // namespace detail
 
@@ -76,8 +131,7 @@ inline SolveStage solveStage(glcb::Device& dev, Solver solver, uint32_t n) {
     using glcb::kernel::Kernel;
     using glcb::kernel::Layout;
     using glcb::kernel::Program;
-    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1}, i32{glcb::kernel::Scalar::I32, 1},
-        u32{glcb::kernel::Scalar::U32, 1};
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1}, u32{glcb::kernel::Scalar::U32, 1};
 
     SolveStage s;
     s.solver = solver;
@@ -102,10 +156,12 @@ inline SolveStage solveStage(glcb::Device& dev, Solver solver, uint32_t n) {
         return s.ok() ? made(dev.createBindGroup(of, in, out, gather, &why)) : 0;
     };
 
+    // An array that cannot be made says so before a right-hand side of that size is worked out.
+    for (glcb::ArrayId& id : s.x) id = array(nullptr);
+    if (!s.ok()) return s;
     std::vector<float> rhs(n);
     for (uint32_t i = 0; i < n; ++i) rhs[i] = rightHandSide(i);
     s.b = array(rhs.data());
-    for (glcb::ArrayId& id : s.x) id = array(nullptr);
     const std::vector<uint32_t> none(n, 0u);
     for (int f = 0; f < 2; ++f) s.tally[f] = made(dev.createArray(u32, n, none.data(), Home::Texture, &why));
 
@@ -115,15 +171,8 @@ inline SolveStage solveStage(glcb::Device& dev, Solver solver, uint32_t n) {
         clear.in = {{"tally", u32}};
         clear.out = {{"x", f32}, {"tally", u32}};
         clear.body = "s.x = 0.0;\ns.tally = s.tally + 1u;";
-        Kernel relax;
-        relax.name = "relax";
-        relax.in = {{"b", f32}};
-        relax.gather = {{"x", f32}};
-        relax.out = {{"x", f32}};
-        relax.params = {{"side", i32}};
-        relax.body = detail::neighboursOf("x") + "s.x = (s.b + l + r + d + u) * 0.25;";
         s.restart = pipeline(clear);
-        s.relax = pipeline(relax);
+        s.relax = pipeline(detail::relaxKernel());
         for (int f = 0; f < 2; ++f) {
             s.restarts[f] = group(s.restart, {{"tally", s.tally[f]}}, {{"x", s.x[0]}, {"tally", s.tally[1 - f]}}, {});
             s.relaxes[f] = group(s.relax, {{"b", s.b}}, {{"x", s.x[1 - f]}}, {{"x", s.x[f]}});
@@ -136,37 +185,19 @@ inline SolveStage solveStage(glcb::Device& dev, Solver solver, uint32_t n) {
     start.in = {{"b", f32}, {"tally", u32}};
     start.out = {{"x", f32}, {"r", f32}, {"p", f32}, {"tally", u32}};
     start.body = "s.x = 0.0;\ns.r = s.b;\ns.p = s.b;\ns.tally = s.tally + 1u;";
-    Kernel apply;  // q = A p
-    apply.name = "apply";
-    apply.gather = {{"p", f32}};
-    apply.out = {{"q", f32}};
-    apply.params = {{"side", i32}};
-    apply.body = detail::neighboursOf("p") + "s.q = 4.0 * load_p(gid) - l - r - d - u;";
-    Kernel advance;  // x += alpha p, r -= alpha q, with alpha = r.r / p.q
-    advance.name = "advance";
-    advance.in = {{"x", f32}, {"r", f32}, {"p", f32}, {"q", f32}};
-    advance.gather = {{"rr", f32}, {"pq", f32}};
-    advance.out = {{"x", f32}, {"r", f32}};
-    advance.body = "float alpha = load_rr(0) / load_pq(0);\ns.x = s.x + alpha * s.p;\ns.r = s.r - alpha * s.q;";
-    Kernel direct;  // p = r + beta p, with beta = the new r.r / the old
-    direct.name = "direct";
-    direct.in = {{"r", f32}, {"p", f32}};
-    direct.gather = {{"next", f32}, {"last", f32}};
-    direct.out = {{"p", f32}};
-    direct.body = "float beta = load_next(0) / load_last(0);\ns.p = s.r + beta * s.p;";
     s.restart = pipeline(start);
-    s.apply = pipeline(apply);
-    s.advance = pipeline(advance);
-    s.direct = pipeline(direct);
+    s.apply = pipeline(detail::applyKernel());
+    s.advance = pipeline(detail::advanceKernel());
+    s.direct = pipeline(detail::directKernel());
     for (int f = 0; f < 2; ++f) {
         s.r[f] = array(nullptr);
         s.p[f] = array(nullptr);
     }
     s.q = array(nullptr);
     for (int f = 0; f < 2 && s.ok(); ++f) {
-        s.rr[f] = dev.createReduction(f32, kSolveWindow, {{"r", f32}}, "load_r(i) * load_r(i)", {{"r", s.r[f]}}, &why);
+        s.rr[f] = dev.createReduction(f32, kSolveWindow, {{"r", f32}}, detail::kTermOfRr, {{"r", s.r[f]}}, &why);
         made(s.rr[f].result);
-        s.pq[f] = dev.createReduction(f32, kSolveWindow, {{"p", f32}, {"q", f32}}, "load_p(i) * load_q(i)",
+        s.pq[f] = dev.createReduction(f32, kSolveWindow, {{"p", f32}, {"q", f32}}, detail::kTermOfPq,
                                       {{"p", s.p[f]}, {"q", s.q}}, &why);
         made(s.pq[f].result);
     }
@@ -261,6 +292,216 @@ inline std::string mistallied(glcb::Device& dev, const SolveStage& s, uint64_t s
 // solves the stage has run on it; else what solve.h's miscopied() says.
 inline std::string miscopied(const glcb::Device& dev, const SolveStage& s, uint64_t steps, uint64_t extraCopies) {
     return miscopied(s.solver, steps, dev.gatherCopies(), extraCopies);
+}
+
+// An iteration of conjugate gradients taken apart: each of its operations run
+// once by the kernels of the solve, over n elements in no pattern, and held
+// against the CPU's. Where a device's solve is not the CPU's to the bit
+// (judgeSolve() says how far), this says which operation it rounds otherwise.
+//
+//   A p            exact on the CPU, so an element is the CPU's or it is not
+//   p.q, r.r       the first stage of each reduction, which is where the
+//                  products are: a sum of 64 an element, of rounded products
+//                  or of fused ones
+//   a / b          a kernel of its own, a division an element: the rounded
+//                  quotient, or a times the rounded 1 / b
+//   the updates    by `advance` and `direct` themselves, with an alpha and a
+//                  beta that are a number over 1, a quotient any division
+//                  gets right: the product rounded and then added, or fused
+struct Probe {
+    uint32_t n = 0;
+    Choice apply;         // A p, which has one candidate: `neither` of its `count` are not the CPU's
+    Choice pq, rr;        // the windows of the two dot products: rounded or fused
+    Choice quotient;      // rounded or by the reciprocal
+    Choice xUpdate, rUpdate, pUpdate;  // x + alpha p, r - alpha q, r + beta p: rounded or fused
+    std::string why;      // why there is none, when ok() is false
+
+    [[nodiscard]] bool ok() const { return why.empty(); }
+};
+
+inline Probe probe(glcb::Device& dev, uint32_t n) {
+    using glcb::Bind;
+    using glcb::kernel::Home;
+    using glcb::kernel::Kernel;
+    using glcb::kernel::Layout;
+    using glcb::kernel::Program;
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1};
+
+    Probe found;
+    found.n = n;
+    const Side side{int32_t(sideOf(n)), {}};
+    std::string why;
+    const auto made = [&](uint32_t id) {
+        if (id == 0 && found.why.empty()) found.why = "no probe: " + why;
+        return id;
+    };
+    const auto pipeline = [&](const Kernel& kernel) {
+        Layout textures;
+        textures.in.assign(kernel.in.size(), Home::Texture);
+        textures.out.assign(kernel.out.size(), Home::Texture);
+        return made(dev.createComputePipeline(Program{{&kernel}}, textures, &why));
+    };
+    const auto array = [&](uint32_t count, const float* data) {
+        return made(dev.createArray(f32, count, data, Home::Texture, &why));
+    };
+
+    // What the operations write. Arrays that cannot be made say so before
+    // the numbers are worked out.
+    const uint32_t windows = glcb::reduce::stages(n, kSolveWindow).front();
+    const glcb::ArrayId applied = array(n, nullptr), quotients = array(n, nullptr), xNext = array(n, nullptr),
+                        rNext = array(n, nullptr), pNext = array(n, nullptr), pqSums = array(windows, nullptr),
+                        rrSums = array(windows, nullptr);
+    if (!found.ok()) return found;
+
+    // Numbers in no pattern, each array from another stretch of the
+    // right-hand side's; the divisors are between a half and one and a half.
+    const auto numbers = [n](uint32_t stretch, float plus) {
+        std::vector<float> v(n);
+        for (uint32_t i = 0; i < n; ++i) v[i] = rightHandSide(stretch * n + i) + plus;
+        return v;
+    };
+    const std::vector<float> x = numbers(1, 0.0f), r = numbers(2, 0.0f), p = numbers(3, 0.0f), q = numbers(4, 0.0f),
+                             divisors = numbers(5, 1.0f);
+    const float alpha = rightHandSide(6 * n) + 1.0f, beta = rightHandSide(6 * n + 1) + 1.0f, one = 1.0f;
+    const glcb::ArrayId ax = array(n, x.data()), ar = array(n, r.data()), ap = array(n, p.data()),
+                        aq = array(n, q.data()), ad = array(n, divisors.data()), aAlpha = array(1, &alpha),
+                        aBeta = array(1, &beta), aOne = array(1, &one);
+
+    Kernel divide;
+    divide.name = "divide";
+    divide.in = {{"a", f32}, {"b", f32}};
+    divide.out = {{"q", f32}};
+    divide.body = "s.q = s.a / s.b;";
+    const glcb::ComputePipelineId pApply = pipeline(detail::applyKernel()), pAdvance = pipeline(detail::advanceKernel()),
+                                  pDirect = pipeline(detail::directKernel()), pDivide = pipeline(divide);
+    // The first stage of each reduction, as Device::createReduction makes it.
+    const glcb::ComputePipelineId pPq = pipeline(
+        glcb::reduce::stage("terms", f32, {{"p", f32}, {"q", f32}}, detail::kTermOfPq, kSolveWindow));
+    const glcb::ComputePipelineId pRr =
+        pipeline(glcb::reduce::stage("terms", f32, {{"r", f32}}, detail::kTermOfRr, kSolveWindow));
+    if (!found.ok()) return found;
+    const glcb::BindGroupId gPq =
+        made(dev.createBindGroup(pPq, {}, {{"sum", pqSums}}, {{"p", ap}, {"q", aq}}, &why));
+    const glcb::BindGroupId gRr = made(dev.createBindGroup(pRr, {}, {{"sum", rrSums}}, {{"r", ar}}, &why));
+    const glcb::BindGroupId gApply = made(dev.createBindGroup(pApply, {}, {{"q", applied}}, {{"p", ap}}, &why));
+    const glcb::BindGroupId gDivide =
+        made(dev.createBindGroup(pDivide, {{"a", ax}, {"b", ad}}, {{"q", quotients}}, {}, &why));
+    const glcb::BindGroupId gAdvance =
+        made(dev.createBindGroup(pAdvance, {{"x", ax}, {"r", ar}, {"p", ap}, {"q", aq}}, {{"x", xNext}, {"r", rNext}},
+                                 {{"rr", aAlpha}, {"pq", aOne}}, &why));
+    const glcb::BindGroupId gDirect = made(dev.createBindGroup(pDirect, {{"r", ar}, {"p", ap}}, {{"p", pNext}},
+                                                               {{"next", aBeta}, {"last", aOne}}, &why));
+    if (!found.ok()) return found;
+
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    cb.setComputePipeline(pApply);
+    cb.setBindGroup(gApply);
+    cb.dispatch(n, 1, side);
+    cb.setComputePipeline(pPq);
+    cb.setBindGroup(gPq);
+    cb.dispatch(windows, 1);
+    cb.setComputePipeline(pRr);
+    cb.setBindGroup(gRr);
+    cb.dispatch(windows, 1);
+    cb.setComputePipeline(pDivide);
+    cb.setBindGroup(gDivide);
+    cb.dispatch(n, 1);
+    cb.setComputePipeline(pAdvance);
+    cb.setBindGroup(gAdvance);
+    cb.dispatch(n, 1);
+    cb.setComputePipeline(pDirect);
+    cb.setBindGroup(gDirect);
+    cb.dispatch(n, 1);
+    dev.submit(pass, cb);
+
+    // The CPU's candidates, an operation at a time.
+    std::vector<float> first(n), second(n);
+    const auto chosen = [&](glcb::ArrayId from) {
+        const std::vector<float> got = all<float>(dev, from, n);
+        return choose(got.data(), first.data(), second.data(), n);
+    };
+    for (uint32_t i = 0; i < n; ++i) {
+        const detail::Neighbours around = detail::neighbours(p, uint32_t(side.side), i);
+        first[i] = 4.0f * p[i] - around.l - around.r - around.d - around.u;
+    }
+    second = first;
+    found.apply = chosen(applied);
+    const auto windowsChosen = [&](glcb::ArrayId sums, const std::vector<float>& a, const std::vector<float>& b) {
+        std::vector<float> rounded(windows, 0.0f), fused(windows, 0.0f);
+        for (uint32_t i = 0; i < n; ++i) {
+            rounded[i / kSolveWindow] = detail::madd(a[i], b[i], rounded[i / kSolveWindow], false);
+            fused[i / kSolveWindow] = detail::madd(a[i], b[i], fused[i / kSolveWindow], true);
+        }
+        const std::vector<float> got = all<float>(dev, sums, windows);
+        return choose(got.data(), rounded.data(), fused.data(), windows);
+    };
+    found.pq = windowsChosen(pqSums, p, q);
+    found.rr = windowsChosen(rrSums, r, r);
+    for (uint32_t i = 0; i < n; ++i) {
+        first[i] = x[i] / divisors[i];
+        second[i] = quotientByReciprocal(x[i], divisors[i]);
+    }
+    found.quotient = chosen(quotients);
+    const auto updated = [&](float scale, const std::vector<float>& v, const std::vector<float>& to, glcb::ArrayId from) {
+        for (uint32_t i = 0; i < n; ++i) {
+            first[i] = mulAdd(scale, v[i], to[i]);
+            second[i] = std::fma(scale, v[i], to[i]);
+        }
+        return chosen(from);
+    };
+    found.xUpdate = updated(alpha, p, x, xNext);
+    found.rUpdate = updated(-alpha, q, r, rNext);
+    found.pUpdate = updated(beta, p, r, pNext);
+    dev.invalidate();  // the reads bound things of their own
+    return found;
+}
+
+// What a probe found, a line an operation.
+inline std::string said(const Probe& found) {
+    return "A p: " + std::to_string(found.apply.neither) + " of " + std::to_string(found.apply.count) +
+           " elements are not the CPU's\n" + said("p.q by 64", found.pq, "rounded", "fused") + "\n" +
+           said("r.r by 64", found.rr, "rounded", "fused") + "\n" +
+           said("a / b", found.quotient, "rounded", "by the reciprocal") + "\n" +
+           said("x + alpha p", found.xUpdate, "rounded", "fused") + "\n" +
+           said("r - alpha q", found.rUpdate, "rounded", "fused") + "\n" +
+           said("r + beta p", found.pUpdate, "rounded", "fused");
+}
+
+// Which rounding a device's solve took: one solve by conjugate gradients
+// from zero, and how far it lands from the CPU's with each of solve.h's
+// roundings. The probe says what one operation does; this says whether that
+// accounts for the whole solve, which it does where a distance is 0.
+struct Taken {
+    uint32_t n = 0;
+    std::vector<Distance> from;  // a distance a rounding, in ulps of the largest element
+    std::string why;             // why there is none, when ok() is false
+
+    [[nodiscard]] bool ok() const { return why.empty(); }
+};
+
+inline Taken taken(glcb::Device& dev, uint32_t n) {
+    Taken found;
+    found.n = n;
+    const SolveStage stage = solveStage(dev, Solver::Cg, n);
+    if (!stage.ok()) {
+        found.why = "no solve: " + stage.why;
+        return found;
+    }
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    record(cb, stage, 0, 1);
+    dev.submit(pass, cb);
+    found.from = ulpsFromEach(n, solution(dev, stage), kSolveSteps);
+    dev.invalidate();  // the read bound things of its own
+    return found;
+}
+
+// What was found, a line a rounding; or why there is nothing.
+inline std::string said(const Taken& found) {
+    return found.ok() ? saidOfEach(found.n, kSolveSteps, found.from) : found.why;
 }
 
 }  // namespace bench

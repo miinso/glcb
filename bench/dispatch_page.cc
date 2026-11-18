@@ -46,6 +46,12 @@
 // more than it ran, ?expect_extra_copy one copy more than its steps call for
 // and ?expect_extra_solve a solve story one solve more than it restarted: the
 // runs that have to fail (tools/wasm/run.sh).
+//
+// Under the table the page says how this driver rounds an iteration of
+// conjugate gradients, which is what ulp_lg/16 is made of: an iteration taken
+// apart, an operation a line (bench::probe), and a solve held against the
+// eight ways a CPU might round it (bench::taken), on the grids of the table
+// up to 256 a side. That is said, not judged.
 #include "bench/sampling.h"
 #include "bench/solvers.h"
 #include "bench/stories.h"
@@ -200,6 +206,22 @@ void finish(App& app) {
     ++app.at;
 }
 
+// How this driver rounds an iteration of conjugate gradients: said, not
+// judged. Where it could not be found out, why.
+std::string rounding(const std::vector<uint32_t>& sizes) {
+    glcb::Device dev;
+    const bench::Probe probe = bench::probe(dev, 1u << 16);
+    std::string said = "\nan iteration of conjugate gradients over " + std::to_string(probe.n) +
+                       ", an operation a line\n" + (probe.ok() ? bench::said(probe) : probe.why) + "\n";
+    // The CPU takes eight solves for each, a fifth of a second apiece at 256
+    // a side in this page's wasm: 1024 a side would add twenty seconds and
+    // more to a page that takes a minute.
+    for (const uint32_t n : sizes)
+        if (n <= 1u << 16) said += bench::said(bench::taken(dev, n)) + "\n";
+    const GLenum error = glGetError();
+    return error == GL_NO_ERROR ? said : "\nno word on the rounding: GL error " + std::to_string(error) + "\n";
+}
+
 void report(const App& app) {
     std::string table = "story             elements  steps    ms/run    (mean)   us/step  M items/s    gpu ms    (mean)  of";
     table += "  ulp/" + std::to_string(bench::kAccuracySteps) + " ulp/step ulp_lg/" + std::to_string(bench::kSolveSteps) +
@@ -230,6 +252,7 @@ void report(const App& app) {
         std::snprintf(line, sizeof line, " %11.2f\n", row.copies);
         table += line;
     }
+    table += rounding(app.settings.sizes);
     say(failures.empty() ? "PASS | " + std::to_string(app.rows.size()) + " cases computed what they timed" : "FAIL" + failures,
         table);
     emscripten_cancel_main_loop();

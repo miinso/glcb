@@ -91,6 +91,18 @@ case "$report" in
         status=1
         ;;
 esac
+# Scenario: under its table the page says how this driver rounds an iteration of conjugate gradients
+#   Given the page's report of a run that passed
+#   When what follows the table is read
+#   Then an iteration is taken apart in seven lines, an operation each
+#   And a solve on each of two grids is held against the eight ways a CPU might round it
+case "$report" in
+    *"A p: "*"p.q by 64: "*"r.r by 64: "*"a / b: "*"x + alpha p: "*"r - alpha q: "*"r + beta p: "*"cg over 1024 after 16 iterations"*"every operation rounded: "*"fused updates, fused dot products: "*"cg over 65536 after 16 iterations"*"every operation rounded: "*"fused updates, fused dot products: "*) ;;
+    *)
+        echo "bench/dispatch_page.html?quick: the report does not say how the driver rounds an iteration"
+        status=1
+        ;;
+esac
 
 # Scenario: a benchmark page whose numbers are not what it computed fails
 #   Given the page told to expect one step more than each case runs

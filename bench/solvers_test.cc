@@ -249,6 +249,148 @@ TEST_F(Solvers, ConjugateGradientsOnTheDeviceSolveTheSystem) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
+// Scenario: an iteration of conjugate gradients is taken apart, operation by operation
+//   Given a device, and arrays of 65536 numbers in no pattern
+//   When each operation of an iteration is run once by the kernels of the solve and held against the CPU's:
+//     A p, the two dot products, a division an element, and the three updates with an alpha and a beta
+//     whose quotients are exact
+//   Then on this tier's driver A p is the CPU's everywhere
+//   And every window of 64 of both dot products is the sum of rounded products, where more than a tenth
+//     would show fused ones
+//   And every quotient is the rounded one, where more than a tenth would show a product by the reciprocal
+//   And every update is the rounded product added, where more than a tenth would show a fused one
+//   And the driver raised no error
+TEST_F(Solvers, AnIterationIsTakenApartOperationByOperation) {
+    // Given / When
+    const bench::Probe probe = bench::probe(dev_, 65536);
+    ASSERT_TRUE(probe.ok()) << probe.why;
+    // Then
+    EXPECT_EQ(probe.n, 65536u);
+    EXPECT_EQ(probe.apply.count, 65536u);
+    EXPECT_EQ(probe.apply.open, 0u);
+    EXPECT_EQ(probe.apply.neither, 0u);
+    for (const bench::Choice* dot : {&probe.pq, &probe.rr}) {
+        EXPECT_EQ(dot->count, 1024u);
+        EXPECT_GT(dot->open, 102u);
+        EXPECT_EQ(dot->first, dot->open);
+        EXPECT_EQ(dot->second, 0u);
+        EXPECT_EQ(dot->neither, 0u);
+    }
+    for (const bench::Choice* each : {&probe.quotient, &probe.xUpdate, &probe.rUpdate, &probe.pUpdate}) {
+        EXPECT_EQ(each->count, 65536u);
+        EXPECT_GT(each->open, 6553u);
+        EXPECT_EQ(each->first, each->open);
+        EXPECT_EQ(each->second, 0u);
+        EXPECT_EQ(each->neither, 0u);
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: what the probe found is said a line an operation
+//   Given the probe of this tier's driver
+//   When it is said
+//   Then there are seven lines, the first of A p and the last of the direction's update,
+//     each naming its operation and what the elements that can tell chose
+TEST_F(Solvers, WhatTheProbeFoundIsSaidALineAnOperation) {
+    // Given
+    const bench::Probe probe = bench::probe(dev_, 65536);
+    ASSERT_TRUE(probe.ok()) << probe.why;
+    // When
+    const std::string lines = bench::said(probe);
+    // Then
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), '\n'), 6);
+    EXPECT_EQ(lines.rfind("A p: 0 of 65536 elements are not the CPU's\n", 0), 0u) << lines;
+    EXPECT_NE(lines.find("\np.q by 64: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nr.r by 64: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find(" of 1024 that can tell\n"), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\na / b: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find(" rounded, 0 by the reciprocal of the "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nx + alpha p: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nr - alpha q: "), std::string::npos) << lines;
+    EXPECT_NE(lines.find("\nr + beta p: "), std::string::npos) << lines;
+    EXPECT_EQ(lines.find("neither"), std::string::npos) << lines;
+}
+
+// Scenario: a probe over more elements than a texture holds is refused
+//   Given a grid with more elements than the largest texture of this device has texels
+//   When the probe is asked for
+//   Then there is none, and why is said
+TEST_F(Solvers, AProbeOverMoreElementsThanATextureHoldsIsRefused) {
+    // Given
+    const uint64_t side = uint64_t(dev_.caps().textureSize) + 1;
+    if (side * side > std::numeric_limits<uint32_t>::max()) GTEST_SKIP() << "no such grid in 32 bits";
+    // When
+    const bench::Probe probe = bench::probe(dev_, uint32_t(side * side));
+    // Then
+    EXPECT_FALSE(probe.ok());
+    EXPECT_NE(probe.why, "");
+}
+
+// Scenario: a device's solve is held against every way a CPU might round it
+//   Given a Poisson problem on a grid of 128 by 128
+//   When one solve by conjugate gradients on this tier's driver is held against the CPU's with each rounding
+//   Then there are eight distances, each named after its rounding
+//   And it is 0 from the CPU's that rounds every operation, and more from each of the others
+//   And the driver raised no error
+TEST_F(Solvers, ADevicesSolveIsHeldAgainstEveryWayACpuMightRoundIt) {
+    // Given / When
+    const bench::Taken taken = bench::taken(dev_, 128 * 128);
+    ASSERT_TRUE(taken.ok()) << taken.why;
+    // Then
+    const std::vector<bench::Rounding> roundings = bench::roundings();
+    EXPECT_EQ(taken.n, 128u * 128u);
+    ASSERT_EQ(taken.from.size(), roundings.size());
+    EXPECT_EQ(taken.from[0].ulps, 0u);
+    for (size_t i = 0; i < roundings.size(); ++i) {
+        EXPECT_EQ(taken.from[i].from, roundings[i].name);
+        if (i > 0) EXPECT_GT(taken.from[i].ulps, 0u) << roundings[i].name;
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: what a solve was found to be from the roundings is said a line a rounding
+//   Given a solve on a grid of 32 by 32 held against the roundings, on a device that was asked once before
+//   When what was found is said
+//   Then there are nine lines: the first names the solve, the second the CPU's that rounds every operation, at 0
+//   And the last is the CPU's that takes all three other choices
+TEST_F(Solvers, WhatASolveIsFromTheRoundingsIsSaidALineARounding) {
+    // Given
+    const bench::Taken before = bench::taken(dev_, 1024);
+    ASSERT_TRUE(before.ok()) << before.why;
+    const bench::Taken taken = bench::taken(dev_, 1024);
+    ASSERT_TRUE(taken.ok()) << taken.why;
+    // When
+    const std::string lines = bench::said(taken);
+    // Then
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), '\n'), 8);
+    EXPECT_EQ(lines.rfind("cg over 1024 after 16 iterations, in ulps of the largest element from a CPU's with\n"
+                          "  every operation rounded: 0\n",
+                          0),
+              0u)
+        << lines;
+    const std::string last = "\n  quotients by the reciprocal, fused updates, fused dot products: " +
+                             std::to_string(taken.from.back().ulps);
+    ASSERT_GE(lines.size(), last.size());
+    EXPECT_EQ(lines.compare(lines.size() - last.size(), last.size(), last), 0) << lines;
+}
+
+// Scenario: a solve over more elements than a texture holds is held against nothing
+//   Given a grid with more elements than the largest texture of this device has texels
+//   When its solve is to be held against the roundings
+//   Then there are no distances, and what is said is why
+TEST_F(Solvers, ASolveThatCannotBeMadeIsHeldAgainstNothing) {
+    // Given
+    const uint64_t side = uint64_t(dev_.caps().textureSize) + 1;
+    if (side * side > std::numeric_limits<uint32_t>::max()) GTEST_SKIP() << "no such grid in 32 bits";
+    // When
+    const bench::Taken taken = bench::taken(dev_, uint32_t(side * side));
+    // Then
+    EXPECT_FALSE(taken.ok());
+    EXPECT_TRUE(taken.from.empty());
+    EXPECT_EQ(bench::said(taken).rfind("no solve: ", 0), 0u) << bench::said(taken);
+    EXPECT_EQ(bench::said(taken), taken.why);
+}
+
 // Scenario: a solve over more elements than a texture holds is refused
 //   Given a grid with more elements than the largest texture of this device has texels
 //   When a stage is asked for either solver
