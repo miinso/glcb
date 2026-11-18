@@ -301,14 +301,55 @@ TEST(DispatchBench, ARowByEigenSaysHowEigenTookTheSolve) {
     EXPECT_EQ(run(cg + product), 1);
 }
 
+// Scenario: the solves Eigen takes with no matrix run too, are the reference's, and say what they are
+//   Given the Jacobi and the conjugate gradient benchmarks that Eigen takes on the grid itself, over 1024 unknowns
+//   When each runs for one timed iteration and its row is read
+//   Then the program exits with 0: Jacobi's x is the reference's to the bit, the conjugate gradients' within a driver's allowance
+//   And each row names Eigen's arrays and its own solver, and neither names what the solves with a matrix do
+TEST(DispatchBench, TheSolvesByEigenWithNoMatrixRunAreRightAndSayWhatTheyAre) {
+    // Given
+    const std::string jacobi = "--benchmark_filter=relax/eigen_stencil/n:1024/";
+    const std::string cg = "--benchmark_filter=cg/eigen_stencil/n:1024/";
+
+    // When / Then: grep exits with 0 if a row has the words and with 1 if none has
+    EXPECT_EQ(run(jacobi), 0);
+    EXPECT_EQ(run(cg), 0);
+    EXPECT_EQ(run(jacobi + " | grep -q 'Eigen arrays: x = (b + l + r + d + u) / 4, a row at a time'"), 0);
+    EXPECT_EQ(run(cg + " | grep -q 'Eigen arrays: conjugate gradients, the stencil a row at a time'"), 0);
+    EXPECT_EQ(run(jacobi + " | grep -q 'conjugate gradients'"), 1);
+    EXPECT_EQ(run(cg + " | grep -q 'x = (b'"), 1);
+    EXPECT_EQ(run(jacobi + " | grep -q 'sparse'"), 1);
+    EXPECT_EQ(run(cg + " | grep -q 'Eigen::ConjugateGradient'"), 1);
+}
+
+// Scenario: a solve by Eigen with no matrix is held to the reference and to its steps as well
+//   Given the same two benchmarks
+//   When each runs with a reference that takes one step more, and then expecting one solve more than it takes
+//   Then the program exits with 1 every time
+//   And with the flags that are about a device it exits with 0: there is none
+TEST(DispatchBench, ASolveByEigenWithNoMatrixIsHeldToTheReferenceAndToItsSteps) {
+    for (const char* solve : {"relax/eigen_stencil", "cg/eigen_stencil"}) {
+        // Given
+        const std::string filter = std::string("--benchmark_filter=") + solve + "/n:1024/";
+
+        // When / Then
+        EXPECT_EQ(run(filter + " --expect_extra_step"), 1) << solve;
+        EXPECT_EQ(run(filter + " --expect_extra_solve"), 1) << solve;
+        EXPECT_EQ(run(filter + " --expect_extra_copy"), 0) << solve;
+        EXPECT_EQ(run(filter + " --expect_extra_last_step"), 0) << solve;
+    }
+}
+
 // Scenario: a device and Eigen are timed on the same four grids
 //   Given the names of the solve benchmarks over 1024, 65536, 1048576 and 4194304 unknowns
 //   When the program is asked to list those of the device and those by Eigen, without running them
-//   Then it exits with 0 for each size and each solver, on the device and by Eigen: a name no benchmark has exits with 1
+//   Then it exits with 0 for each size and each solver, on the device and by Eigen with a matrix and with none:
+//     a name no benchmark has exits with 1
 //   And it exits with 1 for a size none of them has
 TEST(DispatchBench, ADeviceAndEigenAreTimedOnTheSameFourGrids) {
     for (const char* n : {"1024", "65536", "1048576", "4194304"})
-        for (const char* solve : {"relax/grid/repeat", "relax/eigen", "cg/grid/dispatches", "cg/eigen"}) {
+        for (const char* solve : {"relax/grid/repeat", "relax/eigen", "relax/eigen_stencil", "cg/grid/dispatches",
+                                  "cg/eigen", "cg/eigen_stencil"}) {
             // Given / When
             const int status = run(std::string("--benchmark_list_tests --benchmark_filter=") + solve + "/n:" + n + "/");
 

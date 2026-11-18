@@ -352,4 +352,31 @@ TEST(MulAdd, TheReferenceRoundsTheProductAndThenTheSum) {
     EXPECT_GT(unlikeFused, 0u);
 }
 
+// Scenario: the reference keeps its two roundings in a build that may fuse them
+//   Given ten thousand x, a and b in no pattern, which the compiler cannot see through
+//   When the reference is computed for each
+//   Then it is the rounded product plus b, rounded again, for every one of them
+//   And for more than a thousand of them one rounding of the exact result is another float:
+//     a build with fused multiply-adds on (-mfma) that fused the reference would show here
+TEST(MulAdd, TheReferenceKeepsItsTwoRoundingsWhereTheCompilerMayFuse) {
+    // Given
+    uint32_t state = 12345u;
+    const auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return float(state >> 8) / 16777216.0f - 0.5f;
+    };
+    size_t unlikeFused = 0;
+    for (int i = 0; i < 10000; ++i) {
+        volatile float x = next(), a = next(), b = next();
+        // When
+        const float reference = mulAdd(x, a, b);
+        // Then
+        volatile float product = x * a;
+        volatile float sum = product + b;
+        EXPECT_EQ(reference, sum) << i;
+        if (reference != std::fma(x, a, b)) ++unlikeFused;
+    }
+    EXPECT_GT(unlikeFused, 1000u);
+}
+
 }  // namespace

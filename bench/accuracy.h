@@ -106,12 +106,14 @@ inline Accuracy compareToLargest(const float* got, const float* want, size_t n, 
 }
 
 // x * a + b as IEEE single precision gives it when the product is rounded and
-// then the sum: the reference a GPU's result is measured from. Written through
-// doubles, where the product of two floats is exact, so that no compiler flag
-// can fuse the two operations into one rounding here.
+// then the sum: the reference a GPU's result is measured from. The product
+// goes through a volatile, which has to hold the rounded float, so that no
+// compiler flag can fuse the two operations into one rounding here. Writing
+// it through doubles did not do: GCC with -mfma reads that as x * a + b in
+// floats again and emits one fused instruction.
 inline float mulAdd(float x, float a, float b) {
-    const float product = float(double(x) * double(a));
-    return float(double(product) + double(b));
+    volatile float product = x * a;
+    return product + b;
 }
 
 }  // namespace bench

@@ -56,6 +56,8 @@ One branch per pull request, named after the work as `type/short-topic`: `test/w
     bazel coverage //test/... && python3 tools/coverage.py --show-branches
     bazel run -c opt //bench:dispatch_bench            # timings on the real driver (Google Benchmark)
     bazel run -c opt //bench:dispatch_bench -- --angle_backend=gl   # ANGLE on the desktop OpenGL driver (needs a display on Linux)
+    bazel run -c opt --config=cpu_best //bench:dispatch_bench -- --benchmark_filter=eigen   # the CPU's rows with AVX2, FMA and OpenMP
+    bazel test -c opt --config=cpu_best //...          # the reference must not change with those flags
     tools/replay/run.sh                                # mock trace replayed in headless Chrome
     bazel test --config=wasm //...                     # the targets tagged "wasm": built by emcc, tests run under node
     tools/wasm/run.sh                                  # those tests, the tag checks, and the smoke and benchmark pages in headless Chrome
@@ -72,6 +74,8 @@ Before calling work done: fastbuild, `-c opt` and `--config=asan` pass; tidy rep
 - WebGL2 rejects call sequences native GLES accepts: a buffer bound as a transform feedback target must not be bound anywhere else, and a buffer cannot change between index and non-index use. `test/real_gl` and the replay exist to catch these.
 - Targets tagged `wasm` are built and tested only by `--config=wasm`; `.bazelrc` filters them out everywhere else, builds and tests separately. Every `wasm_cc_binary` and `wasm_node_test` needs the tag (`tools/wasm/run.sh` checks). A new GL-free unit suite gets its `_wasm` twin from the `UNITS` table in `test/unit/BUILD.bazel`. Keep them `threads = "off"`: googletest links `-pthread` otherwise, against objects built without it.
 - A unit suite's wasm twin has 16 MB of memory and cannot grow it. Eigen's matrix over 262144 unknowns does not fit beside a suite's vectors: keep a unit case at 65536 or fewer, and leave the large grids to `dispatch_bench`.
+- A CPU reference is compiled with whatever flags the build has. With `-mfma` GCC fuses `x * a + b` into one rounding, also when it is written through doubles; `bench::mulAdd` keeps the two roundings with a volatile, and a reference that multiplies and then adds goes through it. CI's `cpu_best` job runs everything with those flags.
+- OpenMP's `reduction` adds the threads' shares in no fixed order, so a float sum differs from run to run. `StencilSolve` keeps a share per row and adds the rows in order; do the same for any sum a result is judged by.
 - A suite under node sees neither the environment nor the host's files: no `--test_filter`, no sharding, no per-case XML. Pass `--test_arg=--gtest_filter=...`.
 - A wasm program that creates a Flecs world needs `-sSTACK_SIZE` above emcc's 64 KB default, or world creation overflows the stack.
 - A page that waits for a GPU fence cannot be timed with Chrome's `--virtual-time-budget` (it passes or fails by luck); `tools/wasm/page.js` waits on the real clock.
