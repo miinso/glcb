@@ -11,6 +11,9 @@ bazel_dep(name = "googletest", version = "1.18.0.bcr.1", dev_dependency = True)
 # Google Benchmark, for //bench: timings of the library on a real GL driver.
 bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
 
+# Eigen, for //bench: the CPU's times on the solve stories' problem.
+bazel_dep(name = "eigen", version = "5.0.1.bcr.5", dev_dependency = True)
+
 # Emscripten toolchain, for the targets tagged "wasm" (bazel build --config=wasm //...).
 bazel_dep(name = "emsdk", version = "7.0.0", dev_dependency = True)
 

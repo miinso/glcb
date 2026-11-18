@@ -79,6 +79,19 @@ cc_library(
     ],
 )
 
+# The solve stories' problem taken through Jacobi steps and conjugate gradient
+# iterations by Eigen on the CPU: what a device's time is compared with.
+# GL-free: its suite is //test/unit:eigen_solve_test.
+cc_library(
+    name = "eigen_solve",
+    hdrs = ["eigen_solve.h"],
+    visibility = ["//test/unit:__pkg__"],
+    deps = [
+        ":solve",
+        "@eigen",
+    ],
+)
+
 # What the benchmarks compute, on the native driver and in the browser alike.
 cc_library(
     name = "stories",
@@ -144,6 +157,7 @@ cc_binary(
     copts = WARNINGS,
     target_compatible_with = ANGLE_HOSTS,
     deps = [
+        ":eigen_solve",
         ":solvers",
         ":stories",
         "//glcb:angle",
@@ -153,10 +167,13 @@ cc_binary(
 )
 
 # Runs the program: one timed iteration of every benchmark, and a run that
-# must fail. The scenarios are in the source.
+# must fail. The scenarios are in the source. Not small: the solves over four
+# million unknowns take a minute of an unoptimized build, and under the
+# address sanitizer, where Eigen is slowest, close to three.
 cc_test(
     name = "dispatch_bench_test",
-    size = "small",
+    size = "medium",
+    timeout = "long",
     srcs = ["dispatch_bench_test.cc"],
     copts = WARNINGS,
     data = [":dispatch_bench"],

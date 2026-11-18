@@ -226,3 +226,94 @@ TEST(DispatchBench, ARunThatTookFewerSolvesThanItsStepsMakeFails) {
     EXPECT_EQ(cg, 1);
     EXPECT_EQ(counted, 0);
 }
+
+// Scenario: the CPU's solves by Eigen are there to be run, and are the reference's
+//   Given the Jacobi and the conjugate gradient benchmarks that Eigen takes over 1024 unknowns, with no device
+//   When each runs for one timed iteration
+//   Then the program exits with 0: Eigen's x is within what it is allowed of the reference's
+TEST(DispatchBench, TheSolvesByEigenRunAndAreRight) {
+    // Given / When
+    const int jacobi = run("--benchmark_filter=relax/eigen/n:1024/");
+    const int cg = run("--benchmark_filter=cg/eigen/n:1024/");
+
+    // Then
+    EXPECT_EQ(jacobi, 0);
+    EXPECT_EQ(cg, 0);
+}
+
+// Scenario: a solve by Eigen that is not the reference's fails the run
+//   Given the same two benchmarks
+//   When each runs with a reference that takes one step more in its solve
+//   Then the program exits with 1, for either
+TEST(DispatchBench, ASolveByEigenThatIsNotTheReferencesFailsTheRun) {
+    // Given / When
+    const int jacobi = run("--benchmark_filter=relax/eigen/n:1024/ --expect_extra_step");
+    const int cg = run("--benchmark_filter=cg/eigen/n:1024/ --expect_extra_step");
+
+    // Then
+    EXPECT_EQ(jacobi, 1);
+    EXPECT_EQ(cg, 1);
+}
+
+// Scenario: a run by Eigen that took fewer steps than its time is divided by fails
+//   Given the same two benchmarks
+//   When each runs expecting one solve more than it takes
+//   Then the program exits with 1, for either: the last solve was right, the count of steps was not
+TEST(DispatchBench, ARunByEigenThatTookFewerStepsThanItsTimeIsDividedByFails) {
+    // Given / When
+    const int jacobi = run("--benchmark_filter=relax/eigen/n:1024/ --expect_extra_solve");
+    const int cg = run("--benchmark_filter=cg/eigen/n:1024/ --expect_extra_solve");
+
+    // Then
+    EXPECT_EQ(jacobi, 1);
+    EXPECT_EQ(cg, 1);
+}
+
+// Scenario: the flags that are about a device leave the CPU's solves alone
+//   Given the same two benchmarks, which have no device to copy an array or to step floats on
+//   When they run expecting a copy, and expecting the blend story's last step to be off
+//   Then the program exits with 0 both times
+TEST(DispatchBench, TheFlagsAboutADeviceLeaveTheSolvesByEigenAlone) {
+    // Given / When
+    const int copy = run("--benchmark_filter='(relax|cg)/eigen/n:1024/' --expect_extra_copy");
+    const int last = run("--benchmark_filter='(relax|cg)/eigen/n:1024/' --expect_extra_last_step");
+
+    // Then
+    EXPECT_EQ(copy, 0);
+    EXPECT_EQ(last, 0);
+}
+
+// Scenario: a row by Eigen says how Eigen took the solve, and it is the solver of the row's name
+//   Given the Jacobi and the conjugate gradient benchmarks that Eigen takes over 1024 unknowns
+//   When each runs and its row is read
+//   Then Jacobi's row says the product with the sparse matrix, and no row of conjugate gradients does
+//   And the conjugate gradients' row names Eigen's solver, and no row of Jacobi does
+TEST(DispatchBench, ARowByEigenSaysHowEigenTookTheSolve) {
+    // Given
+    const std::string jacobi = "--benchmark_filter=relax/eigen/n:1024/", cg = "--benchmark_filter=cg/eigen/n:1024/";
+    const std::string product = " | grep -q 'x = (b - R x) / 4, R sparse'";
+    const std::string solver = " | grep -q 'Eigen::ConjugateGradient, no preconditioner'";
+
+    // When / Then: grep exits with 0 if a row has the words and with 1 if none has
+    EXPECT_EQ(run(jacobi + product), 0);
+    EXPECT_EQ(run(jacobi + solver), 1);
+    EXPECT_EQ(run(cg + solver), 0);
+    EXPECT_EQ(run(cg + product), 1);
+}
+
+// Scenario: a device and Eigen are timed on the same four grids
+//   Given the names of the solve benchmarks over 1024, 65536, 1048576 and 4194304 unknowns
+//   When the program is asked to list those of the device and those by Eigen, without running them
+//   Then it exits with 0 for each size and each solver, on the device and by Eigen: a name no benchmark has exits with 1
+//   And it exits with 1 for a size none of them has
+TEST(DispatchBench, ADeviceAndEigenAreTimedOnTheSameFourGrids) {
+    for (const char* n : {"1024", "65536", "1048576", "4194304"})
+        for (const char* solve : {"relax/grid/repeat", "relax/eigen", "cg/grid/dispatches", "cg/eigen"}) {
+            // Given / When
+            const int status = run(std::string("--benchmark_list_tests --benchmark_filter=") + solve + "/n:" + n + "/");
+
+            // Then
+            EXPECT_EQ(status, 0) << solve << " over " << n;
+        }
+    EXPECT_EQ(run("--benchmark_list_tests --benchmark_filter=relax/eigen/n:16777216/"), 1);
+}
