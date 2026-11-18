@@ -99,6 +99,7 @@ cc_library(
         ":kernel",
         ":program",
         ":readback",
+        ":reduce",
         ":ring",
         ":stream",
     ],

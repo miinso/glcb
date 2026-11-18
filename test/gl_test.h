@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <sstream>
 #include <string>
+#include <vector>
 
 namespace gltest {
 
@@ -54,6 +55,22 @@ inline ::testing::AssertionResult inOrder(std::initializer_list<std::string> pre
         from = size_t(at) + 1;
     }
     return ::testing::AssertionSuccess();
+}
+
+// The bytes of the first upload of the frame's uniform buffer logged from `from` on.
+inline std::vector<int> uploaded(size_t from) {
+    std::vector<int> bytes;
+    const std::string open = "gl.bufferData(" + std::to_string(GL_UNIFORM_BUFFER) + ",new Uint8Array([";
+    const std::ptrdiff_t at = firstIndex(open, from);
+    if (at < 0) return bytes;
+    const std::string& line = g_log[size_t(at)];
+    for (size_t i = open.size(); i < line.size() && line[i] != ']'; ++i) {
+        if (line[i] == ',') continue;
+        size_t used = 0;
+        bytes.push_back(std::stoi(line.substr(i), &used));
+        i += used - 1;
+    }
+    return bytes;
 }
 
 // Resets the fake context in the constructor, so a test can adjust g_gl
