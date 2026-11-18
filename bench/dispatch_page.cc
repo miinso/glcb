@@ -214,8 +214,8 @@ std::string rounding(const std::vector<uint32_t>& sizes) {
     std::string said = "\nan iteration of conjugate gradients over " + std::to_string(probe.n) +
                        ", an operation a line\n" + (probe.ok() ? bench::said(probe) : probe.why) + "\n";
     // The CPU takes eight solves for each, a fifth of a second apiece at 256
-    // a side in this page's wasm: a larger grid would take the page past the
-    // minute it is given (tools/wasm/page.js).
+    // a side in this page's wasm: 1024 a side would add twenty seconds and
+    // more to a page that takes a minute.
     for (const uint32_t n : sizes)
         if (n <= 1u << 16) said += bench::said(bench::taken(dev, n)) + "\n";
     const GLenum error = glGetError();

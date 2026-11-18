@@ -43,11 +43,12 @@ const FIREFOX_PREFS = {
 const root = path.resolve(__dirname, '../..');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 // From the browser's start to its request for the page. tools/gpu/run.js gives
-// each page 100 s in all, so with --gpu the two limits stay under that.
+// each page 220 s in all, so with --gpu the two limits stay under that.
 const START_MS = mode === '--gpu' ? 30000 : 120000;
 // From that request to the page's report. A first start on a machine's own
-// GPU compiles its shaders with the real driver.
-const TIMEOUT_MS = mode === '--gpu' ? 60000 : 30000;
+// GPU compiles its shaders with the real driver, and the benchmark page in
+// full takes a graphics card about a minute: 58 s on the runner's Radeon.
+const TIMEOUT_MS = mode === '--gpu' ? 180000 : 30000;
 
 let browser = null;
 let done = false;
