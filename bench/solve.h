@@ -292,4 +292,58 @@ inline std::string miscopied(Solver solver, uint64_t steps, uint64_t made, uint6
     return miscopied(steps, made, copies(solver, steps) + extra);
 }
 
+// The parts of an iteration of conjugate gradients, in the order they are
+// taken: q = A p, the dot product p.q, x and r moved along p and q, the dot
+// product r.r, and the next direction.
+enum class Part { Apply, Pq, Advance, Rr, Direct };
+constexpr Part kParts[] = {Part::Apply, Part::Pq, Part::Advance, Part::Rr, Part::Direct};
+
+inline const char* name(Part part) {
+    switch (part) {
+        case Part::Apply: return "apply";
+        case Part::Pq: return "pq";
+        case Part::Advance: return "advance";
+        case Part::Rr: return "rr";
+        default: return "direct";
+    }
+}
+
+// A part taken again, `extra` times more in every iteration. Each part
+// writes arrays it does not read, so taking it again leaves the solve as it
+// was: what it adds is its own time, which is how a part is timed.
+struct Again {
+    Part part = Part::Apply;
+    uint32_t extra = 0;
+};
+
+// The dispatches a part is: a kernel is one, a dot product one a stage of its reduction.
+inline uint32_t draws(Part part, uint32_t n) {
+    return part == Part::Pq || part == Part::Rr ? uint32_t(glcb::reduce::stages(n, kSolveWindow).size()) : 1;
+}
+
+// The dispatches the device draws (Device::dispatches) over `steps` steps of
+// whole solves. Jacobi's solve is its restart and a dispatch a step. A solve
+// by conjugate gradients is its restart with the first r.r, and the five
+// parts an iteration, with the part that is taken again that many more.
+inline uint64_t draws(Solver solver, uint32_t n, uint64_t steps, Again again = Again{}) {
+    const uint64_t solves = steps / kSolveSteps;
+    if (solver == Solver::Relax) return solves + steps;
+    uint64_t iteration = uint64_t(again.extra) * draws(again.part, n);
+    for (const Part part : kParts) iteration += draws(part, n);
+    return solves * (1 + draws(Part::Rr, n)) + steps * iteration;
+}
+
+// Empty if the device drew what the steps call for; else both counts.
+// `extra` makes the run expect that many more, for the run that has to fail.
+inline std::string misdrawn(Solver solver, uint32_t n, uint64_t steps, uint64_t made, Again again, uint64_t extra) {
+    const uint64_t want = draws(solver, n, steps, again) + extra;
+    if (made == want) return std::string();
+    return "over " + std::to_string(steps) + " steps the device drew " + std::to_string(made) + " dispatches, not " +
+           std::to_string(want);
+}
+
+// What a part takes: the time a step has more when the part is taken `extra`
+// times more, a time more.
+inline double spent(double plain, double again, uint32_t extra) { return (again - plain) / double(extra); }
+
 }  // namespace bench

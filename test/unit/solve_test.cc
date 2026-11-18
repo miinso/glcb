@@ -672,6 +672,101 @@ TEST(Solve, StepsThatAreNoWholeSolvesAreNotARun) {
     EXPECT_EQ(resized, "the tally holds 4 elements, not 9");
 }
 
+// Scenario: a step of Jacobi is one dispatch, an iteration of conjugate gradients seven to eleven
+//   Given grids of 32, 256, 1024 and 2048 a side, whose dot products fold 64 at a time in 2, 3, 4 and 4 stages
+//   When the dispatches of one solve of 16 steps are counted, its restart included
+//   Then Jacobi takes 17: the restart and a step each
+//   And conjugate gradients take the restart and its r.r, and for each iteration three kernels and two dot products
+TEST(Solve, AStepOfJacobiIsOneDispatchAnIterationOfConjugateGradientsSevenToEleven) {
+    // Given
+    const uint32_t n[4] = {1u << 10, 1u << 16, 1u << 20, 1u << 22};
+    const uint64_t stages[4] = {2, 3, 4, 4};
+    for (int i = 0; i < 4; ++i) {
+        // When
+        const uint64_t relax = bench::draws(Solver::Relax, n[i], kSolveSteps);
+        const uint64_t cg = bench::draws(Solver::Cg, n[i], kSolveSteps);
+        // Then
+        EXPECT_EQ(relax, 17u) << n[i];
+        EXPECT_EQ(cg, (1 + stages[i]) + kSolveSteps * (3 + 2 * stages[i])) << n[i];
+    }
+    EXPECT_EQ(bench::draws(Solver::Cg, 1u << 10, kSolveSteps), 3u + 16u * 7u);
+    EXPECT_EQ(bench::draws(Solver::Cg, 1u << 22, kSolveSteps), 5u + 16u * 11u);
+    EXPECT_EQ(bench::draws(Solver::Cg, 1u << 22, 3 * kSolveSteps), 3u * (5u + 16u * 11u));
+}
+
+// Scenario: the parts of an iteration are five, in the order they are taken, each with its dispatches
+//   Given a grid of 256 a side, whose dot products take three stages
+//   When the parts are named and their dispatches counted
+//   Then they are apply, pq, advance, rr and direct
+//   And a kernel is one dispatch and a dot product three
+TEST(Solve, ThePartsOfAnIterationAreFiveInTheOrderTheyAreTaken) {
+    // Given
+    const uint32_t n = 1u << 16;
+    // When
+    std::vector<std::string> names;
+    std::vector<uint32_t> each;
+    for (const bench::Part part : bench::kParts) {
+        names.emplace_back(bench::name(part));
+        each.push_back(bench::draws(part, n));
+    }
+    // Then
+    EXPECT_EQ(names, (std::vector<std::string>{"apply", "pq", "advance", "rr", "direct"}));
+    EXPECT_EQ(each, (std::vector<uint32_t>{1, 3, 1, 3, 1}));
+}
+
+// Scenario: a part taken again adds its own dispatches to every iteration, and none to Jacobi
+//   Given a solve of 16 iterations over 4194304 unknowns, whose dot products take four stages
+//   When the dispatches are counted with the advance taken twice more, and with p.q taken three times more
+//   Then they are the plain solve's and 32 more, and the plain solve's and 192 more
+//   And a solve by Jacobi, which has no such parts, is as it was
+TEST(Solve, APartTakenAgainAddsItsOwnDispatchesToEveryIteration) {
+    // Given
+    const uint32_t n = 1u << 22;
+    const uint64_t plain = bench::draws(Solver::Cg, n, kSolveSteps);
+    // When
+    const uint64_t advanced = bench::draws(Solver::Cg, n, kSolveSteps, bench::Again{bench::Part::Advance, 2});
+    const uint64_t dotted = bench::draws(Solver::Cg, n, kSolveSteps, bench::Again{bench::Part::Pq, 3});
+    const uint64_t relaxed = bench::draws(Solver::Relax, n, kSolveSteps, bench::Again{bench::Part::Pq, 3});
+    // Then
+    EXPECT_EQ(advanced, plain + 16u * 2u);
+    EXPECT_EQ(dotted, plain + 16u * 3u * 4u);
+    EXPECT_EQ(relaxed, bench::draws(Solver::Relax, n, kSolveSteps));
+}
+
+// Scenario: a run is held to the dispatches its steps call for
+//   Given two solves by conjugate gradients over 1024 unknowns: 32 steps, 230 dispatches
+//   When a device that drew 230 is judged, one that drew 229, and the first again expecting one more
+//   Then nothing is said of the first
+//   And the others are told both counts
+TEST(Solve, ARunIsHeldToTheDispatchesItsStepsCallFor) {
+    // Given
+    const uint32_t n = 1024;
+    const uint64_t steps = 2 * kSolveSteps;
+    // When
+    const std::string right = bench::misdrawn(Solver::Cg, n, steps, 230, bench::Again{}, 0);
+    const std::string short1 = bench::misdrawn(Solver::Cg, n, steps, 229, bench::Again{}, 0);
+    const std::string oneMore = bench::misdrawn(Solver::Cg, n, steps, 230, bench::Again{}, 1);
+    const std::string again = bench::misdrawn(Solver::Cg, n, steps, 230 + 32, bench::Again{bench::Part::Direct, 1}, 0);
+    // Then
+    EXPECT_EQ(right, "");
+    EXPECT_EQ(short1, "over 32 steps the device drew 229 dispatches, not 230");
+    EXPECT_EQ(oneMore, "over 32 steps the device drew 230 dispatches, not 231");
+    EXPECT_EQ(again, "");
+}
+
+// Scenario: what a part takes is the time it adds, a time more
+//   Given a plain iteration of 10 ms, and one of 16 ms with a part taken three times more
+//   When the part's time is worked out
+//   Then it is 2 ms
+TEST(Solve, WhatAPartTakesIsTheTimeItAddsATimeMore) {
+    // Given
+    const double plain = 0.010, again = 0.016;
+    // When
+    const double part = bench::spent(plain, again, 3);
+    // Then
+    EXPECT_DOUBLE_EQ(part, 0.002);
+}
+
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 // Scenario: a number of unknowns that is no square is a contract violation
 //   Given 1000 elements, which no square grid has
