@@ -110,6 +110,7 @@ cc_test(
 cc_library(
     name = "solvers",
     hdrs = ["solvers.h"],
+    visibility = ["//demo:__pkg__"],
     deps = [
         ":rounding",
         ":solve",

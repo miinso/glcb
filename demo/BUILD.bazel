@@ -129,3 +129,32 @@ wasm_cc_binary(
     tags = ["wasm"],
     threads = "off",
 )
+
+# Jacobi and conjugate gradients on one Poisson problem, side by side, by the
+# kernels of the benchmark's solve stories (race.h says what it shows).
+cc_library(
+    name = "race",
+    hdrs = ["race.h"],
+    deps = [
+        "//bench:solvers",
+        "//glcb",
+        "//glcb:kernel",
+    ],
+)
+
+# The same header on a native context: says how the residuals fall and writes
+# a frame as a picture.
+#
+#   bazel run -c opt //demo:race_shot -- /tmp/race.ppm
+cc_binary(
+    name = "race_shot",
+    testonly = True,
+    srcs = ["race_shot.cc"],
+    copts = WARNINGS,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":race",
+        "//glcb:angle",
+        "//test/real_gl:headless",
+    ],
+)
