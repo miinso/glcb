@@ -237,3 +237,107 @@ TEST(EigenSolve, JacobiIsHeldCloselyAndConjugateGradientsLoosely) {
     EXPECT_LT(allowed(Solver::Relax), 40000u);
     EXPECT_LT(allowed(Solver::Cg), 40000u);
 }
+
+// Scenario: Jacobi written on the grid itself is the reference's to the bit
+//   Given the problem over 1024 and over 65536 unknowns, with no matrix: Eigen arrays and the stencil a row at a time
+//   When a solve of 16 Jacobi steps is taken
+//   Then every element of x has the bits of the reference's: b and the four neighbours are added in its order
+//   And it is allowed no ulp at all
+TEST(EigenSolve, JacobiOnTheGridItselfIsTheReferencesToTheBit) {
+    for (const uint32_t n : {1024u, 65536u}) {
+        // Given
+        bench::eigen::StencilSolve solve(Solver::Relax, n);
+        // When
+        solve.run();
+        // Then
+        EXPECT_EQ(solve.values(), bench::relaxed(n, kSolveSteps)) << n;
+        EXPECT_EQ(solve.allowed(), 0u);
+    }
+}
+
+// Scenario: conjugate gradients on the grid itself are the reference's, but for the order of their dot products
+//   Given the problem over 1024 and over 65536 unknowns, with no matrix
+//   When a solve of 16 iterations is taken
+//   Then x is within the ulps allowed of the reference's after 16 iterations
+//   And it is not the reference's after 15 or after 17
+//   And what it is allowed is what a driver's conjugate gradients are: a row's sum is a short one
+TEST(EigenSolve, ConjugateGradientsOnTheGridItselfAreTheReferencesButForTheDotProducts) {
+    for (const uint32_t n : {1024u, 65536u}) {
+        // Given
+        bench::eigen::StencilSolve solve(Solver::Cg, n);
+        // When
+        solve.run();
+        // Then
+        const std::vector<float> x = solve.values();
+        const uint32_t ulps = solve.allowed();
+        EXPECT_EQ(ulps, bench::kCgUlpsOfLargest);
+        EXPECT_EQ(bench::judgeToLargest("x", x, bench::conjugate(n, kSolveSteps), ulps).wrong, "") << n;
+        EXPECT_NE(bench::judgeToLargest("x", x, bench::conjugate(n, kSolveSteps - 1), ulps).wrong, "") << n;
+        EXPECT_NE(bench::judgeToLargest("x", x, bench::conjugate(n, kSolveSteps + 1), ulps).wrong, "") << n;
+    }
+}
+
+// Scenario: a solve on the grid starts from zero again, and its steps are counted
+//   Given either solver over 4096 unknowns with no matrix, which has taken no step and whose x is zero
+//   When it takes a solve, and then two more
+//   Then it has counted 16 steps after the first and 48 after the third
+//   And x after the third is x after the first, to the bit
+TEST(EigenSolve, ASolveOnTheGridStartsFromZeroAgainAndItsStepsAreCounted) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        bench::eigen::StencilSolve solve(solver, 4096);
+        EXPECT_EQ(solve.steps(), 0u);
+        EXPECT_EQ(solve.values(), std::vector<float>(4096, 0.0f));
+        // When
+        solve.run();
+        const std::vector<float> first = solve.values();
+        const uint64_t afterOne = solve.steps();
+        solve.run();
+        solve.run();
+        // Then
+        EXPECT_EQ(afterOne, uint64_t(kSolveSteps));
+        EXPECT_EQ(solve.steps(), uint64_t(3 * kSolveSteps));
+        EXPECT_EQ(solve.values(), first);
+        EXPECT_NE(first, std::vector<float>(4096, 0.0f));
+    }
+}
+
+// Scenario: a solve on the grid is judged like one with a matrix, and says what it is
+//   Given either solver over 1024 unknowns with no matrix, after a solve
+//   When it is judged, judged against a reference that takes one step more, and asked for its method
+//   Then the first finds nothing wrong and the second says how many elements are too far
+//   And the method names Eigen's arrays and the solver, in other words than a solve with a matrix does
+TEST(EigenSolve, ASolveOnTheGridIsJudgedLikeOneWithAMatrixAndSaysWhatItIs) {
+    for (const Solver solver : {Solver::Relax, Solver::Cg}) {
+        // Given
+        bench::eigen::StencilSolve solve(solver, 1024);
+        const bench::eigen::Solve sparse(solver, 1024);
+        solve.run();
+        // When
+        const bench::Drift right = bench::eigen::judge(solve, 0), wrong = bench::eigen::judge(solve, 1);
+        const std::string method = solve.method();
+        // Then
+        EXPECT_EQ(right.wrong, "");
+        EXPECT_NE(wrong.wrong.find("elements of x are more than"), std::string::npos) << wrong.wrong;
+        EXPECT_EQ(method, solver == Solver::Relax ? "Eigen arrays: x = (b + l + r + d + u) / 4, a row at a time"
+                                                  : "Eigen arrays: conjugate gradients, the stencil a row at a time");
+        EXPECT_NE(method, sparse.method());
+        EXPECT_EQ(solve.solver(), solver);
+        EXPECT_EQ(solve.n(), 1024u);
+    }
+}
+
+// Scenario: a solve with a matrix hands its x over as plain floats too
+//   Given a Jacobi solve with a matrix over 1024 unknowns, after a solve
+//   When its values are taken
+//   Then they are the elements of its x, and it is allowed what Jacobi with a matrix is allowed
+TEST(EigenSolve, ASolveWithAMatrixHandsItsXOverAsPlainFloats) {
+    // Given
+    bench::eigen::Solve solve(Solver::Relax, 1024);
+    solve.run();
+    // When
+    const std::vector<float> values = solve.values();
+    // Then
+    EXPECT_EQ(values, floats(solve.x()));
+    EXPECT_EQ(solve.allowed(), allowed(Solver::Relax));
+}
