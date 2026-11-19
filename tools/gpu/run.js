@@ -97,17 +97,18 @@ if (found.length === 0) {
     process.exit(2);
 }
 
-// On macOS a browser only starts properly inside the login session of the
-// user at the screen. A runner started as another account, or as a daemon,
-// gets browsers that run and never load a page, so say where this one is.
+// On macOS, say which session this is: the first thing to know of a run whose
+// browsers start and load nothing. That happened on the runner, and it was
+// not the session. Brave's updater was asking whether to check for updates in
+// a modal window, and the browser waited on it, headless or not; `defaults
+// write com.brave.Browser SUEnableAutomaticChecks -bool false` answers it.
+// The pages pass from one account's LaunchAgent while another account is
+// logged in at the screen. What a session with no window server does (a
+// daemon's) is not known.
 if (process.platform === 'darwin') {
     const ask = (command, args) => (spawnSync(command, args, { encoding: 'utf8', timeout: PROBE_MS }).stdout || '').trim() || 'unknown';
     const user = os.userInfo().username, session = ask('launchctl', ['managername']), atScreen = ask('stat', ['-f', '%Su', '/dev/console']);
-    console.log(`macOS: running as ${user} in a ${session} session; ${atScreen} is logged in at the screen`);
-    if (session !== 'Aqua' || user !== atScreen) {
-        console.log(`  not the login session of ${user}: expect browsers that start and load nothing. ` +
-                    `Run the runner as the user logged in at the screen, from that login (./run.sh, or ./svc.sh install without sudo)`);
-    }
+    console.log(`macOS: running as ${user}, launchd session ${session}; ${atScreen} is logged in at the screen`);
 }
 
 let status = 0;
