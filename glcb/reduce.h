@@ -93,8 +93,10 @@ inline std::vector<uint32_t> stages(uint32_t count, uint32_t window, uint32_t ma
 // are `over`, as windows() gives them for the first gathered array; told
 // nothing, they are runs, i = g * window + k for k from 0 to window - 1. A
 // term whose i is past the end of the first gathered array is left out, so a
-// window may be short. The terms are added one at a time in the order of
-// eachTerm(): folded() below adds them in that order too.
+// window may be short: a run asks of every term, a block once of its last
+// texel and of every term only if that is past the end. The terms are added
+// one at a time in the order of eachTerm(): folded() below adds them in that
+// order too.
 //
 //   stage("dot", f32, {{"a", f32}, {"b", f32}}, "load_a(i) * load_b(i)", 64)
 //
@@ -105,7 +107,8 @@ inline kernel::Kernel stage(std::string name, kernel::Type type, std::vector<ker
     assert(!gather.empty() && "a stage gathers the array its terms come from");
     assert(window >= 2 && "a window folds at least two terms into one");
     assert((over.side == 0 || over.side * over.side == window) && "a block holds as many terms as the window");
-    const std::string add = "if (i < size_" + gather.front().name + "()) s.sum += " + term + ";\n";
+    const std::string sized = "size_" + gather.front().name + "()";
+    const std::string add = "s.sum += " + term + ";\n", addInside = "if (i < " + sized + ") " + add;
     kernel::Kernel k;
     k.name = std::move(name);
     k.out = {{"sum", type}};
@@ -114,7 +117,7 @@ inline kernel::Kernel stage(std::string name, kernel::Type type, std::vector<ker
         const std::string w = std::to_string(window);
         k.body += "for (int k = 0; k < " + w + "; ++k) {\n"
                   "  int i = gid * " + w + " + k;\n"
-                  "  " + add + "}";
+                  "  " + addInside + "}";
     } else {
         const auto log2 = [](uint32_t powerOfTwo) {
             uint32_t bits = 0;
@@ -122,12 +125,18 @@ inline kernel::Kernel stage(std::string name, kernel::Type type, std::vector<ker
             return std::to_string(bits);
         };
         const uint32_t across = over.row / over.side;  // blocks in a row
-        const std::string side = std::to_string(over.side);
+        const std::string side = std::to_string(over.side), last = std::to_string(over.side - 1), row = log2(over.row);
+        const auto block = [&](const std::string& adds) {
+            return "  for (int dy = 0; dy < " + side + "; ++dy)\n"
+                   "    for (int dx = 0; dx < " + side + "; ++dx) {\n"
+                   "      int i = ((by * " + side + " + dy) << " + row + ") + bx * " + side + " + dx;\n"
+                   "      " + adds + "    }\n";
+        };
+        // The check is made once for the block, not for each of its terms:
+        // inside the loops it takes a card longer than the terms do (README).
         k.body += "int bx = gid & " + std::to_string(across - 1) + ", by = gid >> " + log2(across) + ";\n"
-                  "for (int dy = 0; dy < " + side + "; ++dy)\n"
-                  "  for (int dx = 0; dx < " + side + "; ++dx) {\n"
-                  "    int i = ((by * " + side + " + dy) << " + log2(over.row) + ") + bx * " + side + " + dx;\n"
-                  "    " + add + "  }";
+                  "if (((by * " + side + " + " + last + ") << " + row + ") + bx * " + side + " + " + last + " < " + sized + ") {\n" +
+                  block(add) + "} else {\n" + block(addInside) + "}";
     }
     k.gather = std::move(gather);
     return k;
