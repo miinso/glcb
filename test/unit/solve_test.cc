@@ -235,6 +235,32 @@ TEST(Solve, TheDotProductsAreFoldedAsTheDeviceFoldsThem) {
     EXPECT_EQ(bench::judgeToLargest("x", oneRun, x, kCgUlpsOfLargest).wrong, "");
 }
 
+// Scenario: the dot products of a grid that takes rows of a texture are folded in blocks
+//   Given a grid of 256 by 256: 65536 terms, which lie in a texture as 16 rows of 4096
+//   When 16 iterations are taken
+//   Then x is, to the bit, what the iterations give with each dot product folded as glcb::reduce folds 65536
+//     terms: 8 by 8 blocks of those rows first
+//   And not what runs of 64 along the index give, which is how a grid of one row is folded
+TEST(Solve, TheDotProductsOfALargeGridAreFoldedInBlocks) {
+    // Given
+    const uint32_t n = 65536;
+    const auto rounded = [](float a, float b) { return bench::mulAdd(a, b, 0.0f); };
+    const auto inBlocks = [&](const std::vector<float>& a, const std::vector<float>& b) {
+        return glcb::reduce::folded<float>(n, 64, [&](uint32_t i) { return rounded(a[i], b[i]); });
+    };
+    const auto inRuns = [&](const std::vector<float>& a, const std::vector<float>& b) {
+        std::vector<float> runs(n / 64, 0.0f);
+        for (uint32_t i = 0; i < n; ++i) runs[i / 64] += rounded(a[i], b[i]);
+        return glcb::reduce::folded<float>(n / 64, 64, [&](uint32_t i) { return runs[i]; });
+    };
+    ASSERT_EQ(glcb::reduce::windows(n, 64).side, 8u);
+    // When
+    const std::vector<float> x = conjugate(n, kSolveSteps);
+    // Then
+    EXPECT_EQ(x, iterated(n, kSolveSteps, inBlocks));
+    EXPECT_NE(x, iterated(n, kSolveSteps, inRuns));
+}
+
 // Scenario: a relaxation adds in the order the kernel does
 //   Given a grid of 32 by 32 after one Jacobi step
 //   When a second is taken

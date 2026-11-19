@@ -360,7 +360,8 @@ inline Probe probe(glcb::Device& dev, uint32_t n) {
 
     // What the operations write. Arrays that cannot be made say so before
     // the numbers are worked out.
-    const uint32_t windows = glcb::reduce::stages(n, kSolveWindow).front();
+    const glcb::reduce::Windows over = glcb::reduce::windows(n, kSolveWindow, dev.caps().textureSize);
+    const uint32_t windows = over.count;
     const glcb::ArrayId applied = array(n, nullptr), quotients = array(n, nullptr), xNext = array(n, nullptr),
                         rNext = array(n, nullptr), pNext = array(n, nullptr), pqSums = array(windows, nullptr),
                         rrSums = array(windows, nullptr);
@@ -389,9 +390,9 @@ inline Probe probe(glcb::Device& dev, uint32_t n) {
                                   pDirect = pipeline(detail::directKernel()), pDivide = pipeline(divide);
     // The first stage of each reduction, as Device::createReduction makes it.
     const glcb::ComputePipelineId pPq = pipeline(
-        glcb::reduce::stage("terms", f32, {{"p", f32}, {"q", f32}}, detail::kTermOfPq, kSolveWindow));
+        glcb::reduce::stage("terms", f32, {{"p", f32}, {"q", f32}}, detail::kTermOfPq, kSolveWindow, over));
     const glcb::ComputePipelineId pRr =
-        pipeline(glcb::reduce::stage("terms", f32, {{"r", f32}}, detail::kTermOfRr, kSolveWindow));
+        pipeline(glcb::reduce::stage("terms", f32, {{"r", f32}}, detail::kTermOfRr, kSolveWindow, over));
     if (!found.ok()) return found;
     const glcb::BindGroupId gPq =
         made(dev.createBindGroup(pPq, {}, {{"sum", pqSums}}, {{"p", ap}, {"q", aq}}, &why));
@@ -442,11 +443,11 @@ inline Probe probe(glcb::Device& dev, uint32_t n) {
     second = first;
     found.apply = chosen(applied);
     const auto windowsChosen = [&](glcb::ArrayId sums, const std::vector<float>& a, const std::vector<float>& b) {
-        std::vector<float> rounded(windows, 0.0f), fused(windows, 0.0f);
-        for (uint32_t i = 0; i < n; ++i) {
-            rounded[i / kSolveWindow] = detail::madd(a[i], b[i], rounded[i / kSolveWindow], false);
-            fused[i / kSolveWindow] = detail::madd(a[i], b[i], fused[i / kSolveWindow], true);
-        }
+        const auto summed = [&](bool fuse) {
+            return glcb::reduce::staged<float>(over, n, kSolveWindow,
+                                               [&](float sum, uint32_t i) { return detail::madd(a[i], b[i], sum, fuse); });
+        };
+        const std::vector<float> rounded = summed(false), fused = summed(true);
         const std::vector<float> got = all<float>(dev, sums, windows);
         return choose(got.data(), rounded.data(), fused.data(), windows);
     };

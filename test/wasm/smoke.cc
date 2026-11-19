@@ -28,7 +28,8 @@ constexpr uint32_t kPixelSlot = 0, kFeedbackSlot = 1, kRowSlot = 2, kColumnSlot 
                    kDepthSlot = 6, kComputeSlot = 7, kGridSlot = 8, kReduceSlot = 9;
 constexpr uint32_t kElements = 65536;         // of the compute scenario
 constexpr uint32_t kGridElements = 1u << 20;  // of the one over textures: 256 rows of 4096 texels
-// Of the sum and the dot product: folded 64 at a time, in stages of 16384, 256, 4 and 1 elements.
+// Of the sum and the dot product: folded 64 at a time, in stages of 16384, 256, 4 and 1 elements. The
+// first is blocks of 8 by 8 of the 256 rows, the rest runs.
 constexpr uint32_t kReduceElements = 1u << 20, kReduceWindow = 64;
 
 constexpr uint8_t kColour[4] = {255, 51, 153, 255};
@@ -505,20 +506,20 @@ std::vector<float> floatsInNoPattern(uint32_t n, uint32_t seed) {
 
 // The dot product as glcb::reduce folds it, with every product rounded to a
 // float before it is added.
-float dotFolded(const std::vector<float>& a, const std::vector<float>& b, uint32_t window) {
-    return glcb::reduce::folded<float>(uint32_t(a.size()), window, [&](uint32_t i) {
+float dotFolded(const std::vector<float>& a, const std::vector<float>& b, uint32_t window, uint32_t maxSide) {
+    const auto rounded = [&](uint32_t i) {
         const volatile float product = a[i] * b[i];  // rounded here, not carried into the addition
         return float(product);
-    });
+    };
+    return glcb::reduce::folded<float>(uint32_t(a.size()), window, rounded, maxSide);
 }
 
 // The same fold with no product rounded before it is added: what a driver
 // computes that turns the first stage's multiply and add into one fused
 // operation, which GLSL ES 3.0 has no way to forbid.
-float dotFoldedFused(const std::vector<float>& a, const std::vector<float>& b, uint32_t window) {
-    std::vector<float> part((a.size() + window - 1) / window, 0.0f);
-    for (size_t i = 0; i < a.size(); ++i) part[i / window] = std::fmaf(a[i], b[i], part[i / window]);
-    return glcb::reduce::folded<float>(uint32_t(part.size()), window, [&](uint32_t i) { return part[i]; });
+float dotFoldedFused(const std::vector<float>& a, const std::vector<float>& b, uint32_t window, uint32_t maxSide) {
+    return glcb::reduce::foldedBy<float>(uint32_t(a.size()), window, maxSide,
+                                         [&](float sum, uint32_t i) { return std::fmaf(a[i], b[i], sum); });
 }
 
 std::string bitsOf(float value) {
@@ -1104,9 +1105,10 @@ int main() {
     } else {
         const std::vector<float> xs = floatsInNoPattern(kReduceElements, 2463534242u);
         const std::vector<float> ys = floatsInNoPattern(kReduceElements, 88172645u);
-        app.sumOnCpu = glcb::reduce::folded<float>(kReduceElements, kReduceWindow, [&](uint32_t i) { return xs[i]; });
-        app.dotOnCpu = dotFolded(xs, ys, kReduceWindow);
-        app.dotFusedOnCpu = dotFoldedFused(xs, ys, kReduceWindow);
+        const uint32_t maxSide = app.dev.caps().textureSize;  // the fold follows the rows of this context's textures
+        app.sumOnCpu = glcb::reduce::folded<float>(kReduceElements, kReduceWindow, [&](uint32_t i) { return xs[i]; }, maxSide);
+        app.dotOnCpu = dotFolded(xs, ys, kReduceWindow, maxSide);
+        app.dotFusedOnCpu = dotFoldedFused(xs, ys, kReduceWindow, maxSide);
         std::string reason;
         const glcb::kernel::Home inTexture = glcb::kernel::Home::Texture;
         const glcb::ArrayId ta = app.dev.createArray(f32, kReduceElements, xs.data(), inTexture, &reason);
