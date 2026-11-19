@@ -150,13 +150,15 @@ jobs:
             bazel-bin/bench/dispatch_page.js
             bazel-bin/bench/dispatch_page.wasm
 
-  # The benchmark program for Windows, built by MSVC on a hosted runner. That
-  # machine has no graphics card: the program is run once there, on Direct3D's
-  # software rasterizer, only to see that it starts, computes what it times and
-  # fails when it should. The gpu job runs what this one built.
+  # Windows, with MSVC, on a hosted runner: the suites that need no GL (unit
+  # and integration; the real_gl tier is Linux's and is skipped here), and the
+  # benchmark program. That machine has no graphics card: the program is run
+  # once there, on Direct3D's software rasterizer, only to see that it starts,
+  # computes what it times and fails when it should. The gpu job runs what
+  # this one built.
   windows:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: bazel-contrib/setup-bazel@0.19.2
@@ -166,7 +168,11 @@ jobs:
           disk-cache: true
           cache-version: ${{ github.job }}
           cache-save: ${{ github.event_name != 'pull_request' }}
-      # The C runtime linked in: the gpu job's machine need not have it installed.
+      - run: bazel test //...
+      # The C runtime linked in: the gpu job's machine need not have it
+      # installed. The suites again as they are built with it, and the
+      # benchmark program with them.
+      - run: bazel test -c opt --features=static_link_msvcrt //...
       - run: bazel build -c opt --features=static_link_msvcrt //bench:dispatch_bench
       # The program and ANGLE's two DLLs, which Bazel put beside it, in a
       # directory of their own: what is run here is what is handed over.

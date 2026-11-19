@@ -8,6 +8,7 @@ cc_library(
     includes = ["distr"],
     linkopts = select({
         "@platforms//os:emscripten": [],
+        "@platforms//os:windows": [],  # flecs.c names its libraries to MSVC's linker itself
         "//conditions:default": ["-lpthread"],
     }),
     visibility = ["//visibility:public"],

@@ -1,16 +1,10 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//tools:warnings.bzl", "WARNINGS")
 load("//tools/wasm:node_test.bzl", "wasm_node_test")
 
 # Small cases for one unit each. Write these first; integration tests come
 # after the units they combine exist.
-
-WARNINGS = [
-    "-Wall",
-    "-Wextra",
-    "-Wpedantic",
-    "-Wshadow",
-]
 
 # name -> the unit under test
 UNITS = {
