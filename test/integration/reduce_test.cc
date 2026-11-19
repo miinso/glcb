@@ -114,6 +114,7 @@ TEST_F(ReductionTest, TheStagesAreBuiltWithTheWindowAndTheTermAskedFor) {
 //   Then it has four stages, of 65536, 1024, 16 and 1 elements
 //   And three programs were built: the first stage's blocks of the floats, the second's blocks of the 32 rows
 //     the first left, and the runs the last two share
+//   And each of the block programs asks once whether its block is whole, of the last texel of the block
 //   And the stages' arrays are 32 rows of 2048, then one row each
 TEST_F(ReductionTest, ASumOverManyRowsIsBlocksWhileTheStagesLeaveRows) {
     // Given
@@ -145,6 +146,9 @@ TEST_F(ReductionTest, ASumOverManyRowsIsBlocksWhileTheStagesLeaveRows) {
     const std::string block = "int i = ((by * 8 + dy) << 11) + bx * 8 + dx;", run = "int i = gid * 64 + k;";
     EXPECT_EQ(shadersWith(block, "if (i < size_x()) s.sum += load_x(i);"), 1);
     EXPECT_EQ(shadersWith(block, "if (i < size_part()) s.sum += load_part(i);"), 1);
+    EXPECT_EQ(shadersWith(block, "if (((by * 8 + 7) << 11) + bx * 8 + 7 < size_x()) {"), 1);
+    EXPECT_EQ(shadersWith(block, "if (((by * 8 + 7) << 11) + bx * 8 + 7 < size_part()) {"), 1);
+    EXPECT_EQ(shadersWith(run, "bx * 8 + 7 <"), 0);
     EXPECT_EQ(shadersWith(run, "if (i < size_part()) s.sum += load_part(i);"), 1);
     EXPECT_EQ(shadersWith(run, "load_x(i)"), 0);
     EXPECT_TRUE(inOrder({

@@ -274,6 +274,36 @@ TEST_F(ReduceTest, ASumLeavesOutTheTexelsAfterTheLastElement) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
+// Scenario: a block that lacks only its last texel is summed without that texel
+//   Given unsigned numbers that fill seven rows of their texture and 807 texels of the eighth, so that the
+//     block of 8 by 8 that ends there has 63 of them and one texel after the last; every texel holds 3
+//   When they are summed with a window of 64
+//   Then the sum is three times the elements: the stage asks whether a block is whole about its last texel,
+//     and that block is not
+TEST_F(ReduceTest, ABlockThatLacksOnlyItsLastTexelIsSummedWithoutIt) {
+    // Given
+    const uint32_t row = glcb::kernel::fold(1u << 22, dev_.caps().textureSize).width, count = 7 * row + 807, window = 64;
+    std::string why;
+    const glcb::ArrayId array = dev_.createArray(u32, count, nullptr, Home::Texture, &why);
+    ASSERT_NE(array, 0u) << why;
+    const std::vector<uint32_t> threes(size_t(row) * 8, 3u);
+    glBindTexture(GL_TEXTURE_2D, dev_.texture(array));
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, GLsizei(row), 8, GL_RED_INTEGER, GL_UNSIGNED_INT, threes.data());
+    dev_.invalidate();  // a texture was bound behind the device's back
+    ASSERT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+    const glcb::Reduction sum = dev_.createReduction(u32, window, {{"x", u32}}, "load_x(i)", {{"x", array}}, &why);
+    ASSERT_NE(sum.result, 0u) << why;
+    const glcb::reduce::Windows blocks = glcb::reduce::windows(count, window, dev_.caps().textureSize);
+    ASSERT_EQ(blocks.side, 8u);
+    ASSERT_EQ(blocks.row, row);
+    ASSERT_EQ((count - 7 * row) % 8, 7u);  // the last element is the block's last but one
+    // When
+    run(sum);
+    // Then
+    EXPECT_EQ(firstOf<uint32_t>(dev_, sum.result), 3u * count);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
 // Scenario: the one element a sum ends in is a scalar the next kernel gathers
 //   Given 300 floats, element i being i + 1, and their sum on the device, 45150
 //   When a kernel divides every element by that sum, gathered at index 0, in the same pass as the stages

@@ -532,8 +532,9 @@ TEST(ReducePlan, ThePlanOfASumOfNothingIsOneStage) {
 //   Given a stage of float terms load_a(i) * load_b(i) with a window of 64, over blocks of 8 by 8 of rows of 4096
 //   When its body is read
 //   Then block gid is block gid mod 512 of block row gid / 512
-//   And the sum takes, for each of the block's 8 rows from the top, its 8 terms in the order of their index
-//   And a term past the end of the first gathered array is left out
+//   And it asks once whether the block's last texel is an element of the first gathered array
+//   And if so the sum takes, for each of the block's 8 rows from the top, its 8 terms in the order of their index
+//   And if not it takes them in the same order, leaving out each term past the end of that array
 TEST(ReduceStage, AStageOverBlocksAddsTheTexelsOfItsBlockRowByRow) {
     // Given
     const glcb::reduce::Windows blocks = glcb::reduce::windows(1u << 22, 64);
@@ -542,11 +543,19 @@ TEST(ReduceStage, AStageOverBlocksAddsTheTexelsOfItsBlockRowByRow) {
     // Then
     EXPECT_EQ(k.body, "s.sum = float(0);\n"
                       "int bx = gid & 511, by = gid >> 9;\n"
-                      "for (int dy = 0; dy < 8; ++dy)\n"
-                      "  for (int dx = 0; dx < 8; ++dx) {\n"
-                      "    int i = ((by * 8 + dy) << 12) + bx * 8 + dx;\n"
-                      "    if (i < size_a()) s.sum += load_a(i) * load_b(i);\n"
-                      "  }");
+                      "if (((by * 8 + 7) << 12) + bx * 8 + 7 < size_a()) {\n"
+                      "  for (int dy = 0; dy < 8; ++dy)\n"
+                      "    for (int dx = 0; dx < 8; ++dx) {\n"
+                      "      int i = ((by * 8 + dy) << 12) + bx * 8 + dx;\n"
+                      "      s.sum += load_a(i) * load_b(i);\n"
+                      "    }\n"
+                      "} else {\n"
+                      "  for (int dy = 0; dy < 8; ++dy)\n"
+                      "    for (int dx = 0; dx < 8; ++dx) {\n"
+                      "      int i = ((by * 8 + dy) << 12) + bx * 8 + dx;\n"
+                      "      if (i < size_a()) s.sum += load_a(i) * load_b(i);\n"
+                      "    }\n"
+                      "}");
     EXPECT_EQ(k.out[0].name, "sum");
     EXPECT_EQ(k.gather.size(), 2u);
 }
@@ -555,6 +564,7 @@ TEST(ReduceStage, AStageOverBlocksAddsTheTexelsOfItsBlockRowByRow) {
 //   Given the plain stage of an unsigned sum with a window of 16, over blocks of 4 by 4 of rows of 2048
 //   When its body is read
 //   Then it starts from uint(0), finds its block among the 512 of a row, and steps 4 by 4 over rows of 2048
+//   And the texel it asks about is the block's last: 3 rows down and 3 along
 TEST(ReduceStage, AStageOverBlocksIsWrittenForItsBlockAndItsRow) {
     // Given
     const glcb::reduce::Windows blocks = glcb::reduce::windows(1u << 22, 16, 2048);
@@ -566,8 +576,9 @@ TEST(ReduceStage, AStageOverBlocksIsWrittenForItsBlockAndItsRow) {
     EXPECT_THAT(k.body, HasSubstr("int bx = gid & 511, by = gid >> 9;"));
     EXPECT_THAT(k.body, HasSubstr("for (int dy = 0; dy < 4; ++dy)"));
     EXPECT_THAT(k.body, HasSubstr("for (int dx = 0; dx < 4; ++dx)"));
-    EXPECT_THAT(k.body, HasSubstr("int i = ((by * 4 + dy) << 11) + bx * 4 + dx;"));
-    EXPECT_THAT(k.body, HasSubstr("if (i < size_part()) s.sum += load_part(i);"));
+    EXPECT_THAT(k.body, HasSubstr("if (((by * 4 + 3) << 11) + bx * 4 + 3 < size_part()) {"));
+    EXPECT_THAT(k.body, HasSubstr("int i = ((by * 4 + dy) << 11) + bx * 4 + dx;\n      s.sum += load_part(i);"));
+    EXPECT_THAT(k.body, HasSubstr("int i = ((by * 4 + dy) << 11) + bx * 4 + dx;\n      if (i < size_part()) s.sum += load_part(i);"));
 }
 
 // Scenario: windows that are runs are the stage as it was
