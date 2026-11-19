@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//tools:warnings.bzl", "WARNINGS")
 
 # Tests on a real GLES 3.0 driver: headless ANGLE with WebGL validation on.
 # Verified on Linux x86_64 only (ANGLE's GLES backend over Mesa llvmpipe).
@@ -26,13 +27,6 @@ LOADED_EGL = select({
     ],
     "//conditions:default": [],
 })
-
-WARNINGS = [
-    "-Wall",
-    "-Wextra",
-    "-Wpedantic",
-    "-Wshadow",
-]
 
 cc_library(
     name = "egl_attribs",

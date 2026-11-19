@@ -1,0 +1,2 @@
+# What the BUILD files of the suites share (warnings.bzl). The scripts beside
+# this file are run by hand and by CI, not by Bazel.

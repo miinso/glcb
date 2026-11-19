@@ -1,5 +1,6 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("//tools:warnings.bzl", "WARNINGS")
 load("//tools/wasm:node_test.bzl", "wasm_node_test")
 
 # The library on the toolchain it is written for: built by emcc against
@@ -7,13 +8,6 @@ load("//tools/wasm:node_test.bzl", "wasm_node_test")
 #
 #   bazel build --config=wasm //test/wasm/...
 #   tools/wasm/run.sh                              # builds, then runs smoke.html in headless Chrome
-
-WARNINGS = [
-    "-Wall",
-    "-Wextra",
-    "-Wpedantic",
-    "-Wshadow",
-]
 
 # Only ever built through :smoke_wasm, which switches to the wasm platform.
 cc_binary(
