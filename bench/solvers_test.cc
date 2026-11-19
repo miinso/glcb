@@ -405,6 +405,39 @@ TEST_F(Solvers, ADevicesSolveIsHeldAgainstEveryWayACpuMightRoundIt) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
+// Scenario: a device held to small textures is judged by the sums of its own rows
+//   Given a Poisson problem on a grid of 256 by 256, whose dot products come to other floats when the
+//     arrays are in rows of 256 than when they are in rows of 4096
+//   And a device held to textures of 256 a side
+//   When it solves by conjugate gradients and the solve is judged, and held against the roundings
+//   Then x has the bits of the CPU's x that folds its dot products as rows of 256 are folded
+//   And the solve is judged right with nothing off, and is 0 from the CPU's that rounds every operation
+TEST_F(Solvers, ADeviceHeldToSmallTexturesIsJudgedByTheSumsOfItsOwnRows) {
+    // Given
+    const uint32_t side = 256, n = side * side;
+    const std::vector<float> want = bench::conjugate(n, kSolveSteps, bench::Leeway{}, side);
+    ASSERT_NE(differing(want, bench::conjugate(n, kSolveSteps)), 0u) << "these floats do not tell the rows apart";
+    glcb::Device held(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }), side);
+    ASSERT_EQ(held.caps().textureSize, side);
+    const bench::SolveStage stage = bench::solveStage(held, Solver::Cg, n);
+    ASSERT_TRUE(stage.ok()) << stage.why;
+    // When
+    glcb::CommandBuffer cb(held.caps().uboAlign);
+    bench::record(cb, stage, 0, 1);
+    glcb::PassDesc pass;
+    pass.raster = false;
+    held.submit(pass, cb);
+    const bench::Drift drift = bench::judgeSolve(held, stage, 0);
+    const bench::Taken taken = bench::taken(held, n);
+    // Then
+    EXPECT_EQ(differing(bench::solution(held, stage), want), 0u) << "of " << n << " elements";
+    EXPECT_EQ(drift.wrong, "");
+    EXPECT_EQ(drift.off, 0u);
+    ASSERT_TRUE(taken.ok()) << taken.why;
+    EXPECT_EQ(taken.from[0].ulps, 0u);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
 // Scenario: what a solve was found to be from the roundings is said a line a rounding
 //   Given a solve on a grid of 32 by 32 held against the roundings, on a device that was asked once before
 //   When what was found is said

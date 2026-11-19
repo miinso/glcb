@@ -528,6 +528,34 @@ TEST(ReducePlan, ThePlanOfASumOfNothingIsOneStage) {
     EXPECT_EQ(plan[0].side, 0u);
 }
 
+// Scenario: an array in rows of 8192 is summed in blocks of those rows
+//   Given 67108864 elements where textures may be 8192 a side, which are 8192 rows of 8192, and a window of 64
+//   When the stages are planned
+//   Then the first sums 1048576 blocks of 8 by 8 of rows of 8192, the second 16384 blocks of the rows of 4096
+//     the first left, and the last three are runs that leave 256, 4 and 1
+//   And the first stage finds its block among the 1024 of a row and steps over rows of 8192
+TEST(ReducePlan, AnArrayInRowsOf8192IsSummedInBlocksOfThoseRows) {
+    // Given
+    const uint32_t count = 1u << 26, window = 64, side = 8192;
+    // When
+    const std::vector<glcb::reduce::Windows> plan = glcb::reduce::plan(count, window, side);
+    // Then
+    ASSERT_EQ(plan.size(), 5u);
+    EXPECT_EQ(plan[0].count, 1048576u);
+    EXPECT_EQ(plan[0].side, 8u);
+    EXPECT_EQ(plan[0].row, 8192u);
+    EXPECT_EQ(plan[1].count, 16384u);
+    EXPECT_EQ(plan[1].side, 8u);
+    EXPECT_EQ(plan[1].row, 4096u);
+    EXPECT_EQ(plan[2].count, 256u);
+    EXPECT_EQ(plan[2].side, 0u);
+    EXPECT_EQ(plan[3].count, 4u);
+    EXPECT_EQ(plan[4].count, 1u);
+    const Kernel first = glcb::reduce::stage("sum", f32, {{"a", f32}}, "load_a(i)", window, plan[0]);
+    EXPECT_THAT(first.body, HasSubstr("int bx = gid & 1023, by = gid >> 10;"));
+    EXPECT_THAT(first.body, HasSubstr("int i = ((by * 8 + dy) << 13) + bx * 8 + dx;"));
+}
+
 // Scenario: a stage over blocks adds the texels of its block row by row
 //   Given a stage of float terms load_a(i) * load_b(i) with a window of 64, over blocks of 8 by 8 of rows of 4096
 //   When its body is read

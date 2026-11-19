@@ -36,19 +36,25 @@ std::vector<float> floatsInNoPattern(uint32_t n, uint32_t seed) {
     return x;
 }
 
-// The first element of an array of one lane that lives in a texture.
+// The texel at (x, y) of the texture of an array of one lane.
 template <class T>
-T firstOf(const glcb::Device& dev, glcb::ArrayId array) {
+T texelOf(const glcb::Device& dev, glcb::ArrayId array, GLint x, GLint y) {
     T lanes[4] = {};
     GLuint f = 0;
     glGenFramebuffers(1, &f);
     glBindFramebuffer(GL_FRAMEBUFFER, f);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dev.texture(array), 0);
     const bool floats = std::is_floating_point<T>::value;
-    glReadPixels(0, 0, 1, 1, floats ? GL_RGBA : GL_RGBA_INTEGER, floats ? GL_FLOAT : GL_UNSIGNED_INT, lanes);
+    glReadPixels(x, y, 1, 1, floats ? GL_RGBA : GL_RGBA_INTEGER, floats ? GL_FLOAT : GL_UNSIGNED_INT, lanes);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDeleteFramebuffers(1, &f);
     return lanes[0];
+}
+
+// The first element of an array of one lane that lives in a texture.
+template <class T>
+T firstOf(const glcb::Device& dev, glcb::ArrayId array) {
+    return texelOf<T>(dev, array, 0, 0);
 }
 
 class ReduceTest : public ::testing::Test {
@@ -301,6 +307,43 @@ TEST_F(ReduceTest, ABlockThatLacksOnlyItsLastTexelIsSummedWithoutIt) {
     run(sum);
     // Then
     EXPECT_EQ(firstOf<uint32_t>(dev_, sum.result), 3u * count);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: an array too large for rows of 4096 is summed in blocks of its rows of 8192
+//   Given a device held to textures of 8192 a side, and 33554433 floats in no pattern: one more than 8192 rows of
+//     4096 hold, so they lie in 4097 rows of 8192
+//   When they are summed with a window of 64
+//   Then the sum has the bits of the CPU's fold for textures of 8192 a side
+//   And not those of the fold where a texture may be 16384 tall and the rows stay 4096, which the CPU shows to
+//     be other bits
+//   And the last texel of the texture's second row is element 16383: the rows are 8192 long on the driver too
+TEST_F(ReduceTest, AnArrayTooLargeForRowsOf4096IsSummedInItsRowsOf8192) {
+    // Given
+    const uint32_t side = 8192, n = 4096u * side + 1, window = 64;
+    glcb::Device held(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }), side);
+    ASSERT_EQ(held.caps().textureSize, side) << "this context's textures are smaller than the case needs";
+    ASSERT_EQ(glcb::kernel::fold(n, side).width, 8192u);
+    ASSERT_EQ(glcb::kernel::fold(n, side).rows, 4097u);
+    const std::vector<float> x = floatsInNoPattern(n, 3);
+    const float want = glcb::reduce::folded<float>(n, window, [&](uint32_t i) { return x[i]; }, side);
+    const float inRowsOf4096 = glcb::reduce::folded<float>(n, window, [&](uint32_t i) { return x[i]; }, 16384);
+    ASSERT_NE(std::memcmp(&want, &inRowsOf4096, sizeof want), 0) << "these floats do not tell the two orders apart";
+    std::string why;
+    const glcb::ArrayId array = held.createArray(f32, n, x.data(), Home::Texture, &why);
+    ASSERT_NE(array, 0u) << why;
+    const glcb::Reduction sum = held.createReduction(f32, window, {{"x", f32}}, "load_x(i)", {{"x", array}}, &why);
+    ASSERT_NE(sum.result, 0u) << why;
+    // When
+    glcb::PassDesc pass;
+    pass.raster = false;
+    glcb::CommandBuffer cb(held.caps().uboAlign);
+    cb.reduce(sum);
+    held.submit(pass, cb);
+    // Then
+    const float got = firstOf<float>(held, sum.result);
+    EXPECT_EQ(std::memcmp(&got, &want, sizeof got), 0) << got << " against " << want;
+    EXPECT_EQ(texelOf<float>(held, array, 8191, 1), x[16383]);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
