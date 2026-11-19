@@ -282,3 +282,35 @@ jobs:
       - name: The rows Eigen takes, with AVX2 and OpenMP
         if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench_cpu_best.exe --benchmark_filter=eigen
+
+  # The browser pages again, on the self-hosted macOS machine's graphics card
+  # (Intel UHD 630, ANGLE on Metal). It builds nothing and runs no benchmark
+  # program: only what the replay and wasm jobs built, in the browsers it has.
+  gpu-macos:
+    needs: [replay, wasm]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: replay-trace
+          path: tools/replay
+      - uses: actions/download-artifact@v8
+        with:
+          name: smoke-page
+          path: bazel-bin/test/wasm
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-page
+          path: bazel-bin/bench
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # From its second start in an account, Brave's updater (Sparkle) asks
+      # whether to check for updates in a modal window, and the browser waits
+      # on it, headless or not, and never asks for the page. Answered: no.
+      - name: Keep Brave's updater from asking
+        run: defaults write com.brave.Browser SUEnableAutomaticChecks -bool false
+      - run: node tools/gpu/run.js
