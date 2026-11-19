@@ -261,6 +261,33 @@ TEST(Solve, TheDotProductsOfALargeGridAreFoldedInBlocks) {
     EXPECT_NE(x, iterated(n, kSolveSteps, inRuns));
 }
 
+// Scenario: the dot products follow the rows of the context the solve ran in
+//   Given a grid of 256 by 256, and a context whose textures are 1024 a side: 65536 terms in 64 rows of 1024
+//   When 16 iterations are taken as that context folds them
+//   Then x is, to the bit, what the iterations give with each dot product folded as glcb::reduce folds 65536
+//     terms for textures of 1024 a side
+//   And not the x of a context with rows of 4096, which is the one taken when no side is given
+//   And the reference of a solver says the same of both
+TEST(Solve, TheDotProductsFollowTheRowsOfTheContext) {
+    // Given
+    const uint32_t n = 65536, side = 1024;
+    const auto rounded = [](float a, float b) { return bench::mulAdd(a, b, 0.0f); };
+    const auto inRowsOf1024 = [&](const std::vector<float>& a, const std::vector<float>& b) {
+        return glcb::reduce::folded<float>(n, 64, [&](uint32_t i) { return rounded(a[i], b[i]); }, side);
+    };
+    ASSERT_EQ(glcb::reduce::windows(n, 64, side).row, 1024u);
+    // When
+    const std::vector<float> x = conjugate(n, kSolveSteps, Leeway{}, side);
+    // Then
+    EXPECT_EQ(x, iterated(n, kSolveSteps, inRowsOf1024));
+    EXPECT_NE(x, conjugate(n, kSolveSteps));
+    EXPECT_EQ(conjugate(n, kSolveSteps), conjugate(n, kSolveSteps, Leeway{}, glcb::kernel::kMaxRow));
+    EXPECT_EQ(bench::solved(Solver::Cg, n, kSolveSteps, side), x);
+    EXPECT_EQ(judgeSolve(Solver::Cg, n, x, 0, side).worst, 0u);
+    EXPECT_NE(judgeSolve(Solver::Cg, n, x, 0).worst, 0u);
+    EXPECT_EQ(bench::solved(Solver::Relax, n, kSolveSteps, side), relaxed(n, kSolveSteps));
+}
+
 // Scenario: a relaxation adds in the order the kernel does
 //   Given a grid of 32 by 32 after one Jacobi step
 //   When a second is taken

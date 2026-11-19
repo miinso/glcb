@@ -431,3 +431,50 @@ TEST(DispatchBench, ADeviceAndEigenAreTimedOnTheSameFourGrids) {
         }
     EXPECT_EQ(run("--benchmark_list_tests --benchmark_filter=relax/eigen/n:16777216/"), 1);
 }
+
+// Scenario: the large grids are there when they are asked for, on the device alone
+//   Given the names of the device's solve benchmarks over 16777216 and 67108864 unknowns
+//   When the program is asked to list them with --large, and without it
+//   Then with the flag it exits with 0 for both solvers and both sizes, and without it with 1: a run on a CPU
+//     rasterizer does not take grids of 4096 and 8192 a side unasked
+//   And with the flag it still exits with 1 for a solve by Eigen and for a part of an iteration over such a grid
+TEST(DispatchBench, TheLargeGridsAreThereWhenAskedFor) {
+    for (const char* n : {"16777216", "67108864"})
+        for (const char* solve : {"relax/grid/repeat", "cg/grid/dispatches"}) {
+            // Given
+            const std::string list = std::string("--benchmark_list_tests --benchmark_filter=") + solve + "/n:" + n + "/";
+
+            // When / Then
+            EXPECT_EQ(run(list + " --large"), 0) << solve << " over " << n;
+            EXPECT_EQ(run(list), 1) << solve << " over " << n;
+        }
+    EXPECT_EQ(run("--large --benchmark_list_tests --benchmark_filter=cg/eigen/n:16777216/"), 1);
+    EXPECT_EQ(run("--large --benchmark_list_tests --benchmark_filter=cg/eigen_stencil/n:67108864/"), 1);
+    EXPECT_EQ(run("--large --benchmark_list_tests --benchmark_filter=cg/grid/again/pq/n:16777216/"), 1);
+}
+
+// Scenario: the devices of a run can be held to smaller textures, and a solve is then judged as that context folds
+//   Given the solves over 65536 unknowns, and devices held to textures of 1024 a side: the grid is 64 rows of 1024
+//     there, where it is 16 rows of 4096 unheld, so the dot products are added in another order
+//   When they run
+//   Then the program exits with 0: the reference folded as the device did
+//   And held to 64 a side, where 65536 unknowns fit no texture, it exits with 1
+//   And it exits with 1 for a side that is no number, a number with something after it, or 0
+TEST(DispatchBench, TheDevicesOfARunCanBeHeldToSmallerTextures) {
+    // Given
+    const std::string solves = "--benchmark_filter='(relax/grid/repeat|cg/grid/dispatches)/n:65536/' ";
+
+    // When
+    const int held = run(solves + "--texture_side=1024");
+    const int tooSmall = run(solves + "--texture_side=64");
+    const int noNumber = run(solves + "--texture_side=wide");
+    const int numberAndMore = run(solves + "--texture_side=1024x");
+    const int zero = run(solves + "--texture_side=0");
+
+    // Then
+    EXPECT_EQ(held, 0);
+    EXPECT_EQ(tooSmall, 1);
+    EXPECT_EQ(noNumber, 1);
+    EXPECT_EQ(numberAndMore, 1);
+    EXPECT_EQ(zero, 1);
+}

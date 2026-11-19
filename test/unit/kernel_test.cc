@@ -1255,6 +1255,87 @@ TEST(KernelFold, AnArrayLargerThanATextureDoesNotFold) {
     EXPECT_EQ(over.rows, 0u);
 }
 
+// Scenario: an array too large for rows of 4096 takes longer rows
+//   Given 67108864 elements and a context whose textures may be 8192 a side: rows of 4096 would be 16384 of them
+//   When the array is folded
+//   Then its rows are 8192 texels long and there are 8192 of them
+//   And its shape is mask 8191, shift 13
+TEST(KernelFold, AnArrayTooLargeForRowsOf4096TakesLongerRows) {
+    // Given
+    const uint32_t count = 1u << 26;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 8192);
+    const glcb::kernel::Shape shape = glcb::kernel::shape(fold, count);
+
+    // Then
+    EXPECT_EQ(fold.width, 8192u);
+    EXPECT_EQ(fold.rows, 8192u);
+    EXPECT_EQ(shape.mask, 8191);
+    EXPECT_EQ(shape.shift, 13);
+}
+
+// Scenario: rows stay 4096 long wherever the array fits in them
+//   Given 67108864 elements where textures may be 16384 a side, and 33554432 where they may be 8192
+//   When each is folded
+//   Then both have rows of 4096: 16384 of them and 8192 of them, the most their textures hold
+//   And one element more than the second takes rows of 8192, and 4097 of them
+TEST(KernelFold, RowsStay4096WhereTheArrayFitsInThem) {
+    // Given
+    const uint32_t tall = 1u << 26, full = 1u << 25;
+
+    // When
+    const glcb::kernel::Fold ofTall = glcb::kernel::fold(tall, 16384);
+    const glcb::kernel::Fold ofFull = glcb::kernel::fold(full, 8192);
+    const glcb::kernel::Fold oneMore = glcb::kernel::fold(full + 1, 8192);
+
+    // Then
+    EXPECT_EQ(ofTall.width, 4096u);
+    EXPECT_EQ(ofTall.rows, 16384u);
+    EXPECT_EQ(ofFull.width, 4096u);
+    EXPECT_EQ(ofFull.rows, 8192u);
+    EXPECT_EQ(oneMore.width, 8192u);
+    EXPECT_EQ(oneMore.rows, 4097u);
+}
+
+// Scenario: a texture limit that is not a power of two widens the rows no further than the power below it
+//   Given a context whose textures may be 16383 a side, as some report
+//   When 67108864 elements are folded, then as many as rows of 8192 hold there, then one more
+//   Then the first two have rows of 8192, 8192 and 16383 of them, and the last has no fold
+TEST(KernelFold, AnOddTextureLimitWidensToThePowerOfTwoBelowIt) {
+    // Given
+    const uint32_t side = 16383;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(1u << 26, side);
+    const glcb::kernel::Fold most = glcb::kernel::fold(8192u * side, side);
+    const glcb::kernel::Fold over = glcb::kernel::fold(8192u * side + 1, side);
+
+    // Then
+    EXPECT_EQ(fold.width, 8192u);
+    EXPECT_EQ(fold.rows, 8192u);
+    EXPECT_EQ(most.width, 8192u);
+    EXPECT_EQ(most.rows, 16383u);
+    EXPECT_EQ(over.width, 0u);
+    EXPECT_EQ(over.rows, 0u);
+}
+
+// Scenario: the largest count folds without wrapping round
+//   Given 4294967295 elements and a context whose textures may be 65536 a side
+//   When the array is folded
+//   Then it has 65536 rows of 65536: no sum of the count and a row wrapped past 32 bits
+TEST(KernelFold, TheLargestCountFoldsWithoutWrapping) {
+    // Given
+    const uint32_t count = 0xffffffffu;
+
+    // When
+    const glcb::kernel::Fold fold = glcb::kernel::fold(count, 65536);
+
+    // Then
+    EXPECT_EQ(fold.width, 65536u);
+    EXPECT_EQ(fold.rows, 65536u);
+}
+
 // Scenario: an empty array still has a texel to be a texture
 //   Given no elements
 //   When the array is folded

@@ -282,7 +282,7 @@ inline std::vector<float> solution(const glcb::Device& dev, const SolveStage& s)
 // judgeSolve()): Jacobi to the bit, conjugate gradients within what a driver
 // is allowed. `extraSteps` makes the CPU take that many more.
 inline Drift judgeSolve(glcb::Device& dev, const SolveStage& s, uint32_t extraSteps) {
-    const Drift drift = judgeSolve(s.solver, s.n, solution(dev, s), extraSteps);
+    const Drift drift = judgeSolve(s.solver, s.n, solution(dev, s), extraSteps, dev.caps().textureSize);
     dev.invalidate();  // the read bound things of its own
     return drift;
 }
@@ -508,7 +508,7 @@ inline Taken taken(glcb::Device& dev, uint32_t n) {
     glcb::CommandBuffer cb(dev.caps().uboAlign);
     record(cb, stage, 0, 1);
     dev.submit(pass, cb);
-    found.from = ulpsFromEach(n, solution(dev, stage), kSolveSteps);
+    found.from = ulpsFromEach(n, solution(dev, stage), kSolveSteps, dev.caps().textureSize);
     dev.invalidate();  // the read bound things of its own
     return found;
 }

@@ -75,6 +75,15 @@
 // exits with 1 if no benchmark has
 // the name asked for: a run of nothing has checked nothing.
 //
+// --large adds grids of 4096 and 8192 a side (16777216 and 67108864 unknowns)
+// to the device's two solves: for a graphics card, and too long on a CPU
+// rasterizer to be taken unasked. --texture_side=N holds every device to
+// textures of N texels a side where the context allows more, which gives an
+// array the rows it has in every context of that size: 67108864 unknowns are
+// 8192 rows of 8192 at 8192 a side and 16384 rows of 4096 where a texture
+// may be that tall. A solve is judged against the reference folded as the
+// device's context folds.
+//
 // --angle_backend=gl makes ANGLE draw with the desktop OpenGL driver instead
 // of what it picks itself (on Windows, Direct3D 11): the same card, another
 // driver. --angle_backend=gles is ANGLE on the system's EGL, which needs no
@@ -95,6 +104,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -104,6 +114,8 @@
 namespace {
 
 int g_wrong = 0;            // benchmarks whose result was not what was computed
+bool g_large = false;         // the grids of 4096 and 8192 a side are among the solves: --large
+uint32_t g_textureSide = 0;   // the side every device is held to, 0 for the context's own: --texture_side
 uint32_t g_extraSteps = 0;  // steps expected beyond the ones run: --expect_extra_step
 uint32_t g_extraLastSteps = 0;  // and in the blend story's step after the timing: --expect_extra_last_step
 uint32_t g_extraCopies = 0;     // copies expected beyond the ones the steps call for: --expect_extra_copy
@@ -131,7 +143,7 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
     const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
     // A WebGL-compatible context has its extensions off until the device asks:
     // the blend story over textures draws into float textures.
-    glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }));
+    glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }), g_textureSide);
     const bench::Stage stage = bench::stage(dev, story, n);
     if (!stage.ok()) return fail(state, stage.why);
 
@@ -177,7 +189,7 @@ void run(benchmark::State& state, bench::Story story, bool oneRepeat) {
 // taken again the solve is the same and its time is the part's more.
 void runSolve(benchmark::State& state, bench::Solver solver, bench::Again again = bench::Again{}) {
     const uint32_t n = uint32_t(state.range(0)), steps = uint32_t(state.range(1));
-    glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }));
+    glcb::Device dev(glcb::angle::api([](const char* name) { return eglGetProcAddress(name); }), g_textureSide);
     const bench::SolveStage stage = bench::solveStage(dev, solver, n);
     if (!stage.ok()) return fail(state, stage.why);
 
@@ -272,6 +284,10 @@ benchmark::Benchmark* solves(benchmark::Benchmark* made) {
 void add(bench::Solver solver) {
     const std::string name = bench::name(solver) + (solver == bench::Solver::Relax ? "/repeat" : "/dispatches");
     solves(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }));
+    if (g_large)  // 4096 and 8192 a side
+        timed(benchmark::RegisterBenchmark(name, [=](benchmark::State& state) { runSolve(state, solver); }))
+            ->Args({1 << 24, bench::kSolveSteps})
+            ->Args({1 << 26, bench::kSolveSteps});
     if (solver == bench::Solver::Cg)
         for (const bench::Part part : bench::kParts)
             solves(benchmark::RegisterBenchmark(
@@ -282,6 +298,12 @@ void add(bench::Solver solver) {
         byEigen, [=](benchmark::State& state) { runEigen<bench::eigen::Solve>(state, solver); }));
     solves(benchmark::RegisterBenchmark(
         byEigen + "_stencil", [=](benchmark::State& state) { runEigen<bench::eigen::StencilSolve>(state, solver); }));
+}
+
+// The side after --texture_side= if `argument` is that flag, else null.
+const char* textureSideIn(const char* argument) {
+    const char* const flag = "--texture_side=";
+    return std::strncmp(argument, flag, std::strlen(flag)) == 0 ? argument + std::strlen(flag) : nullptr;
 }
 
 // The name after --angle_backend= if `argument` is that flag, else null.
@@ -321,6 +343,32 @@ int main(int argc, char** argv) {
     benchmark::AddCustomContext("gl_version", reinterpret_cast<const char*>(glGetString(GL_VERSION)));
     benchmark::AddCustomContext("eigen_simd", Eigen::SimdInstructionSetsInUse());
     benchmark::AddCustomContext("eigen_threads", std::to_string(Eigen::nbThreads()));
+    // The program's own flags, taken out before the library reads the rest,
+    // and before the benchmarks are made: two of them say which there are.
+    int kept = 1;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_copy") == 0) g_extraCopies = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_solve") == 0) g_extraSolves = 1;
+        else if (std::strcmp(argv[i], "--expect_extra_draw") == 0) g_extraDraws = 1;
+        else if (std::strcmp(argv[i], "--large") == 0) g_large = true;
+        else if (const char* const side = textureSideIn(argv[i])) {
+            char* end = nullptr;
+            const unsigned long asked = std::strtoul(side, &end, 10);
+            if (asked == 0 || asked > 0xffffffffu || *end != '\0') {
+                std::fprintf(stderr, "--texture_side=%s: a side is a number of texels, 1 or more\n", side);
+                return 1;
+            }
+            g_textureSide = uint32_t(asked);
+        } else if (backendIn(argv[i])) continue;  // read above
+        else argv[kept++] = argv[i];
+    }
+    argc = kept;
+    GLint contextSide = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &contextSide);
+    const uint32_t side = g_textureSide != 0 && g_textureSide < uint32_t(contextSide) ? g_textureSide : uint32_t(contextSide);
+    benchmark::AddCustomContext("texture_side", std::to_string(side));  // of every device of the run
     for (const bool grid : {false, true}) {
         add({grid, /*gathers=*/false}, /*oneRepeat=*/true);
         add({grid, /*gathers=*/false}, /*oneRepeat=*/false);
@@ -329,18 +377,6 @@ int main(int argc, char** argv) {
     }
     add(bench::Solver::Relax);
     add(bench::Solver::Cg);
-    // The program's own flag, taken out before the library reads the rest.
-    int kept = 1;
-    for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--expect_extra_step") == 0) g_extraSteps = 1;
-        else if (std::strcmp(argv[i], "--expect_extra_last_step") == 0) g_extraLastSteps = 1;
-        else if (std::strcmp(argv[i], "--expect_extra_copy") == 0) g_extraCopies = 1;
-        else if (std::strcmp(argv[i], "--expect_extra_solve") == 0) g_extraSolves = 1;
-        else if (std::strcmp(argv[i], "--expect_extra_draw") == 0) g_extraDraws = 1;
-        else if (backendIn(argv[i])) continue;  // read above
-        else argv[kept++] = argv[i];
-    }
-    argc = kept;
     benchmark::Initialize(&argc, argv);
     if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
     const size_t matched = benchmark::RunSpecifiedBenchmarks();

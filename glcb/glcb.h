@@ -498,9 +498,15 @@ public:
     // `api` supplies the optional extensions; the default is WebGL's under
     // Emscripten and none elsewhere.
     // LCOV_EXCL_BR_LINE in the constructor and destructor: the only branches
-    // on those four lines are compiler-generated, taken when an exception
+    // on those five lines are compiler-generated, taken when an exception
     // unwinds past them and the member arrays (readback slots) are destroyed.
-    explicit Device(const ext::Api& api = ext::defaultApi()) : ext_(api) {  // LCOV_EXCL_BR_LINE: unwinding only
+    // `textureSide` holds the device to textures of that many texels a side
+    // where the context allows more (0: the context's own). The rows of a
+    // large array, and with them the order of a large sum, follow that side
+    // (kernel::fold), so a device held to 8192 lays an array out as every
+    // context of 8192 does.
+    explicit Device(const ext::Api& api = ext::defaultApi(), uint32_t textureSide = 0)  // LCOV_EXCL_BR_LINE: unwinding only
+        : ext_(api) {  // LCOV_EXCL_BR_LINE: unwinding only
         GLint a = 256;
         glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &a);
         caps_.uboAlign           = uint32_t(a);
@@ -513,7 +519,7 @@ public:
         glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &a);
         caps_.vertexTextureUnits = uint32_t(a);
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &a);
-        caps_.textureSize        = uint32_t(a);
+        caps_.textureSize        = textureSide == 0 ? uint32_t(a) : std::min(uint32_t(a), textureSide);
         GLint attachments = 4;
         glGetIntegerv(GL_MAX_DRAW_BUFFERS, &a);
         glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS, &attachments);

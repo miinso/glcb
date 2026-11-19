@@ -204,17 +204,21 @@ struct Shape {
 struct Fold {
     uint32_t width = 0, rows = 0;
 };
-constexpr uint32_t kMaxRow = 4096;  // texels in a row, where the context allows as many
+constexpr uint32_t kMaxRow = 4096;  // texels in a row, where the context allows as many and the array fits in them
 
 // The fold of `count` elements in a context whose textures may be `maxSide`
 // texels a side: one row as long as the next power of two for a small array,
-// rows of kMaxRow for a large one. {0, 0} if that takes more rows than a
-// texture has. An empty array still takes a texel.
+// rows of kMaxRow for a large one, and for one that would take more of those
+// than a texture has, rows twice as long, and twice again, as far as the
+// context allows. So an array has the rows it had wherever it fitted, and
+// 67108864 elements are 8192 rows of 8192 where textures may be 8192 a side.
+// {0, 0} if the array fits no texture. An empty array still takes a texel.
 inline Fold fold(uint32_t count, uint32_t maxSide) {
+    const auto rows = [count](uint32_t width) noexcept { return std::max(1u, count / width + (count % width != 0)); };
     uint32_t width = 1;
     while (width < count && width * 2 <= std::min(kMaxRow, maxSide)) width *= 2;
-    const uint32_t rows = std::max(1u, count / width + (count % width != 0));
-    return rows <= maxSide ? Fold{width, rows} : Fold{};
+    while (rows(width) > maxSide && width <= maxSide / 2) width *= 2;
+    return rows(width) <= maxSide ? Fold{width, rows(width)} : Fold{};
 }
 // Rows of a folded texture that the first `count` elements take.
 inline uint32_t rowsOf(const Fold& fold, uint32_t count) { return (count + fold.width - 1) / fold.width; }

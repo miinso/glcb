@@ -119,12 +119,12 @@ namespace detail {
 // x * a + b with two roundings, or with one.
 inline float madd(float x, float a, float b, bool fused) { return fused ? std::fma(x, a, b) : mulAdd(x, a, b); }
 
-// a . b folded as the device folds it (glcb/reduce.h) where a row of a
-// texture is kernel::kMaxRow long: the first stage adds kSolveWindow products
-// into each of its elements, the later ones sum. The windows are blocks of
-// the texture for a grid that takes rows of it, runs for a smaller one.
-inline float dot(const std::vector<float>& a, const std::vector<float>& b, bool fused) {
-    return glcb::reduce::foldedBy<float>(uint32_t(a.size()), kSolveWindow, glcb::kernel::kMaxRow,
+// a . b folded as a device folds it (glcb/reduce.h) whose textures are
+// `maxSide` a side: the first stage adds kSolveWindow products into each of
+// its elements, the later ones sum. The windows are blocks of the texture for
+// a grid that takes rows of it, runs for a smaller one.
+inline float dot(const std::vector<float>& a, const std::vector<float>& b, bool fused, uint32_t maxSide) {
+    return glcb::reduce::foldedBy<float>(uint32_t(a.size()), kSolveWindow, maxSide,
                                          [&](float sum, uint32_t i) { return madd(a[i], b[i], sum, fused); });
 }
 
@@ -141,12 +141,17 @@ inline float dot(const std::vector<float>& a, const std::vector<float>& b, bool 
 //
 // Every product is rounded to a float before it is added, and every quotient
 // is the rounded one, unless `leeway` says otherwise.
-inline std::vector<float> conjugate(uint32_t n, uint32_t iterations, Leeway leeway = {}) {
+// `maxSide` is the side of the textures of the context the solve is held
+// against (caps().textureSize): the dot products are added in the order its
+// rows give. Told nothing, the rows are kernel::kMaxRow long, as they are in
+// any context that allows it for a grid that fits in them.
+inline std::vector<float> conjugate(uint32_t n, uint32_t iterations, Leeway leeway = {},
+                                    uint32_t maxSide = glcb::kernel::kMaxRow) {
     const uint32_t side = sideOf(n);
     std::vector<float> x(n, 0.0f), r = detail::rightHandSides(n), p = r, q(n);
     Division divide{leeway.divisionUlps, false, leeway.reciprocal};
     const auto dot = [&](const std::vector<float>& a, const std::vector<float>& b) {
-        return detail::dot(a, b, leeway.fuseDots);
+        return detail::dot(a, b, leeway.fuseDots, maxSide);
     };
     const auto madd = [&](float a, float v, float to) { return detail::madd(a, v, to, leeway.fuseUpdates); };
     float rr = dot(r, r);
@@ -205,11 +210,12 @@ struct Distance {
 
 // How far x, a solve of `iterations` iterations over n unknowns, is from the
 // CPU's with each of the roundings: 0 from the one it took.
-inline std::vector<Distance> ulpsFromEach(uint32_t n, const std::vector<float>& x, uint32_t iterations) {
+inline std::vector<Distance> ulpsFromEach(uint32_t n, const std::vector<float>& x, uint32_t iterations,
+                                          uint32_t maxSide = glcb::kernel::kMaxRow) {
     assert(x.size() == n && "a solution has an element for every unknown");
     std::vector<Distance> distances;
     for (const Rounding& rounding : roundings()) {
-        const std::vector<float> want = conjugate(n, iterations, rounding.leeway);
+        const std::vector<float> want = conjugate(n, iterations, rounding.leeway, maxSide);
         const uint32_t ulps = compareToLargest(x.data(), want.data(), n, std::numeric_limits<uint32_t>::max()).worst;
         distances.push_back({rounding.name, ulps});
     }
@@ -225,8 +231,8 @@ inline std::string saidOfEach(uint32_t n, uint32_t iterations, const std::vector
 }
 
 // x after `steps` steps of the solver from zero, by the reference.
-inline std::vector<float> solved(Solver solver, uint32_t n, uint32_t steps) {
-    return solver == Solver::Relax ? relaxed(n, steps) : conjugate(n, steps);
+inline std::vector<float> solved(Solver solver, uint32_t n, uint32_t steps, uint32_t maxSide = glcb::kernel::kMaxRow) {
+    return solver == Solver::Relax ? relaxed(n, steps) : conjugate(n, steps, Leeway{}, maxSide);
 }
 
 // How far a device's conjugate gradients may be from the reference after a
@@ -260,8 +266,9 @@ inline Drift judgeToLargest(const char* which, const std::vector<float>& got, co
 // unknowns, against the reference's: Jacobi to the bit, conjugate gradients
 // to within kCgUlpsOfLargest. `extraSteps` makes the reference take that
 // many more, for the run that has to fail.
-inline Drift judgeSolve(Solver solver, uint32_t n, const std::vector<float>& x, uint32_t extraSteps) {
-    const std::vector<float> want = solved(solver, n, kSolveSteps + extraSteps);
+inline Drift judgeSolve(Solver solver, uint32_t n, const std::vector<float>& x, uint32_t extraSteps,
+                        uint32_t maxSide = glcb::kernel::kMaxRow) {
+    const std::vector<float> want = solved(solver, n, kSolveSteps + extraSteps, maxSide);
     return solver == Solver::Relax ? judge("x", x, want, 0) : judgeToLargest("x", x, want, kCgUlpsOfLargest);
 }
 

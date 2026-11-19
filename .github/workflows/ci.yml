@@ -242,7 +242,7 @@ jobs:
     needs: [replay, wasm, windows]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, Windows]
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -276,6 +276,15 @@ jobs:
       - name: The benchmark program on this machine's OpenGL driver
         if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl
+      # Grids of 4096 and 8192 a side, which only a graphics card takes in
+      # seconds, with every device held to textures of 8192 a side: the rows
+      # an array has in the contexts that allow no more.
+      - name: The large grids, in textures of 8192 a side
+        if: ${{ !cancelled() }}
+        run: ./bench-windows/dispatch_bench.exe --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
+      - name: The large grids on this machine's OpenGL driver
+        if: ${{ !cancelled() }}
+        run: ./bench-windows/dispatch_bench.exe --angle_backend=gl --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       # What the CPU beside the card does at its best: the rows Eigen takes,
       # from the build with AVX2 and OpenMP. The two tables above have them on
       # one thread with SSE2.

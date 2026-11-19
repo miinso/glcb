@@ -191,6 +191,52 @@ TEST_F(ExtensionsTest, ReportsTheLargestTextureSide) {
     EXPECT_EQ(dev.caps().textureSize, 8192u);
 }
 
+// Scenario: a device can be held to textures smaller than the context's
+//   Given a context whose textures may be 16384 texels a side
+//   When one device is created held to 8192 a side, and another held to 32768
+//   Then the first reports 8192, and an array of 67108864 floats in a texture is 8192 rows of 8192 on it:
+//     the rows it has on every context of that size, whatever this one could hold
+//   And the second reports the context's 16384: a device is given no more than the context has
+TEST_F(ExtensionsTest, ADeviceCanBeHeldToSmallerTextures) {
+    // Given
+    g_gl.maxTextureSize = 16384;
+
+    // When
+    glcb::Device held(glcb::ext::defaultApi(), 8192);
+    const glcb::Device over(glcb::ext::defaultApi(), 32768);
+    const size_t from = g_log.size();
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1};
+    std::string why;
+    const glcb::ArrayId large = held.createArray(f32, 1u << 26, nullptr, glcb::kernel::Home::Texture, &why);
+
+    // Then
+    EXPECT_EQ(held.caps().textureSize, 8192u);
+    EXPECT_EQ(over.caps().textureSize, 16384u);
+    ASSERT_NE(large, 0u) << why;
+    EXPECT_TRUE(inOrder({js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 8192, 8192)}, from)) << trace(from);
+}
+
+// Scenario: a device that is held to nothing has the context's textures
+//   Given a context whose textures may be 16384 texels a side
+//   When a device is created with no side to be held to
+//   Then it reports 16384, and 67108864 floats are 16384 rows of 4096 on it
+TEST_F(ExtensionsTest, ADeviceHeldToNothingHasTheContextsTextures) {
+    // Given
+    g_gl.maxTextureSize = 16384;
+
+    // When
+    glcb::Device dev;
+    const size_t from = g_log.size();
+    const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1};
+    std::string why;
+    const glcb::ArrayId large = dev.createArray(f32, 1u << 26, nullptr, glcb::kernel::Home::Texture, &why);
+
+    // Then
+    EXPECT_EQ(dev.caps().textureSize, 16384u);
+    ASSERT_NE(large, 0u) << why;
+    EXPECT_TRUE(inOrder({js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 4096, 16384)}, from)) << trace(from);
+}
+
 // Scenario: WEBGL_multi_draw collapses sub-draws into one call
 //   Given a context with WEBGL_multi_draw
 //   When two index ranges are recorded with multiDrawIndexed and submitted
