@@ -119,12 +119,13 @@ namespace detail {
 // x * a + b with two roundings, or with one.
 inline float madd(float x, float a, float b, bool fused) { return fused ? std::fma(x, a, b) : mulAdd(x, a, b); }
 
-// a . b folded as the device folds it (glcb/reduce.h): the first stage adds
-// kSolveWindow products into each of its elements, the later ones sum.
+// a . b folded as the device folds it (glcb/reduce.h) where a row of a
+// texture is kernel::kMaxRow long: the first stage adds kSolveWindow products
+// into each of its elements, the later ones sum. The windows are blocks of
+// the texture for a grid that takes rows of it, runs for a smaller one.
 inline float dot(const std::vector<float>& a, const std::vector<float>& b, bool fused) {
-    std::vector<float> part((a.size() + kSolveWindow - 1) / kSolveWindow, 0.0f);
-    for (size_t i = 0; i < a.size(); ++i) part[i / kSolveWindow] = madd(a[i], b[i], part[i / kSolveWindow], fused);
-    return glcb::reduce::folded<float>(uint32_t(part.size()), kSolveWindow, [&](uint32_t i) { return part[i]; });
+    return glcb::reduce::foldedBy<float>(uint32_t(a.size()), kSolveWindow, glcb::kernel::kMaxRow,
+                                         [&](float sum, uint32_t i) { return madd(a[i], b[i], sum, fused); });
 }
 
 }  // namespace detail

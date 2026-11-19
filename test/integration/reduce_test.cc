@@ -39,9 +39,9 @@ protected:
 };
 
 // Scenario: a reduction owns an array and a bind group for every stage
-//   Given 100000 floats in a texture
+//   Given 100000 floats in a texture, which are 49 rows of 2048
 //   When a reduction of them is created with a window of 64
-//   Then it has three stages, of 1563, 25 and 1 elements
+//   Then it has three stages, of 1792, 28 and 1 elements: 256 blocks of 8 by 8 for every 8 rows, then runs
 //   And each stage's array is a new float texture of that many texels, with a framebuffer over it
 //   And the result is the last of them: one float that lives in a texture
 //   And two programs were built: the first stage's, and the one the later stages share
@@ -57,8 +57,8 @@ TEST_F(ReductionTest, AReductionOwnsAnArrayAndABindGroupForEveryStage) {
 
     // Then
     ASSERT_EQ(sum.stages.size(), 3u) << why;
-    EXPECT_EQ(sum.stages[0].count, 1563u);
-    EXPECT_EQ(sum.stages[1].count, 25u);
+    EXPECT_EQ(sum.stages[0].count, 1792u);
+    EXPECT_EQ(sum.stages[1].count, 28u);
     EXPECT_EQ(sum.stages[2].count, 1u);
     EXPECT_TRUE(inOrder({
         js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 2048, 1),
@@ -79,10 +79,11 @@ TEST_F(ReductionTest, AReductionOwnsAnArrayAndABindGroupForEveryStage) {
 }
 
 // Scenario: the stages are built with the window and the term that were asked for
-//   Given 100000 floats in a texture
+//   Given 100000 floats in a texture, which are 49 rows of 2048
 //   When a reduction of twice each of them is created with a window of 64
-//   Then one shader folds 64 terms of twice a float, each guarded by how many floats there are
-//   And another folds 64 elements of the stage before
+//   Then one shader folds the 64 terms of a block of 8 by 8 of those rows, twice a float each, guarded by how
+//     many floats there are
+//   And another folds a run of 64 elements of the stage before, which left one row
 TEST_F(ReductionTest, TheStagesAreBuiltWithTheWindowAndTheTermAskedFor) {
     // Given
     glcb::Device dev;
@@ -99,10 +100,59 @@ TEST_F(ReductionTest, TheStagesAreBuiltWithTheWindowAndTheTermAskedFor) {
         for (const std::string& source : g_gl.sources) n += source.find(text) != std::string::npos;
         return n;
     };
-    EXPECT_EQ(shadersWith("for (int k = 0; k < 64; ++k)"), 2);
-    EXPECT_EQ(shadersWith("int i = gid * 64 + k;"), 2);
+    EXPECT_EQ(shadersWith("int bx = gid & 255, by = gid >> 8;"), 1);
+    EXPECT_EQ(shadersWith("int i = ((by * 8 + dy) << 11) + bx * 8 + dx;"), 1);
+    EXPECT_EQ(shadersWith("for (int k = 0; k < 64; ++k)"), 1);
+    EXPECT_EQ(shadersWith("int i = gid * 64 + k;"), 1);
     EXPECT_EQ(shadersWith("if (i < size_x()) s.sum += load_x(i) * 2.0;"), 1);
     EXPECT_EQ(shadersWith("if (i < size_part()) s.sum += load_part(i);"), 1);
+}
+
+// Scenario: a sum over many rows is blocks while the stages leave rows, and runs after
+//   Given 4194304 floats in a texture, which are 2048 rows of 2048
+//   When a reduction of them is created with a window of 64
+//   Then it has four stages, of 65536, 1024, 16 and 1 elements
+//   And three programs were built: the first stage's blocks of the floats, the second's blocks of the 32 rows
+//     the first left, and the runs the last two share
+//   And the stages' arrays are 32 rows of 2048, then one row each
+TEST_F(ReductionTest, ASumOverManyRowsIsBlocksWhileTheStagesLeaveRows) {
+    // Given
+    glcb::Device dev;
+    const glcb::ArrayId x = dev.createArray(f32, 1u << 22, nullptr, Home::Texture);
+    const size_t from = g_log.size();
+    const size_t shaders = g_gl.sources.size();
+    std::string why;
+
+    // When
+    const glcb::Reduction sum = dev.createReduction(f32, 64, {{"x", f32}}, "load_x(i)", {{"x", x}}, &why);
+
+    // Then
+    ASSERT_EQ(sum.stages.size(), 4u) << why;
+    EXPECT_EQ(sum.stages[0].count, 65536u);
+    EXPECT_EQ(sum.stages[1].count, 1024u);
+    EXPECT_EQ(sum.stages[2].count, 16u);
+    EXPECT_EQ(sum.stages[3].count, 1u);
+    EXPECT_EQ(calls("gl.linkProgram", from), 3) << trace(from);
+    EXPECT_NE(sum.stages[0].pipeline, sum.stages[1].pipeline);
+    EXPECT_NE(sum.stages[1].pipeline, sum.stages[2].pipeline);
+    EXPECT_EQ(sum.stages[2].pipeline, sum.stages[3].pipeline);
+    const auto shadersWith = [&](const std::string& text, const std::string& too) {
+        int n = 0;
+        for (size_t i = shaders; i < g_gl.sources.size(); ++i)
+            n += g_gl.sources[i].find(text) != std::string::npos && g_gl.sources[i].find(too) != std::string::npos;
+        return n;
+    };
+    const std::string block = "int i = ((by * 8 + dy) << 11) + bx * 8 + dx;", run = "int i = gid * 64 + k;";
+    EXPECT_EQ(shadersWith(block, "if (i < size_x()) s.sum += load_x(i);"), 1);
+    EXPECT_EQ(shadersWith(block, "if (i < size_part()) s.sum += load_part(i);"), 1);
+    EXPECT_EQ(shadersWith(run, "if (i < size_part()) s.sum += load_part(i);"), 1);
+    EXPECT_EQ(shadersWith(run, "load_x(i)"), 0);
+    EXPECT_TRUE(inOrder({
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 2048, 32),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 1024, 1),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 16, 1),
+        js("gl.texStorage2D", GL_TEXTURE_2D, 1, GL_R32F, 1, 1),
+    }, from)) << trace(from);
 }
 
 // Scenario: reducing is a draw per stage, each sampling what the stage before drew
@@ -149,7 +199,7 @@ TEST_F(ReductionTest, ReducingIsADrawPerStageEachSamplingTheStageBefore) {
 // Scenario: each stage is launched over the elements it leaves
 //   Given a reduction of 100000 floats with a window of 64
 //   When it is submitted
-//   Then the frame's uniforms hold three launches, of 1563, 25 and 1 elements, each as one row of that many
+//   Then the frame's uniforms hold three launches, of 1792, 28 and 1 elements, each as one row of that many
 TEST_F(ReductionTest, EachStageIsLaunchedOverTheElementsItLeaves) {
     // Given
     glcb::Device dev;
@@ -165,10 +215,10 @@ TEST_F(ReductionTest, EachStageIsLaunchedOverTheElementsItLeaves) {
     // Then
     const std::vector<int> bytes = uploaded(from);
     const size_t step = size_t(dev.caps().uboAlign);
-    EXPECT_EQ(uintAt(bytes, 0), 1563u);
-    EXPECT_EQ(uintAt(bytes, 8), 1563u);
-    EXPECT_EQ(uintAt(bytes, step), 25u);
-    EXPECT_EQ(uintAt(bytes, step + 8), 25u);
+    EXPECT_EQ(uintAt(bytes, 0), 1792u);
+    EXPECT_EQ(uintAt(bytes, 8), 1792u);
+    EXPECT_EQ(uintAt(bytes, step), 28u);
+    EXPECT_EQ(uintAt(bytes, step + 8), 28u);
     EXPECT_EQ(uintAt(bytes, 2 * step), 1u);
     EXPECT_EQ(uintAt(bytes, 2 * step + 8), 1u);
 }
@@ -532,14 +582,14 @@ TEST_F(ReductionTest, RecordingARefusedReductionRecordsNothing) {
 // Scenario: a reduction of a term over no array is a contract violation
 //   Given a device
 //   When a reduction is created whose term gathers nothing, or with a window of one
-//   Then the program dies on the assertion of glcb/reduce.h
+//   Then the program dies on the contract
 TEST_F(ReductionTest, ATermOverNoArrayDies) {
     // Given
     glcb::Device dev;
     const glcb::ArrayId x = dev.createArray(u32, 100, nullptr, Home::Texture);
 
     // When / Then
-    EXPECT_DEATH((void)dev.createReduction(u32, 16, {}, "1u", {}), "a stage gathers the array its terms come from");
+    EXPECT_DEATH((void)dev.createReduction(u32, 16, {}, "1u", {}), "a reduction gathers the array its terms come from");
     EXPECT_DEATH((void)dev.createReduction(u32, 1, {{"x", u32}}, "load_x(i)", {{"x", x}}),
                  "a window folds at least two terms into one");
 }

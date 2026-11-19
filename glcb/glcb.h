@@ -762,11 +762,15 @@ public:
     // body does (load_x(i)), and `from` binds those names: load_x(i) sums x,
     // load_x(i) * load_y(i) is a dot product.
     //
-    // The device makes the stages of reduce::stages, each with an array in a
-    // texture and a bind group: the first folds `window` terms into every
-    // element it writes, a later one `window` elements of the stage before.
-    // CommandBuffer::reduce records them. The sum is the one reduce::folded
-    // gives: the same terms, added in the same order.
+    // The device makes the stages of reduce::plan for this context's
+    // textures, each with an array in a texture and a bind group: the first
+    // folds `window` terms into every element it writes, a later one `window`
+    // elements of the stage before. A stage's windows are blocks of the
+    // texture it sums while that has rows enough, runs of the index after
+    // (glcb/reduce.h), so a large sum is three programs: blocks of terms,
+    // blocks of sums, runs of sums. CommandBuffer::reduce records the stages.
+    // The sum is the one reduce::folded gives for caps().textureSize: the
+    // same terms, added in the same order.
     //
     // Refused, with the reason in `why`, unless every name is bound to an
     // array of its type that fits a texture, and the stages can be planned,
@@ -775,29 +779,32 @@ public:
     [[nodiscard]] Reduction createReduction(kernel::Type type, uint32_t window, const std::vector<kernel::Var>& gather,
                                             const std::string& term, const std::vector<Bind>& from,
                                             std::string* why = nullptr) {
-        const kernel::Kernel first = reduce::stage("terms", type, gather, term, window);
-        const kernel::Kernel later = reduce::sumStage("parts", type, window);
+        assert(!gather.empty() && "a reduction gathers the array its terms come from");
         kernel::Layout textures;
         textures.out = {kernel::Home::Texture};
         std::vector<ArrayId> terms;
         std::string reason = resolve(gather, from, "gathers", terms);
         if (reason.empty()) reason = unheld(gather, terms);
-        std::vector<uint32_t> counts;
-        if (reason.empty()) counts = reduce::stages(arrays_[terms[0]].count, window);
+        std::vector<reduce::Windows> plan;
+        if (reason.empty()) plan = reduce::plan(arrays_[terms[0]].count, window, caps_.textureSize);
 
         Reduction made;
         ComputePipelineId pipeline = 0;
-        for (size_t s = 0; s < counts.size(); ++s) {
-            if (s < 2) pipeline = createComputePipeline(kernel::Program{{s == 0 ? &first : &later}}, textures, &reason);
+        for (size_t s = 0; s < plan.size(); ++s) {
+            if (s < 2 || plan[s].side != plan[s - 1].side) {  // else the stage before's program sums this one too
+                const kernel::Kernel stage = s == 0 ? reduce::stage("terms", type, gather, term, window, plan[s])
+                                                    : reduce::sumStage("parts", type, window, plan[s]);
+                pipeline = createComputePipeline(kernel::Program{{&stage}}, textures, &reason);
+            }
             if (!pipeline) break;
-            const ArrayId sum = createArray(type, counts[s], nullptr, kernel::Home::Texture);
+            const ArrayId sum = createArray(type, plan[s].count, nullptr, kernel::Home::Texture);
             const std::vector<Bind> part{{"part", made.result}};
             const BindGroupId group = createBindGroup(pipeline, {}, {{"sum", sum}}, s == 0 ? from : part, &reason);
             if (!group) break;
-            made.stages.push_back({pipeline, group, counts[s]});
+            made.stages.push_back({pipeline, group, plan[s].count});
             made.result = sum;
         }
-        if (!counts.empty() && made.stages.size() == counts.size()) return made;
+        if (!plan.empty() && made.stages.size() == plan.size()) return made;
         if (why) *why = reason;
         return {};
     }
