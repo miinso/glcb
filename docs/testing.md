@@ -21,8 +21,9 @@ A sentence with "shall" is a rule in EARS form. The scenarios come from the suit
 ## The real driver
 
 - The `real_gl` tests use the prebuilt ANGLE and glad2 from `miinso/gl-boilerplate`. Bazel fetches them by git (`MODULE.bazel`).
-- The tier runs on Linux x86_64 only for now.
-- It runs ANGLE's GLES backend on the system EGL. Mesa llvmpipe works, and it needs no display.
+- The tier runs where `tools/angle_hosts.bzl` says: Linux x86_64 and Windows x64.
+- On Linux it runs ANGLE's GLES backend on the system EGL. Mesa llvmpipe works, and it needs no display.
+- On Windows it runs ANGLE on Direct3D 11. On CI's hosted runner that is a software rasterizer.
 - The tests create the context with `EGL_ANGLE_create_context_webgl_compatibility`. So ANGLE enforces WebGL2's stricter rules natively.
 
 ### Extensions
@@ -37,6 +38,16 @@ Optional extensions reach the device through `glcb::ext::Api`, a table of entry 
 
 - `glcb/angle.h` requests each extension first, as a browser does. These tests hand it `eglGetProcAddress`.
 - On this backend ANGLE does not offer polygon mode. So that one test reports SKIPPED.
+
+### The suite that stays on Linux
+
+`compute_test` runs on Linux only, until the prebuilt ANGLE is a newer one.
+
+- The prebuilt ANGLE is M130 (`fffbc739779a`). Its Direct3D 11 backend uses freed memory.
+- A transform feedback binding keeps its buffer after the device unbinds it (`TransformFeedback11::getSOBuffers`). ANGLE's `main` clears the slot.
+- So a capture of fewer arrays after one of more hands Direct3D the old buffer, deleted or not.
+- `compute_test` makes one device per case in one context, with captures of one, two and three arrays. It crashes in a different case each run.
+- The other suites and `dispatch_bench` ran clean under full page heap.
 
 ## WebAssembly
 

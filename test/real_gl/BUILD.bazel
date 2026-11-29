@@ -1,24 +1,19 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//tools:angle_hosts.bzl", "ANGLE_HOSTS")
 load("//tools:warnings.bzl", "WARNINGS")
 
 # Tests on a real GLES 3.0 driver: headless ANGLE with WebGL validation on.
-# Verified on Linux x86_64 only (ANGLE's GLES backend over Mesa llvmpipe).
+# On Linux x86_64 that is ANGLE's GLES renderer over Mesa llvmpipe, on Windows
+# x64 Direct3D 11, which on a machine with no graphics card is its software
+# rasterizer.
 
 package(default_visibility = ["//:__subpackages__"])
 
-LINUX = ["@platforms//os:linux"]
-
-# The context itself also builds on Windows, for //bench. There is no import
-# library for the prebuilt libEGL.dll, so EGL is loaded at run time through
-# glad (REALGL_GLAD_EGL); the other two keep <windows.h>, which the EGL
-# headers include, from defining min, max and the rest.
-HOSTS = select({
-    "@platforms//os:linux": [],
-    "@platforms//os:windows": [],
-    "//conditions:default": ["@platforms//:incompatible"],
-})
-
+# On Windows there is no import library for the prebuilt libEGL.dll, so EGL is
+# loaded at run time through glad (REALGL_GLAD_EGL); the other two keep
+# <windows.h>, which the EGL headers include, from defining min, max and the
+# rest.
 LOADED_EGL = select({
     "@platforms//os:windows": [
         "REALGL_GLAD_EGL=1",
@@ -33,7 +28,7 @@ cc_library(
     testonly = True,
     hdrs = ["egl_attribs.h"],
     defines = LOADED_EGL,
-    target_compatible_with = HOSTS,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         "@gl_boilerplate//:angle",
         "@gl_boilerplate//:glad_gles",
@@ -46,7 +41,7 @@ cc_library(
     testonly = True,
     hdrs = ["include/GLES3/gl3.h"],
     includes = ["include"],
-    target_compatible_with = HOSTS,
+    target_compatible_with = ANGLE_HOSTS,
     deps = ["@gl_boilerplate//:glad_gles"],
 )
 
@@ -54,7 +49,7 @@ cc_library(
     name = "headless",
     testonly = True,
     hdrs = ["headless.h"],
-    target_compatible_with = HOSTS,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":egl_attribs",
         ":native_gl",
@@ -68,7 +63,7 @@ cc_test(
     srcs = ["webgl_compat_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":headless",
         "//glcb",
@@ -85,20 +80,27 @@ cc_test(
     srcs = ["headless_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":headless",
         "@googletest//:gtest_main",
     ],
 )
 
+# Linux only until the prebuilt ANGLE is a newer one. This suite makes devices
+# one after another in one context, with captures of one, two and three
+# arrays, and the Direct3D 11 backend of that ANGLE (M130, fffbc739779a) keeps
+# the buffer of a transform feedback binding after it is unbound: the next
+# capture of fewer arrays hands Direct3D a buffer that was deleted, and the
+# program dies in SOSetTargets or wherever the heap is found damaged
+# (TransformFeedback11::getSOBuffers; ANGLE's main clears the slot).
 cc_test(
     name = "compute_test",
     size = "small",
     srcs = ["compute_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":headless",
         "//glcb",
@@ -114,7 +116,7 @@ cc_test(
     srcs = ["reduce_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":headless",
         "//glcb",
@@ -131,7 +133,7 @@ cc_test(
     srcs = ["angle_ext_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":headless",
         "//glcb",
