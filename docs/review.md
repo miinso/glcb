@@ -92,7 +92,8 @@ A second workflow can run `claude -p` the same way. Copy the steps of the `revie
 | --- | --- |
 | `permissions: id-token: write` | The job asks GitHub for a token that names the repository and the event |
 | The four `ANTHROPIC_*` ids from the repository's secrets | They name the federation rule and the workspace that pays. A log masks a secret |
-| The token written to a file by `actions/github-script` | The runner hands the means to ask for that token to an action, not to a `run:` script. GitHub's lasts 5 minutes, so the step writes it again every 4 |
+| The token written to a file by `actions/github-script` | GitHub's reference names an action as what asks for that token, with `core.getIDToken`. GitHub's lasts 5 minutes, so the step writes it again every 4 |
+| Claude Code started without the runner's `ACTIONS_*` variables | Two of them are the means to ask for another identity token |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | Claude Code trades the file's token for an API token of 10 minutes, and reads the file again for the next |
 | `--permission-prompts none` and an `--allowedTools` list | Nobody answers a prompt in CI. Claude Code refuses what no rule allows |
 | Each allowed command written out in full, with no `*` | An argument can name another host: `gh` takes one with `-R` |
