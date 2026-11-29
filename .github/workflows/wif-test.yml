@@ -1,5 +1,6 @@
-# TEMPORARY: the Console's test of the federation rule, with the ids read
-# from the repository's variables. Removed before this pull request is ready.
+# TEMPORARY: prints what GitHub's token says about a run of this repository,
+# to hold against the federation rule. Removed before this pull request is
+# ready. It names no id of the Console and trades the token for nothing.
 name: wif-test
 on:
   push:
@@ -8,30 +9,17 @@ permissions:
   id-token: write
   contents: read
 jobs:
-  call-claude:
+  claims:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Fetch GitHub OIDC token
+      - name: The claims of GitHub's token for this run
         uses: actions/github-script@v8
         with:
           script: |
             const token = await core.getIDToken('https://api.anthropic.com');
             core.setSecret(token);
-            core.exportVariable('JWT', token);
-      - name: Exchange for an Anthropic access token
-        run: |
-          curl -sS -o response.json -w '%{http_code}\n' https://api.anthropic.com/v1/oauth/token \
-            -H "content-type: application/json" \
-            --data @- <<JSON | tee status.txt
-          {
-            "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
-            "assertion": "$JWT",
-            "federation_rule_id": "${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}",
-            "organization_id": "${{ vars.ANTHROPIC_ORGANIZATION_ID }}",
-            "service_account_id": "${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}",
-            "workspace_id": "${{ vars.ANTHROPIC_WORKSPACE_ID }}"
-          }
-          JSON
-          jq 'with_entries(if (.key | test("token$")) then .value = "<redacted>" else . end)' response.json
-          test "$(cat status.txt)" = 200
+            const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+            const shown = ['iss', 'aud', 'sub', 'repository', 'repository_owner', 'repository_owner_id',
+                           'actor', 'actor_id', 'event_name', 'ref', 'ref_type', 'job_workflow_ref'];
+            for (const key of shown) console.log(`${key}: ${JSON.stringify(claims[key])}`);
