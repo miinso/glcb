@@ -658,7 +658,7 @@ public:
     // How many times a dispatch has copied a gathered array's buffer into its
     // texture since the device was made. A program that gathers an array in a
     // buffer after every write to it pays one a step, which on some drivers is
-    // several times the step (README has the numbers): a count that grows with
+    // several times the step (docs/benchmarks.md has the numbers): a count that grows with
     // the steps says that array belongs in a texture (Home::Texture).
     uint64_t gatherCopies() const { return gatherCopies_; }
     // How many dispatches the device has drawn since it was made: one a
