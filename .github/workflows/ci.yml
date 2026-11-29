@@ -169,7 +169,7 @@ jobs:
   # machine has no graphics card, so the real_gl tier and the program draw
   # with Direct3D's software rasterizer there: the program is run once, only
   # to see that it starts, computes what it times and fails when it should.
-  # The gpu job runs what this one built.
+  # The gpu-native job runs what this one built.
   windows:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -181,7 +181,7 @@ jobs:
         with:
           job: ${{ github.job }}
       - run: bazel test //...
-      # The C runtime linked in: the gpu job's machine need not have it
+      # The C runtime linked in: the gpu-native job's machine need not have it
       # installed. The suites again as they are built with it, and the
       # benchmark program with them.
       - run: bazel test -c opt --features=static_link_msvcrt //...
@@ -252,17 +252,14 @@ jobs:
   # its table in this job's log is what a dispatch costs on that card. Every
   # other job draws with a CPU rasterizer (Mesa llvmpipe, SwiftShader). The
   # runners are two self-hosted machines that build nothing: each opens what
-  # the jobs above built in the browsers it has.
-  #   gpu        Windows, a Radeon: Chrome, Edge, Brave, Firefox, and the
-  #              benchmark program the windows job built
-  #   gpu-macos  an Intel UHD 630, ANGLE on Metal: the pages only
-  # One job for both, so both wait for the windows job, though only the
-  # first uses what it built: where that job fails, the Mac opens no page
-  # either, and the pull request is red in any case.
+  # the replay and wasm jobs built in the browsers it has.
+  #   gpu        Windows, a Radeon: Chrome, Edge, Brave, Firefox
+  #   gpu-macos  an Intel UHD 630, ANGLE on Metal
+  # Neither waits for the windows job: the program it builds is gpu-native's.
   # A pull request from a fork does not get to run on them.
   gpu:
     name: ${{ matrix.name }}
-    needs: [changes, replay, wasm, windows]
+    needs: [changes, replay, wasm]
     if: >-
       needs.changes.outputs.code == 'true' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -272,16 +269,10 @@ jobs:
         include:
           - name: gpu
             runner: [self-hosted, Windows]
-            minutes: 15
           - name: gpu-macos
             runner: [self-hosted, macOS]
-            minutes: 10
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.minutes }}
-    env:
-      # The benchmark program is timed only where a file of the pull request
-      # reaches it (tools/ci/changes.sh), and only on the Windows machine.
-      NATIVE: ${{ matrix.name == 'gpu' && needs.changes.outputs.native == 'true' }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -299,11 +290,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v8
-        if: env.NATIVE == 'true'
-        with:
-          name: bench-windows
-          path: bench-windows
       # From its second start in an account, Brave's updater (Sparkle) asks
       # whether to check for updates in a modal window, and the browser waits
       # on it, headless or not, and never asks for the page. Answered: no.
@@ -311,36 +297,57 @@ jobs:
         if: runner.os == 'macOS'
         run: defaults write com.brave.Browser SUEnableAutomaticChecks -bool false
       - run: node tools/gpu/run.js
+
+  # The benchmark program the windows job built, on the Radeon, and only
+  # where a file of the pull request reaches it (tools/ci/changes.sh). It is
+  # the one job on a graphics card that waits for the windows job. The
+  # machine has one runner, so this job and the pages of `gpu` take the card
+  # in turn, in the order they are ready.
+  gpu-native:
+    needs: [changes, windows]
+    if: >-
+      needs.changes.outputs.native == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: [self-hosted, Windows]
+    timeout-minutes: 15
+    steps:
+      # Nothing here reads the sources. The checkout empties the directory
+      # of what an earlier run left in it: where the download fails, there
+      # is no program of another commit to time.
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bench-windows
+          path: bench-windows
       # GLES 3.0 on ANGLE over Direct3D 11, no browser between: the table in
       # this step's log is what a dispatch costs on this card natively.
       - name: The benchmark program on this machine's GPU
-        if: ${{ !cancelled() && env.NATIVE == 'true' }}
         run: ./bench-windows/dispatch_bench.exe
       # The same program with ANGLE on the card's own OpenGL driver: what the
       # backend costs or saves on one card. Fails on a wrong result, and if
       # that backend does not start.
       - name: The benchmark program on this machine's OpenGL driver
-        if: ${{ !cancelled() && env.NATIVE == 'true' }}
+        if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl
       # Grids of 4096 and 8192 a side, which only a graphics card takes in
       # seconds, with every device held to textures of 8192 a side: the rows
       # an array has in the contexts that allow no more.
       - name: The large grids, in textures of 8192 a side
-        if: ${{ !cancelled() && env.NATIVE == 'true' }}
+        if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench.exe --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       - name: The large grids on this machine's OpenGL driver
-        if: ${{ !cancelled() && env.NATIVE == 'true' }}
+        if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       # What the CPU beside the card does at its best: the rows Eigen takes,
       # from the build with AVX2 and OpenMP. The two tables above have them on
       # one thread with SSE2.
       - name: The rows Eigen takes, with AVX2 and OpenMP
-        if: ${{ !cancelled() && env.NATIVE == 'true' }}
+        if: ${{ !cancelled() }}
         run: ./bench-windows/dispatch_bench_cpu_best.exe --benchmark_filter=eigen
 
   # The one check a branch rule needs: it passes when no job on a hosted
-  # runner failed, whichever of them the change called for. The two gpu jobs
-  # are not in it: their machines are not always there.
+  # runner failed, whichever of them the change called for. The jobs on a
+  # graphics card are not in it: their machines are not always there.
   done:
     needs: [changes, test, coverage, lint, replay, wasm, windows]
     if: always()

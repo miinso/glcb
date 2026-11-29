@@ -1,6 +1,6 @@
 # Measurements
 
-These are times from CI's `gpu` job. [benchmarks.md](benchmarks.md) says how the job takes them.
+These are times from CI's jobs on the Radeon. The native ones came from the `gpu` job while it ran the benchmark program too, which the `gpu-native` job runs now. [benchmarks.md](benchmarks.md) says how the jobs take them.
 
 - **The machine.** A Radeon beside a Ryzen with sixteen threads. The card is an integrated one and shares the CPU's memory.
 - **The drivers.** ANGLE on Direct3D 11, ANGLE on the card's OpenGL driver, and the browsers on the runner.
@@ -289,7 +289,7 @@ The source is the `gpu` job of pull request 57.
 
 `dispatch_bench --large` adds these two grids to the device's solves.
 
-- A CPU rasterizer takes too long over them. So only CI's `gpu` job runs them.
+- A CPU rasterizer takes too long over them. So only CI's `gpu-native` job runs them.
 - An array of 67108864 floats is 256 MB. A solve by conjugate gradients holds five.
 
 ### Why rows of 8192
