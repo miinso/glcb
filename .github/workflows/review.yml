@@ -5,13 +5,19 @@ name: review
 # plugin, as the action's documentation sets it up. It reads CLAUDE.md, so the
 # working rules there are part of what it checks.
 #
-# It is paid from the API key in the repository's secrets (ANTHROPIC_API_KEY),
-# and comments as the Claude GitHub App, which is installed on the repository.
-# So it runs only where both are true:
+# No key is stored. The job asks GitHub for a token that says which
+# repository and event it runs for (id-token: write), and the Claude API
+# trades it for a short-lived one where a federation rule of the Console
+# matches it (workload identity federation). The four ids below name that
+# rule and where its use is billed. They are identifiers, not secrets, and
+# are kept as variables of the repository (Settings, Secrets and variables,
+# Actions, Variables) so that the file names no account.
+#
+# The comments are posted as the Claude GitHub App, which is installed on
+# the repository. The job runs only for a pull request that is
 #   not a draft   a review is asked for by marking the pull request ready,
 #                 and comes again with every push after that
-#   not a fork    GitHub gives a fork's pull request no secrets, and the run
-#                 would only fail
+#   not a fork    the rule is for this repository's own branches
 # It is not a required check: a finding is advice, and merging is a person's
 # decision.
 
@@ -42,7 +48,10 @@ jobs:
           fetch-depth: 1
       - uses: anthropics/claude-code-action@v1
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          anthropic_workspace_id: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
           plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
           plugins: "code-review@claude-plugins-official"
           prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
