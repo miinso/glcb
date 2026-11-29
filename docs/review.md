@@ -52,7 +52,8 @@ By hand, from a Claude session with GitHub's MCP tools:
 ## What comes back
 
 - Each finding is a comment on its line, posted by `github-actions`.
-- A finding on a line outside the diff goes in one comment on the pull request. The next review writes over it.
+- A finding on a line outside the diff goes in one comment on the pull request. The comment names the commit it is about.
+- The next review that ends writes over that comment. A review that fails leaves it as it was.
 - A review with no finding posts nothing new.
 - A finding is advice. Answer it on its thread or fix it, and say which.
 
@@ -73,8 +74,7 @@ Read the log with `get_job_logs` once the job has ended. Before that the tool an
 | Pull request | Effort | Cost | Time |
 | --- | --- | --- | --- |
 | 61: 13 files, about 170 changed lines | `medium` | $0.55 | 100 s |
-| 64 at its first review: 2 files, about 100 changed lines | `medium` | $0.37 | 77 s |
-| 64 at its second: 2 files, about 200 changed lines | `medium` | $0.26 | 58 s |
+| 64, in three of its reviews: 2 to 4 files | `medium` | $0.26 to $0.37 | 58 to 77 s |
 
 - A review stops at $5 (`--max-budget-usd`). A review that stops there fails its job.
 - The credit is a month's. The Console's billing page shows the rest of it.
@@ -94,6 +94,7 @@ A second workflow can run `claude -p` the same way. Copy the steps of the `revie
 | The token written to a file by `actions/github-script` | A `run:` step has no way to ask for that token. GitHub's lasts 5 minutes, so the step writes it again every 4 |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | Claude Code trades the file's token for an API token of 10 minutes, and reads the file again for the next |
 | `--permission-prompts none` and an `--allowedTools` list | Nobody answers a prompt in CI. Claude Code refuses what no rule allows |
+| Each allowed command written out in full, with no `*` | An argument can name another host: `gh` takes one with `-R` |
 | `blockReadsOutsideWorkingDirectories` in `--settings` | The identity token is a file on the runner. What a model reads can end up in what it writes |
 | `--setting-sources user`, hooks off, and no `.claude` or `.mcp.json` in the checkout | The checkout is the pull request's. Its settings and hooks would otherwise run in the job |
 | `--max-budget-usd` | The most one run may spend |

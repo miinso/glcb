@@ -163,7 +163,12 @@ jobs:
             // none, and neither do the forms of git that only read; a rule
             // for `git diff` would also allow its --output, and a bare
             // `Read` every file of the runner.
-            const tools = ['Agent', 'Bash(gh pr diff *)', 'Bash(gh pr view *)'].join(',');
+            // The two commands are allowed as written, with this number and
+            // nothing after it: an argument could name another host (-R),
+            // and a request there would carry what the review has read.
+            const tools = [
+              'Agent', `Bash(gh pr diff ${pull_number})`, `Bash(gh pr view ${pull_number})`,
+            ].join(',');
             // Nothing outside the checkout is read: not the identity file
             // above, and not the environment of a process under /proc. What
             // a finding says is posted where anyone reads it.
@@ -344,7 +349,12 @@ jobs:
             };
             // The words are a model's, about text from outside: a name after
             // an @ in them must not notify its account.
-            const quiet = text => String(text).replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
+            // Nor may they bring a picture from another site into the page.
+            const quiet = text => String(text)
+              .replace(/@(?=[A-Za-z0-9])/g, '@\u200b')
+              .replace(/!\[/g, '!\u200b[');
+            // A path is shown as code, and a backtick in it would end that.
+            const code = text => '`' + quiet(text).replace(/`/g, "'") + '`';
             // A line that already has a comment of a review gets no second
             // one: a finding that no push answered comes back in other words
             // with every push, and would pile up there. It goes in the
@@ -367,12 +377,12 @@ jobs:
             for (const f of findings) {
               const body = quiet(`${label[f.severity] || 'Note'}: ${f.summary}\n\n${f.failure_scenario}`);
               if (f.line === null) {
-                elsewhere.push(`\`${quiet(f.file)}\`\n\n${body}`);
+                elsewhere.push(`${code(f.file)}\n\n${body}`);
                 continue;
               }
               if (taken.has(`${f.file}:${f.line}`)) {
                 repeated += 1;
-                elsewhere.push(`\`${quiet(f.file)}:${f.line}\`, a line that has a comment already\n\n${body}`);
+                elsewhere.push(`${code(`${f.file}:${f.line}`)}, a line that has a comment already\n\n${body}`);
                 continue;
               }
               try {
@@ -383,7 +393,7 @@ jobs:
                 taken.add(`${f.file}:${f.line}`);
               } catch (e) {
                 if (e.status !== 422) failures.push(`${f.file}:${f.line}: ${e.status} ${e.message}`);
-                elsewhere.push(`\`${quiet(f.file)}:${f.line}\`\n\n${body}`);
+                elsewhere.push(`${code(`${f.file}:${f.line}`)}\n\n${body}`);
               }
             }
             // One comment on the pull request holds what is on no line, and a
@@ -391,7 +401,10 @@ jobs:
             // that says it has nothing. GitHub takes a comment of 65536
             // characters at most, so whole findings go in where they fit,
             // and the comment says how many did not.
-            const header = 'Findings of the last review that are not on a line of their own:';
+            // It names the commit it is about: after a review that failed it
+            // still stands, and is then not the latest.
+            const marker = 'Findings that are not on a line of their own, from the review of ';
+            const header = `${marker}${process.env.HEAD.slice(0, 7)}:`;
             const between = '\n\n---\n\n';
             const parts = [header];
             let size = header.length;
@@ -408,7 +421,7 @@ jobs:
                 ...context.repo, issue_number: pull_number, per_page: 100,
               });
               const mine = comments.find(c => c.user && c.user.login === 'github-actions[bot]' &&
-                c.body && c.body.startsWith(header));
+                c.body && c.body.startsWith(marker));
               if (mine) {
                 await github.rest.issues.updateComment({
                   ...context.repo, comment_id: mine.id, body: parts.join(between),
