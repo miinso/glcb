@@ -66,9 +66,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      issues: read
       id-token: write
     outputs:
       findings: ${{ steps.review.outputs.findings }}
+      count: ${{ steps.review.outputs.count }}
       head: ${{ steps.pull.outputs.head }}
     steps:
       # Asked for by hand, the number can name any pull request, or none.
@@ -93,12 +95,12 @@ jobs:
             }
             core.setOutput('number', pull_number);
             core.setOutput('head', pull.head.sha);
-      # The files the review reads beside the diff: the merge of the pull
-      # request for its own event, and when asked for by hand the head that
-      # the step above read, which is also the commit the comments go on.
+      # The files the review reads beside the diff: the head that the step
+      # above read, which is also the commit the comments go on. Not the
+      # merge with the base, where a line can have another number.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && steps.pull.outputs.head || '' }}
+          ref: ${{ steps.pull.outputs.head }}
           fetch-depth: 1
           persist-credentials: false
       # A version that has been seen to review here. A newer one is a change
@@ -230,6 +232,13 @@ jobs:
               core.setFailed(`the review ended as ${result.subtype}, exit ${out.code}: ${result.result || ''}`);
               return;
             }
+            // Where it cannot read the pull request the review turns to the
+            // checkout instead, and says so in these words. That is a review
+            // of something else, and none of it is posted.
+            if (String(result.result || '').includes('Could not read GitHub pull request')) {
+              core.setFailed('the review could not read the pull request');
+              return;
+            }
             // The review ends its words with its findings as a block of JSON
             // (with --json-schema it still did, and filled no
             // structured_output). The last such block is taken, and only
@@ -253,11 +262,15 @@ jobs:
               failure_scenario: typeof f.failure_scenario === 'string' ? f.failure_scenario : '',
               severity: String(f.severity),
             }));
+            // GitHub passes no output that holds a secret of the job, and
+            // says nothing. The count is a number and always passes, so the
+            // next job can tell findings that were lost from none found.
+            core.setOutput('count', findings.length);
             core.setOutput('findings', JSON.stringify(findings));
 
   comment:
     needs: review
-    if: needs.review.outputs.findings != '' && needs.review.outputs.findings != '[]'
+    if: needs.review.outputs.count != '' && needs.review.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -273,6 +286,11 @@ jobs:
           HEAD: ${{ needs.review.outputs.head }}
         with:
           script: |
+            if (!process.env.FINDINGS) {
+              core.setFailed('the review found something and its findings did not arrive: ' +
+                'GitHub passes no output that holds a secret of the job that set it');
+              return;
+            }
             const findings = JSON.parse(process.env.FINDINGS);
             const pull_number = Number(process.env.PR);
             const label = {
@@ -323,11 +341,21 @@ jobs:
               }
             }
             if (elsewhere.length > 0) {
-              // GitHub takes a comment of 65536 characters at most.
-              const body = ['Findings that are not on a line of the diff:', ...elsewhere].join('\n\n---\n\n');
+              // GitHub takes a comment of 65536 characters at most. Whole
+              // findings go in while they fit, and the comment says how many
+              // did not.
+              const parts = ['Findings that are not on a line of the diff:'];
+              let size = parts[0].length;
+              for (const part of elsewhere) {
+                if (size + part.length > 60000) break;
+                parts.push(part);
+                size += part.length + 9;
+              }
+              const cut = elsewhere.length - (parts.length - 1);
+              if (cut > 0) parts.push(`${cut} more did not fit here. The log of the \`review\` job has them all.`);
               try {
                 await github.rest.issues.createComment({
-                  ...context.repo, issue_number: pull_number, body: body.slice(0, 60000),
+                  ...context.repo, issue_number: pull_number, body: parts.join('\n\n---\n\n'),
                 });
               } catch (e) {
                 failures.push(`the comment for ${elsewhere.length} findings: ${e.status} ${e.message}`);

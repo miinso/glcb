@@ -73,8 +73,8 @@ Read the log with `get_job_logs` once the job has ended. Before that the tool an
 | Pull request | Effort | Cost | Time |
 | --- | --- | --- | --- |
 | 61: 13 files, about 170 changed lines | `medium` | $0.55 | 100 s |
-| 64: 2 files, about 100 changed lines | `medium` | $0.37 | 77 s |
-| 64 after a push: about 200 changed lines | `medium` | $0.26 | 58 s |
+| 64 at its first review: 2 files, about 100 changed lines | `medium` | $0.37 | 77 s |
+| 64 at its second: 2 files, about 200 changed lines | `medium` | $0.26 | 58 s |
 
 - A review stops at $5 (`--max-budget-usd`). A review that stops there fails its job.
 - The credit is a month's. The Console's billing page shows the rest of it.
