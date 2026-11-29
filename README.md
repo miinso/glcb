@@ -107,6 +107,7 @@ glcb builds with Bazel. `.bazelversion` names the release.
 - [docs/testing.md](docs/testing.md): the tiers, the WebAssembly targets, coverage, the replay and lint.
 - [docs/benchmarks.md](docs/benchmarks.md): what the benchmarks time and how they check their results.
 - [docs/measurements.md](docs/measurements.md): the times a Radeon gave, beside a CPU on the same machine.
+- [docs/review.md](docs/review.md): how to ask Claude for a review of a pull request, and what pays for it.
 
 ## Limits
 

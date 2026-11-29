@@ -29,8 +29,9 @@ name: review
 #                 and comes again with every push after that
 #   not a fork    the rule is for this repository's own branches
 # A review of any pull request of this repository, a draft too, can be asked
-# for by hand (workflow_dispatch, with its number). Neither job is a required
-# check: a finding is advice, and merging is a person's decision.
+# for by hand (workflow_dispatch, with its number). docs/review.md has both
+# ways. Neither job is a required check: a finding is advice, and merging is
+# a person's decision.
 
 on:
   pull_request:
@@ -47,11 +48,6 @@ on:
         options: [low, medium, high]
         default: medium
 
-# A push while a review is running replaces it, and so does asking again.
-concurrency:
-  group: review-${{ github.event.pull_request.number || inputs.pr }}
-  cancel-in-progress: true
-
 jobs:
   review:
     if: >-
@@ -60,19 +56,48 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # A push while a review is running replaces it, and so does asking
+    # again. The group is this job's: a run whose review is skipped (a push
+    # to a draft) joins no group and cancels nothing, and a `comment` job
+    # that has begun to post is left to finish.
+    concurrency:
+      group: review-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: read
       id-token: write
     outputs:
       findings: ${{ steps.review.outputs.findings }}
-      head: ${{ steps.review.outputs.head }}
+      head: ${{ steps.pull.outputs.head }}
     steps:
+      # Asked for by hand, the number can name any pull request, or none.
+      # One from a fork is refused here, before any of its files arrive, as
+      # the job's condition refuses it for the pull request's own event.
+      - name: Pull request
+        id: pull
+        uses: actions/github-script@v8
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        with:
+          script: |
+            const pull_number = Number(process.env.PR);
+            if (!Number.isInteger(pull_number) || pull_number < 1) {
+              core.setFailed(`"${process.env.PR}" is not the number of a pull request`);
+              return;
+            }
+            const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
+            if (!pull.head.repo || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+              core.setFailed(`pull request ${pull_number} is from a fork`);
+              return;
+            }
+            core.setOutput('number', pull_number);
+            core.setOutput('head', pull.head.sha);
       # The files the review reads beside the diff: the merge of the pull
       # request for its own event, its head when asked for by hand.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/head', inputs.pr) || '' }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/head', steps.pull.outputs.number) || '' }}
           fetch-depth: 1
           persist-credentials: false
       # A version that has been seen to review here. A newer one is a change
@@ -87,7 +112,7 @@ jobs:
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          PR: ${{ steps.pull.outputs.number }}
           EFFORT: ${{ inputs.effort || 'medium' }}
         with:
           script: |
@@ -95,21 +120,12 @@ jobs:
             const path = require('path');
             const {spawn} = require('child_process');
 
-            // Asked for by hand, the number can name any pull request. One
-            // from a fork is refused here, as the job's condition refuses
-            // it for the pull request's own event.
             const pull_number = Number(process.env.PR);
             const effort = process.env.EFFORT;
-            if (!Number.isInteger(pull_number) || !['low', 'medium', 'high'].includes(effort)) {
-              core.setFailed(`cannot review pull request "${process.env.PR}" at effort "${effort}"`);
+            if (!['low', 'medium', 'high'].includes(effort)) {
+              core.setFailed(`"${effort}" is not an effort of a review`);
               return;
             }
-            const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
-            if (!pull.head.repo || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
-              core.setFailed(`pull request ${pull_number} is from a fork`);
-              return;
-            }
-            core.setOutput('head', pull.head.sha);
 
             // The identity the API trades for a token of ten minutes. GitHub's
             // lasts five, so the file is written again while the review runs:
@@ -117,9 +133,11 @@ jobs:
             // whole token whenever it looks.
             const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'identity-'));
             const file = path.join(dir, 'token');
+            let over = false;
             const mint = async () => {
               const token = await core.getIDToken('https://api.anthropic.com');
               core.setSecret(token);
+              if (over) return;  // the review ended while GitHub answered
               fs.writeFileSync(`${file}.next`, token, {mode: 0o600});
               fs.renameSync(`${file}.next`, file);
             };
@@ -138,16 +156,19 @@ jobs:
               if (name.startsWith('ACTIONS_') || name.startsWith('INPUT_')) delete env[name];
             }
 
-            // What a review reads with. The forms of git that only read need
-            // no rule, and a rule for `git diff` would also allow its
-            // --output.
-            const tools = [
-              'Read', 'Grep', 'Glob', 'Agent',
-              'Bash(gh pr diff *)', 'Bash(gh pr view *)',
-            ].join(',');
+            // What a review needs a rule for. Reading the checkout needs
+            // none, and neither do the forms of git that only read; a rule
+            // for `git diff` would also allow its --output, and a bare
+            // `Read` every file of the runner.
+            const tools = ['Agent', 'Bash(gh pr diff *)', 'Bash(gh pr view *)'].join(',');
+            // Nothing outside the checkout is read: not the identity file
+            // above, and not the environment of a process under /proc. What
+            // a finding says is posted where anyone reads it.
+            const settings = {permissions: {blockReadsOutsideWorkingDirectories: true}};
             const args = [
               '-p', `/code-review ${effort} ${pull_number}`,
               '--allowedTools', tools,
+              '--settings', JSON.stringify(settings),
               // Nobody answers a prompt here, so what no rule allows is
               // refused (`claude --help` of the version above lists the flag).
               '--permission-prompts', 'none',
@@ -167,6 +188,7 @@ jobs:
             } finally {
               // Also when the program did not start: a timer left running
               // would hold the step open until the job's time is up.
+              over = true;
               clearInterval(renew);
               fs.rmSync(dir, {recursive: true, force: true});
             }
@@ -261,10 +283,15 @@ jobs:
               }
             }
             if (elsewhere.length > 0) {
-              await github.rest.issues.createComment({
-                ...context.repo, issue_number: pull_number,
-                body: ['Findings that are not on a line of the diff:', ...elsewhere].join('\n\n---\n\n'),
-              });
+              // GitHub takes a comment of 65536 characters at most.
+              const body = ['Findings that are not on a line of the diff:', ...elsewhere].join('\n\n---\n\n');
+              try {
+                await github.rest.issues.createComment({
+                  ...context.repo, issue_number: pull_number, body: body.slice(0, 60000),
+                });
+              } catch (e) {
+                failures.push(`the comment for ${elsewhere.length} findings: ${e.status} ${e.message}`);
+              }
             }
             console.log(`${findings.length - elsewhere.length} on lines, ${elsewhere.length} in a comment`);
             if (failures.length > 0) core.setFailed(`comments that failed: ${failures.join('; ')}`);
