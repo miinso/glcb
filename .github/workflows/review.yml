@@ -1,0 +1,58 @@
+name: review
+
+# Claude reviews a pull request and leaves its findings as comments on the
+# lines they are about: anthropics/claude-code-action with the code-review
+# plugin, as the action's documentation sets it up. It reads CLAUDE.md, so the
+# working rules there are part of what it checks.
+#
+# No key is stored. The job asks GitHub for a token that says which
+# repository and event it runs for (id-token: write), and the Claude API
+# trades it for a short-lived one where a federation rule of the Console
+# matches it (workload identity federation). The four ids below name that
+# rule and where its use is billed. They are identifiers that open nothing
+# by themselves, but they name an account, and a log prints what a step is
+# given: so they are kept as secrets of the repository, which a log masks.
+#
+# The comments are posted as the Claude GitHub App, which is installed on
+# the repository. The job runs only for a pull request that is
+#   not a draft   a review is asked for by marking the pull request ready,
+#                 and comes again with every push after that
+#   not a fork    the rule is for this repository's own branches
+# It is not a required check: a finding is advice, and merging is a person's
+# decision.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+# A push while a review is running replaces it.
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_federation_rule_id: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          anthropic_organization_id: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          anthropic_service_account_id: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          anthropic_workspace_id: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugins: "code-review@claude-plugins-official"
+          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
