@@ -52,8 +52,8 @@ By hand, from a Claude session with GitHub's MCP tools:
 ## What comes back
 
 - Each finding is a comment on its line, posted by `github-actions`.
-- A finding on a line outside the diff goes in one comment on the pull request.
-- A review with no finding posts nothing. Its `comment` job reports skipped.
+- A finding on a line outside the diff goes in one comment on the pull request. The next review writes over it.
+- A review with no finding posts nothing new.
 - A finding is advice. Answer it on its thread or fix it, and say which.
 
 The log of the `review` job has the rest.
@@ -81,7 +81,7 @@ Read the log with `get_job_logs` once the job has ended. Before that the tool an
 - Every push to a ready pull request is a review. So a pull request stays a draft while pushes are frequent.
 - A cancelled review has still spent what it used.
 - Each review writes its findings afresh. A finding that no push answered comes back in other words.
-- A line that already has a comment of an earlier review gets no second one. The job's log names what it left out.
+- A line that already has a comment of a review gets no second one. That finding goes in the one comment on the pull request.
 
 ## Another job on the same credit
 

@@ -178,18 +178,27 @@ jobs:
             // (--setting-sources). CLAUDE.md stays: it is rules to check
             // against, read as text like the diff.
             // At any depth: Claude Code also finds a .claude beside the
-            // files it works with.
+            // files it works with. A link that leads out of the checkout
+            // goes too, though a read through one is checked where it ends.
+            const root = fs.realpathSync(process.env.GITHUB_WORKSPACE);
+            const leadsOut = at => {
+              let end;
+              try { end = fs.realpathSync(at); } catch { return true; }
+              return end !== root && !end.startsWith(root + path.sep);
+            };
             const strip = dir => {
               for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
                 const at = path.join(dir, entry.name);
                 if (entry.name === '.claude' || entry.name === '.mcp.json') {
                   fs.rmSync(at, {recursive: true, force: true});
+                } else if (entry.isSymbolicLink()) {
+                  if (leadsOut(at)) fs.rmSync(at, {force: true});
                 } else if (entry.isDirectory() && entry.name !== '.git') {
                   strip(at);
                 }
               }
             };
-            strip(process.env.GITHUB_WORKSPACE);
+            strip(root);
             const args = [
               '-p', `/code-review ${effort} ${pull_number}`,
               '--allowedTools', tools,
@@ -269,11 +278,16 @@ jobs:
             // One that names no file or says nothing is left out, and the
             // log says so; one with no line goes on without one.
             const isFinding = f => f && typeof f.file === 'string' && typeof f.summary === 'string';
+            // A line is a whole number from 1, also where it came as "42".
+            const lineOf = line => {
+              const n = typeof line === 'string' && line.trim() !== '' ? Number(line) : line;
+              return Number.isInteger(n) && n > 0 ? n : null;
+            };
             for (const f of found.filter(f => !isFinding(f))) {
               core.warning(`left out, not a finding: ${JSON.stringify(f).slice(0, 300)}`);
             }
             const findings = found.filter(isFinding).map(f => ({
-              file: f.file, line: Number.isInteger(f.line) ? f.line : null, summary: f.summary,
+              file: f.file, line: lineOf(f.line), summary: f.summary,
               failure_scenario: typeof f.failure_scenario === 'string' ? f.failure_scenario : '',
               severity: String(f.severity),
             }));
@@ -285,7 +299,9 @@ jobs:
 
   comment:
     needs: review
-    if: needs.review.outputs.count != '' && needs.review.outputs.count != '0'
+    # Also for a review that found nothing: what the review before it left in
+    # the comment on the pull request is then no longer the last word.
+    if: needs.review.outputs.count != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # One at a time for a pull request, and none cancelled: each reads the
@@ -302,17 +318,25 @@ jobs:
           # Data, not script: the findings are read from the environment and
           # never pasted into what runs.
           FINDINGS: ${{ needs.review.outputs.findings }}
+          COUNT: ${{ needs.review.outputs.count }}
           PR: ${{ github.event.pull_request.number || inputs.pr }}
           HEAD: ${{ needs.review.outputs.head }}
         with:
           script: |
-            if (!process.env.FINDINGS) {
+            if (!process.env.FINDINGS && process.env.COUNT !== '0') {
               core.setFailed('the review found something and its findings did not arrive: ' +
                 'GitHub passes no output that holds a secret of the job that set it');
               return;
             }
-            const findings = JSON.parse(process.env.FINDINGS);
+            const findings = JSON.parse(process.env.FINDINGS || '[]');
             const pull_number = Number(process.env.PR);
+            // A review of a head that a push has since replaced says nothing
+            // here: the review of the new head does.
+            const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
+            if (pull.head.sha !== process.env.HEAD) {
+              console.log(`reviewed ${process.env.HEAD}, and the head is now ${pull.head.sha}: nothing posted`);
+              return;
+            }
             const label = {
               important: 'Important',
               pre_existing: 'Was there before this change',
@@ -321,10 +345,11 @@ jobs:
             // The words are a model's, about text from outside: a name after
             // an @ in them must not notify its account.
             const quiet = text => String(text).replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
-            // A line that already has a comment of an earlier review gets no
-            // second one: a finding that no push answered comes back in
-            // other words with every push, and would pile up there. GitHub
-            // takes such a comment off its line when the line changes.
+            // A line that already has a comment of a review gets no second
+            // one: a finding that no push answered comes back in other words
+            // with every push, and would pile up there. It goes in the
+            // comment on the pull request instead, of which there is one.
+            // GitHub takes a comment off its line when the line changes.
             const earlier = await github.paginate(github.rest.pulls.listReviewComments, {
               ...context.repo, pull_number, per_page: 100,
             });
@@ -347,7 +372,7 @@ jobs:
               }
               if (taken.has(`${f.file}:${f.line}`)) {
                 repeated += 1;
-                console.log(`already commented on ${f.file}:${f.line}: ${f.summary}`);
+                elsewhere.push(`\`${quiet(f.file)}:${f.line}\`, a line that has a comment already\n\n${body}`);
                 continue;
               }
               try {
@@ -355,46 +380,46 @@ jobs:
                   ...context.repo, pull_number, commit_id: process.env.HEAD,
                   path: f.file, line: f.line, side: 'RIGHT', body,
                 });
+                taken.add(`${f.file}:${f.line}`);
               } catch (e) {
                 if (e.status !== 422) failures.push(`${f.file}:${f.line}: ${e.status} ${e.message}`);
                 elsewhere.push(`\`${quiet(f.file)}:${f.line}\`\n\n${body}`);
               }
             }
-            if (elsewhere.length > 0) {
-              // GitHub takes a comment of 65536 characters at most. Whole
-              // findings go in where they fit, and the comment says how many
-              // did not.
-              const header = 'Findings of the last review that are not on a line:';
-              const between = '\n\n---\n\n';
-              const parts = [header];
-              let size = header.length;
-              for (const part of elsewhere) {
-                if (size + between.length + part.length > 60000) continue;
-                parts.push(part);
-                size += between.length + part.length;
-              }
-              const cut = elsewhere.length - (parts.length - 1);
-              if (cut > 0) parts.push(`${cut} more did not fit here. The log of the \`review\` job has them all.`);
-              // One such comment for a pull request: a later review writes
-              // over the one before it.
-              try {
-                const comments = await github.paginate(github.rest.issues.listComments, {
-                  ...context.repo, issue_number: pull_number, per_page: 100,
-                });
-                const mine = comments.find(c => c.user && c.user.login === 'github-actions[bot]' &&
-                  c.body && c.body.startsWith(header));
-                if (mine) {
-                  await github.rest.issues.updateComment({
-                    ...context.repo, comment_id: mine.id, body: parts.join(between),
-                  });
-                } else {
-                  await github.rest.issues.createComment({
-                    ...context.repo, issue_number: pull_number, body: parts.join(between),
-                  });
-                }
-              } catch (e) {
-                failures.push(`the comment for ${elsewhere.length} findings: ${e.status} ${e.message}`);
-              }
+            // One comment on the pull request holds what is on no line, and a
+            // later review writes over it: with what it has, or with a line
+            // that says it has nothing. GitHub takes a comment of 65536
+            // characters at most, so whole findings go in where they fit,
+            // and the comment says how many did not.
+            const header = 'Findings of the last review that are not on a line of their own:';
+            const between = '\n\n---\n\n';
+            const parts = [header];
+            let size = header.length;
+            for (const part of elsewhere) {
+              if (size + between.length + part.length > 60000) continue;
+              parts.push(part);
+              size += between.length + part.length;
             }
-            console.log(`${findings.length - elsewhere.length - repeated} on lines, ${elsewhere.length} in a comment, ${repeated} on lines that had one`);
+            const cut = elsewhere.length - (parts.length - 1);
+            if (cut > 0) parts.push(`${cut} more did not fit here. The log of the \`review\` job has them all.`);
+            if (elsewhere.length === 0) parts.push('None.');
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                ...context.repo, issue_number: pull_number, per_page: 100,
+              });
+              const mine = comments.find(c => c.user && c.user.login === 'github-actions[bot]' &&
+                c.body && c.body.startsWith(header));
+              if (mine) {
+                await github.rest.issues.updateComment({
+                  ...context.repo, comment_id: mine.id, body: parts.join(between),
+                });
+              } else if (elsewhere.length > 0) {
+                await github.rest.issues.createComment({
+                  ...context.repo, issue_number: pull_number, body: parts.join(between),
+                });
+              }
+            } catch (e) {
+              failures.push(`the comment for ${elsewhere.length} findings: ${e.status} ${e.message}`);
+            }
+            console.log(`${findings.length - elsewhere.length} on lines, ${elsewhere.length} in the comment, ${repeated} of those for a line that had one`);
             if (failures.length > 0) core.setFailed(`comments that failed: ${failures.join('; ')}`);
