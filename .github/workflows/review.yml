@@ -379,12 +379,12 @@ jobs:
             // here: the review of the new head does.
             const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
             if (pull.head.sha !== process.env.HEAD) {
-              // After a push to a pull request that is ready, the review of
-              // the new head follows. Asked for by hand, perhaps of a draft,
-              // none does: whoever asked is told that the findings went
-              // nowhere but the log of the review.
+              // The push started a review of the new head where the pull
+              // request is ready. Where it is a draft or closed, none
+              // follows: whoever waits is told that the findings went nowhere
+              // but the log of the review.
               const what = `reviewed ${process.env.HEAD}, and the head is now ${pull.head.sha}: nothing posted`;
-              if (context.eventName === 'workflow_dispatch') core.warning(what);
+              if (pull.draft || pull.state !== 'open') core.warning(`${what}, and no review follows`);
               else console.log(what);
               return;
             }
