@@ -13,23 +13,45 @@ concurrency:
 permissions:
   contents: read
 
-# Caching is bazel-contrib/setup-bazel's, in three parts per job:
-#   bazelisk    the Bazel release .bazelversion names
-#   repository  what the modules download (for wasm: the Emscripten toolchain)
-#   disk        action outputs; saved again whenever a BUILD or MODULE file
-#               changes, and restored from the nearest older one otherwise
-# cache-version puts each job in a namespace of its own: the jobs fetch
-# different repositories, and a shared key would keep whichever finished
-# first. Only runs on main save; pull requests restore what main saved.
+# Every job that uses Bazel sets it up through .github/actions/bazel, which
+# says how it is cached.
 #
-# bazelrc narrows the PATH repository rules see. The runner image ships a Swift
-# compiler, and rules_swift (reached through rules_cc -> protobuf -> rules_apple)
-# probes any swiftc it finds on PATH, in a repository rule no cache holds:
-# 24 s of every run, for a toolchain nothing here uses.
+# A pull request that changes documents alone builds nothing: the `changes`
+# job says so and every other job is skipped (in `test`, every step: a matrix
+# that is skipped as a job reports under a name no required check has). A
+# skipped job counts as passed. `done` is the one check that stands for all
+# of them.
 
 jobs:
+  # What the files of a pull request call for (tools/ci/changes.sh). A push
+  # to main and a run by hand call for everything.
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      native: ${{ steps.classify.outputs.native }}
+    steps:
+      # Two commits: on a pull request HEAD is the merge into its base, and
+      # the files between its first parent and it are the pull request's.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - run: tools/ci/changes_test.sh
+      # `shell: bash` is bash with pipefail, which a `run:` alone is not: a
+      # classifier that fails then fails the step, where it would have left
+      # no answer and a step that passed.
+      - id: classify
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            tools/ci/changed.sh HEAD^1 HEAD | tee /dev/stderr | tools/ci/changes.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            printf 'code=true\nnative=true\n' | tee -a "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: test ${{ matrix.name }}
+    needs: changes
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -48,35 +70,32 @@ jobs:
             flags: "-c opt --config=cpu_best"
     steps:
       - uses: actions/checkout@v7
+        if: needs.changes.outputs.code == 'true'
       # The image has Mesa's drivers but not its EGL and GLES libraries
       # (163 kB). They install from the package lists the image came with;
       # `apt-get update` (8 s) only runs if those have gone stale.
       - name: Mesa software EGL/GLES for the real_gl tier
+        if: needs.changes.outputs.code == 'true'
         run: |
           install() { sudo apt-get install -y -qq --no-install-recommends libegl1 libgles2 libgl1-mesa-dri; }
           install || { sudo apt-get update -qq && install; }
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: ./.github/actions/bazel
+        if: needs.changes.outputs.code == 'true'
         with:
-          bazelrc: common --repo_env=PATH=/usr/bin:/bin
-          bazelisk-cache: true
-          repository-cache: true
+          job: ${{ github.job }}
           disk-cache: ${{ matrix.name }}
-          cache-version: ${{ github.job }}
-          cache-save: ${{ github.event_name != 'pull_request' }}
       - run: bazel test //... ${{ matrix.flags }}
+        if: needs.changes.outputs.code == 'true'
 
   coverage:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: ./.github/actions/bazel
         with:
-          bazelrc: common --repo_env=PATH=/usr/bin:/bin
-          bazelisk-cache: true
-          repository-cache: true
-          disk-cache: true
-          cache-version: ${{ github.job }}
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          job: ${{ github.job }}
       - run: bazel coverage //test/unit/... //test/integration/...
       # Gates on line coverage. Branches are reported but not gated: Bazel's
       # report counts the compiler's exception edges as branches and does not
@@ -88,34 +107,30 @@ jobs:
           path: bazel-out/_coverage/_coverage_report.dat
 
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       # No apt here: the image has clang-tidy-18, which tools/tidy.py finds.
       - run: npx --yes @bazel/buildifier@8.2.1 -mode=check -lint=warn -r .
       # No disk cache: this job only asks Bazel for its compile commands.
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: ./.github/actions/bazel
         with:
-          bazelrc: common --repo_env=PATH=/usr/bin:/bin
-          bazelisk-cache: true
-          repository-cache: true
-          cache-version: ${{ github.job }}
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          job: ${{ github.job }}
+          disk-cache: "false"
       - run: python3 tools/compile_commands.py
       - run: python3 tools/tidy.py
 
   replay:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: ./.github/actions/bazel
         with:
-          bazelrc: common --repo_env=PATH=/usr/bin:/bin
-          bazelisk-cache: true
-          repository-cache: true
-          disk-cache: true
-          cache-version: ${{ github.job }}
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          job: ${{ github.job }}
       - run: tools/replay/run.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -123,17 +138,14 @@ jobs:
           path: tools/replay/trace.js
 
   wasm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: ./.github/actions/bazel
         with:
-          bazelrc: common --repo_env=PATH=/usr/bin:/bin
-          bazelisk-cache: true
-          repository-cache: true
-          disk-cache: true
-          cache-version: ${{ github.job }}
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          job: ${{ github.job }}
       # Builds every target tagged "wasm" with emcc, runs the unit suites in
       # node and the smoke page and the benchmark page in headless Chrome.
       - run: tools/wasm/run.sh
@@ -159,17 +171,15 @@ jobs:
   # to see that it starts, computes what it times and fails when it should.
   # The gpu job runs what this one built.
   windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: bazel-contrib/setup-bazel@0.19.2
+      - uses: ./.github/actions/bazel
         with:
-          bazelisk-cache: true
-          repository-cache: true
-          disk-cache: true
-          cache-version: ${{ github.job }}
-          cache-save: ${{ github.event_name != 'pull_request' }}
+          job: ${{ github.job }}
       - run: bazel test //...
       # The C runtime linked in: the gpu job's machine need not have it
       # installed. The suites again as they are built with it, and the
@@ -241,16 +251,37 @@ jobs:
   # The same pages again, on a graphics card, with the benchmark page in full:
   # its table in this job's log is what a dispatch costs on that card. Every
   # other job draws with a CPU rasterizer (Mesa llvmpipe, SwiftShader). The
-  # runner is a self-hosted
-  # Windows machine; it builds nothing, it only opens what the jobs above built
-  # in the browsers it has (Chrome, Edge, Brave, Firefox), and runs the
-  # benchmark program the windows job built. A pull request from a fork does
-  # not get to run on it.
+  # runners are two self-hosted machines that build nothing: each opens what
+  # the jobs above built in the browsers it has.
+  #   gpu        Windows, a Radeon: Chrome, Edge, Brave, Firefox, and the
+  #              benchmark program the windows job built
+  #   gpu-macos  an Intel UHD 630, ANGLE on Metal: the pages only
+  # One job for both, so both wait for the windows job, though only the
+  # first uses what it built: where that job fails, the Mac opens no page
+  # either, and the pull request is red in any case.
+  # A pull request from a fork does not get to run on them.
   gpu:
-    needs: [replay, wasm, windows]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Windows]
-    timeout-minutes: 15
+    name: ${{ matrix.name }}
+    needs: [changes, replay, wasm, windows]
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gpu
+            runner: [self-hosted, Windows]
+            minutes: 15
+          - name: gpu-macos
+            runner: [self-hosted, macOS]
+            minutes: 10
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.minutes }}
+    env:
+      # The benchmark program is timed only where a file of the pull request
+      # reaches it (tools/ci/changes.sh), and only on the Windows machine.
+      NATIVE: ${{ matrix.name == 'gpu' && needs.changes.outputs.native == 'true' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -269,65 +300,67 @@ jobs:
         with:
           node-version: 24
       - uses: actions/download-artifact@v8
+        if: env.NATIVE == 'true'
         with:
           name: bench-windows
           path: bench-windows
+      # From its second start in an account, Brave's updater (Sparkle) asks
+      # whether to check for updates in a modal window, and the browser waits
+      # on it, headless or not, and never asks for the page. Answered: no.
+      - name: Keep Brave's updater from asking
+        if: runner.os == 'macOS'
+        run: defaults write com.brave.Browser SUEnableAutomaticChecks -bool false
       - run: node tools/gpu/run.js
       # GLES 3.0 on ANGLE over Direct3D 11, no browser between: the table in
       # this step's log is what a dispatch costs on this card natively.
       - name: The benchmark program on this machine's GPU
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.NATIVE == 'true' }}
         run: ./bench-windows/dispatch_bench.exe
       # The same program with ANGLE on the card's own OpenGL driver: what the
       # backend costs or saves on one card. Fails on a wrong result, and if
       # that backend does not start.
       - name: The benchmark program on this machine's OpenGL driver
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.NATIVE == 'true' }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl
       # Grids of 4096 and 8192 a side, which only a graphics card takes in
       # seconds, with every device held to textures of 8192 a side: the rows
       # an array has in the contexts that allow no more.
       - name: The large grids, in textures of 8192 a side
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.NATIVE == 'true' }}
         run: ./bench-windows/dispatch_bench.exe --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       - name: The large grids on this machine's OpenGL driver
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.NATIVE == 'true' }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       # What the CPU beside the card does at its best: the rows Eigen takes,
       # from the build with AVX2 and OpenMP. The two tables above have them on
       # one thread with SSE2.
       - name: The rows Eigen takes, with AVX2 and OpenMP
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && env.NATIVE == 'true' }}
         run: ./bench-windows/dispatch_bench_cpu_best.exe --benchmark_filter=eigen
 
-  # The browser pages again, on the self-hosted macOS machine's graphics card
-  # (Intel UHD 630, ANGLE on Metal). It builds nothing and runs no benchmark
-  # program: only what the replay and wasm jobs built, in the browsers it has.
-  gpu-macos:
-    needs: [replay, wasm]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, macOS]
-    timeout-minutes: 10
+  # The one check a branch rule needs: it passes when no job on a hosted
+  # runner failed, whichever of them the change called for. The two gpu jobs
+  # are not in it: their machines are not always there.
+  done:
+    needs: [changes, test, coverage, lint, replay, wasm, windows]
+    if: always()
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: replay-trace
-          path: tools/replay
-      - uses: actions/download-artifact@v8
-        with:
-          name: smoke-page
-          path: bazel-bin/test/wasm
-      - uses: actions/download-artifact@v8
-        with:
-          name: bench-page
-          path: bazel-bin/bench
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      # From its second start in an account, Brave's updater (Sparkle) asks
-      # whether to check for updates in a modal window, and the browser waits
-      # on it, headless or not, and never asks for the page. Answered: no.
-      - name: Keep Brave's updater from asking
-        run: defaults write com.brave.Browser SUEnableAutomaticChecks -bool false
-      - run: node tools/gpu/run.js
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          CODE: ${{ needs.changes.outputs.code }}
+          NATIVE: ${{ needs.changes.outputs.native }}
+        run: |
+          echo "changes test coverage lint replay wasm windows: $RESULTS"
+          echo "code=$CODE native=$NATIVE"
+          case " $RESULTS " in
+            *" failure "* | *" cancelled "*) exit 1 ;;
+          esac
+          # An answer that is neither would have skipped every job, and a
+          # skipped job counts as passed.
+          for answer in "$CODE" "$NATIVE"; do
+            case "$answer" in
+              true | false) ;;
+              *) echo "the changes job did not say what to build"; exit 1 ;;
+            esac
+          done
