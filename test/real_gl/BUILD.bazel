@@ -1,6 +1,6 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
-load("//tools:angle_hosts.bzl", "ANGLE_HOSTS")
+load("//tools:angle_hosts.bzl", "ANGLE_HOSTS", "ANGLE_ON_LINUX")
 load("//tools:warnings.bzl", "WARNINGS")
 
 # Tests on a real GLES 3.0 driver: headless ANGLE with WebGL validation on.
@@ -100,7 +100,7 @@ cc_test(
     srcs = ["compute_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = ["@platforms//os:linux"],
+    target_compatible_with = ANGLE_ON_LINUX,
     deps = [
         ":headless",
         "//glcb",

@@ -13,13 +13,11 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -194,7 +192,7 @@ protected:
         for (int n = 1; n <= 500; ++n) {
             dev.submit(computePass(), nothing);
             if (dev.readback(slot).sequence >= sequence) return n;
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            glFinish();  // the fences left so far have signaled when the next submit asks them
         }
         return -1;
     }

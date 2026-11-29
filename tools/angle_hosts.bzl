@@ -9,3 +9,10 @@ ANGLE_HOSTS = select({
     "//tools:windows_x86_64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
+
+# A target that the Windows ANGLE cannot run yet is compatible with the first
+# of the two only.
+ANGLE_ON_LINUX = select({
+    "//tools:linux_x86_64": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
