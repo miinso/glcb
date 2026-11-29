@@ -177,9 +177,19 @@ jobs:
             // are removed, and the project's settings are not a source
             // (--setting-sources). CLAUDE.md stays: it is rules to check
             // against, read as text like the diff.
-            for (const name of ['.claude', '.mcp.json']) {
-              fs.rmSync(path.join(process.env.GITHUB_WORKSPACE, name), {recursive: true, force: true});
-            }
+            // At any depth: Claude Code also finds a .claude beside the
+            // files it works with.
+            const strip = dir => {
+              for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                const at = path.join(dir, entry.name);
+                if (entry.name === '.claude' || entry.name === '.mcp.json') {
+                  fs.rmSync(at, {recursive: true, force: true});
+                } else if (entry.isDirectory() && entry.name !== '.git') {
+                  strip(at);
+                }
+              }
+            };
+            strip(process.env.GITHUB_WORKSPACE);
             const args = [
               '-p', `/code-review ${effort} ${pull_number}`,
               '--allowedTools', tools,
@@ -232,18 +242,23 @@ jobs:
               core.setFailed(`the review ended as ${result.subtype}, exit ${out.code}: ${result.result || ''}`);
               return;
             }
-            // Where it cannot read the pull request the review turns to the
-            // checkout instead, and says so in these words. That is a review
-            // of something else, and none of it is posted.
-            if (String(result.result || '').includes('Could not read GitHub pull request')) {
-              core.setFailed('the review could not read the pull request');
-              return;
-            }
             // The review ends its words with its findings as a block of JSON
             // (with --json-schema it still did, and filled no
             // structured_output). The last such block is taken, and only
-            // what has the shape of a finding goes on to the next job.
-            const blocks = [...String(result.result || '').matchAll(/```json\s*\n([\s\S]*?)\n```/g)];
+            // what has the shape of a finding goes on to the next job. A
+            // string of JSON holds no line break, so a fence quoted in a
+            // finding does not end the block.
+            const words = String(result.result || '');
+            const blocks = [...words.matchAll(/```json\s*\n([\s\S]*?)\n```/g)];
+            // Where it cannot read the pull request the review turns to the
+            // checkout instead, and begins with these words. That is a
+            // review of something else, and none of it is posted. Only the
+            // beginning counts: a finding may quote the words, as one about
+            // this very line did.
+            if (words.trimStart().startsWith('Could not read GitHub pull request')) {
+              core.setFailed('the review could not read the pull request');
+              return;
+            }
             let found;
             try { found = JSON.parse(blocks[blocks.length - 1][1]); } catch { found = null; }
             if (found && Array.isArray(found.findings)) found = found.findings;
@@ -273,6 +288,11 @@ jobs:
     if: needs.review.outputs.count != '' && needs.review.outputs.count != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # One at a time for a pull request, and none cancelled: each reads the
+    # comments that are there before it adds its own.
+    concurrency:
+      group: review-comment-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: false
     permissions:
       pull-requests: write
     steps:
@@ -342,21 +362,36 @@ jobs:
             }
             if (elsewhere.length > 0) {
               // GitHub takes a comment of 65536 characters at most. Whole
-              // findings go in while they fit, and the comment says how many
+              // findings go in where they fit, and the comment says how many
               // did not.
-              const parts = ['Findings that are not on a line of the diff:'];
-              let size = parts[0].length;
+              const header = 'Findings of the last review that are not on a line:';
+              const between = '\n\n---\n\n';
+              const parts = [header];
+              let size = header.length;
               for (const part of elsewhere) {
-                if (size + part.length > 60000) break;
+                if (size + between.length + part.length > 60000) continue;
                 parts.push(part);
-                size += part.length + 9;
+                size += between.length + part.length;
               }
               const cut = elsewhere.length - (parts.length - 1);
               if (cut > 0) parts.push(`${cut} more did not fit here. The log of the \`review\` job has them all.`);
+              // One such comment for a pull request: a later review writes
+              // over the one before it.
               try {
-                await github.rest.issues.createComment({
-                  ...context.repo, issue_number: pull_number, body: parts.join('\n\n---\n\n'),
+                const comments = await github.paginate(github.rest.issues.listComments, {
+                  ...context.repo, issue_number: pull_number, per_page: 100,
                 });
+                const mine = comments.find(c => c.user && c.user.login === 'github-actions[bot]' &&
+                  c.body && c.body.startsWith(header));
+                if (mine) {
+                  await github.rest.issues.updateComment({
+                    ...context.repo, comment_id: mine.id, body: parts.join(between),
+                  });
+                } else {
+                  await github.rest.issues.createComment({
+                    ...context.repo, issue_number: pull_number, body: parts.join(between),
+                  });
+                }
               } catch (e) {
                 failures.push(`the comment for ${elsewhere.length} findings: ${e.status} ${e.message}`);
               }
