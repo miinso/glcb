@@ -14,7 +14,8 @@ set -euo pipefail
 code=false
 native=false
 any=false
-while IFS= read -r file; do
+# `read` fails on a last line that no line break ends, and has read it.
+while IFS= read -r file || [ -n "$file" ]; do
     [ -n "$file" ] || continue
     any=true
     case "$file" in

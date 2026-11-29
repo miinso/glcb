@@ -89,14 +89,23 @@ jobs:
               return;
             }
             const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
-            if (!pull.head.repo || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+            if (!pull.head.repo) {
+              core.setFailed(`the repository pull request ${pull_number} came from is gone`);
+              return;
+            }
+            if (pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
               core.setFailed(`pull request ${pull_number} is from a fork`);
               return;
             }
-            // Asked for by hand, a pull request may be closed already: its
-            // review would cost what any does, and nobody would act on it.
+            // A review of a pull request that is closed would cost what any
+            // does, and nobody would act on it. Asked for by hand, that is a
+            // mistake to report. On the pull request's own event it was
+            // closed while the run waited: the steps below are skipped, and
+            // nothing has failed.
             if (pull.state !== 'open') {
-              core.setFailed(`pull request ${pull_number} is ${pull.merged ? 'merged' : 'closed'}`);
+              const what = `pull request ${pull_number} is ${pull.merged ? 'merged' : 'closed'}`;
+              if (context.eventName === 'workflow_dispatch') core.setFailed(what);
+              else core.notice(`${what}: no review`);
               return;
             }
             core.setOutput('number', pull_number);
@@ -105,6 +114,7 @@ jobs:
       # above read, which is also the commit the comments go on. Not the
       # merge with the base, where a line can have another number.
       - uses: actions/checkout@v7
+        if: steps.pull.outputs.number != ''
         with:
           ref: ${{ steps.pull.outputs.head }}
           fetch-depth: 1
@@ -112,8 +122,10 @@ jobs:
       # A version that has been seen to review here. A newer one is a change
       # to this line, with a review to show for it.
       - run: npm install -g @anthropic-ai/claude-code@2.1.332
+        if: steps.pull.outputs.number != ''
       - name: Review
         id: review
+        if: steps.pull.outputs.number != ''
         uses: actions/github-script@v8
         env:
           ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
@@ -367,7 +379,13 @@ jobs:
             // here: the review of the new head does.
             const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
             if (pull.head.sha !== process.env.HEAD) {
-              console.log(`reviewed ${process.env.HEAD}, and the head is now ${pull.head.sha}: nothing posted`);
+              // After a push to a pull request that is ready, the review of
+              // the new head follows. Asked for by hand, perhaps of a draft,
+              // none does: whoever asked is told that the findings went
+              // nowhere but the log of the review.
+              const what = `reviewed ${process.env.HEAD}, and the head is now ${pull.head.sha}: nothing posted`;
+              if (context.eventName === 'workflow_dispatch') core.warning(what);
+              else console.log(what);
               return;
             }
             const label = {
@@ -405,7 +423,9 @@ jobs:
             const failures = [];
             let repeated = 0;
             for (const f of findings) {
-              const body = quiet(`${label[f.severity] || 'Note'}: ${f.summary}\n\n${f.failure_scenario}`);
+              // Its own entries only: `constructor` is a name every object has.
+              const name = Object.hasOwn(label, f.severity) ? label[f.severity] : 'Note';
+              const body = quiet(`${name}: ${f.summary}\n\n${f.failure_scenario}`);
               if (f.line === null) {
                 elsewhere.push(`${code(f.file)}\n\n${body}`);
                 continue;
