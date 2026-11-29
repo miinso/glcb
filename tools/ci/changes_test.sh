@@ -108,5 +108,32 @@ if [ "$got" != "code=true native=true " ]; then
     failed=1
 fi
 
+# Scenario: a header moved into the documents
+#   Given a pull request that moves a header of the library under docs/ and
+#     calls it a document
+#   When its files are listed and classified
+#   Then the path the header left is among them, and the jobs build and test:
+#     what was built from it is gone
+here="$PWD"
+repo="$(mktemp -d)"
+trap 'rm -rf "$repo"' EXIT
+commit() {
+    git -C "$repo" -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false \
+        commit -q -m "$1"
+}
+git -C "$repo" init -q
+mkdir -p "$repo/glcb" "$repo/docs"
+printf '%s\n' '// a header' 'int one();' 'int two();' 'int three();' > "$repo/glcb/old.h"
+git -C "$repo" add -A
+commit "a header"
+git -C "$repo" mv glcb/old.h docs/old.md
+commit "the header becomes a document"
+listed="$(cd "$repo" && "$here/changed.sh" HEAD^1 HEAD)"
+got="$(printf '%s\n' "$listed" | ./changes.sh | tr '\n' ' ')"
+if [ "$got" != "code=true native=true " ]; then
+    echo "FAIL: a header moved into the documents: listed '$(echo "$listed" | tr '\n' ' ')', got '$got'"
+    failed=1
+fi
+
 if [ "$failed" -ne 0 ]; then exit 1; fi
 echo "changes_test: PASS"

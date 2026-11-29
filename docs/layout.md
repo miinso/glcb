@@ -23,4 +23,4 @@ Every path, with what it holds.
 | `test/wasm/` | The library built by emcc, and its smoke page. [testing.md](testing.md) lists what the page draws and reads back |
 | `tools/gpu/` | `run.js` runs the replay, the smoke page and the benchmark page again on hardware WebGL2. It takes each of Chrome, Edge, Brave and Firefox that it finds. It fails on a CPU rasterizer, and on a browser that alters `readPixels`. CI runs it on a self-hosted Windows machine (the `gpu` job) and on a self-hosted Mac (`gpu-macos`) |
 | `tools/wasm/` | `node_test.bzl`: the test rule that runs an emcc-built program under node. `run.sh`: the wasm tests, the tag checks, and the smoke page and the benchmark page (cut short) in headless Chrome |
-| `tools/ci/` | `changes.sh` says what the files of a pull request call for: a build, and the benchmark program on the graphics card. `changes_test.sh` is its suite |
+| `tools/ci/` | `changed.sh` lists the files of a pull request. `changes.sh` says what they call for: a build, and the benchmark program on the graphics card. `changes_test.sh` is the suite of both |

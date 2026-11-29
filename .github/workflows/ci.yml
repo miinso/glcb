@@ -37,10 +37,14 @@ jobs:
         with:
           fetch-depth: 2
       - run: tools/ci/changes_test.sh
+      # `shell: bash` is bash with pipefail, which a `run:` alone is not: a
+      # classifier that fails then fails the step, where it would have left
+      # no answer and a step that passed.
       - id: classify
+        shell: bash
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            git diff --name-only HEAD^1 HEAD | tee /dev/stderr | tools/ci/changes.sh | tee -a "$GITHUB_OUTPUT"
+            tools/ci/changed.sh HEAD^1 HEAD | tee /dev/stderr | tools/ci/changes.sh | tee -a "$GITHUB_OUTPUT"
           else
             printf 'code=true\nnative=true\n' | tee -a "$GITHUB_OUTPUT"
           fi
@@ -252,6 +256,9 @@ jobs:
   #   gpu        Windows, a Radeon: Chrome, Edge, Brave, Firefox, and the
   #              benchmark program the windows job built
   #   gpu-macos  an Intel UHD 630, ANGLE on Metal: the pages only
+  # One job for both, so both wait for the windows job, though only the
+  # first uses what it built: where that job fails, the Mac opens no page
+  # either, and the pull request is red in any case.
   # A pull request from a fork does not get to run on them.
   gpu:
     name: ${{ matrix.name }}
@@ -265,10 +272,12 @@ jobs:
         include:
           - name: gpu
             runner: [self-hosted, Windows]
+            minutes: 15
           - name: gpu-macos
             runner: [self-hosted, macOS]
+            minutes: 10
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.minutes }}
     env:
       # The benchmark program is timed only where a file of the pull request
       # reaches it (tools/ci/changes.sh), and only on the Windows machine.
@@ -339,8 +348,19 @@ jobs:
     steps:
       - env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          CODE: ${{ needs.changes.outputs.code }}
+          NATIVE: ${{ needs.changes.outputs.native }}
         run: |
           echo "changes test coverage lint replay wasm windows: $RESULTS"
+          echo "code=$CODE native=$NATIVE"
           case " $RESULTS " in
             *" failure "* | *" cancelled "*) exit 1 ;;
           esac
+          # An answer that is neither would have skipped every job, and a
+          # skipped job counts as passed.
+          for answer in "$CODE" "$NATIVE"; do
+            case "$answer" in
+              true | false) ;;
+              *) echo "the changes job did not say what to build"; exit 1 ;;
+            esac
+          done
