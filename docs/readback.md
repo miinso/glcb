@@ -1,11 +1,69 @@
 # Readback
 
-`cb.readBuffer(slot, buffer, offset, size)` and `cb.readPixels(slot, x, y, w, h)` never wait for the GPU. Replay copies into a staging buffer the device owns (`copyBufferSubData`, or `readPixels` into a pack buffer), leaves a fence and flushes once per submit. Each later submit asks the oldest fence of every slot with a zero timeout and, once it has signaled, fetches the bytes; `dev.readback(slot)` returns the latest payload and a `sequence` that grows with each delivery. A slot keeps four requests in flight and drops further ones.
+A read never waits for the GPU. The bytes arrive in a later submit.
 
-The fetch is the one call WebGL2 and GLES 3.0 do not share: `getBufferSubData` under Emscripten (which cannot map for reading), `glMapBufferRange(GL_MAP_READ_BIT)` elsewhere. `glcb::readBoundBuffer` picks at compile time; both paths have a mock test, the native one also runs on ANGLE and the WebGL one in the browser replay.
+| Call | What it does |
+| --- | --- |
+| `cb.readBuffer(slot, buffer, offset, size)` | Asks for bytes of a buffer |
+| `cb.readPixels(slot, x, y, w, h)` | Asks for pixels of the pass's framebuffer |
+| `dev.readback(slot)` | Returns the slot's latest payload and its `sequence` |
 
-With the Flecs module, a `readPixels` that must see every thread's draws goes into a pass of its own (same framebuffer, no clear, later `order`): inside the drawing pass it would sit in one thread's stream, ahead of the others.
+A device has sixteen slots.
+
+## Rules
+
+Each rule is one sentence in EARS form.
+
+- When a submit replays a read, the device shall copy the source into a staging buffer of its own.
+- When a submit replays a read, the device shall leave a fence for that read.
+- When a submit has replayed one read or more, the device shall flush once.
+- The device shall ask the oldest fence of every slot once a submit with a zero timeout.
+- When a fence has signaled, the device shall fetch the bytes of its read.
+- When the device delivers a payload, the device shall raise the `sequence` of that slot.
+- While a slot has four reads in flight, the device shall drop a further read of that slot.
+
+The copy is `copyBufferSubData` for a buffer, and `readPixels` into a pack buffer for pixels.
+
+## Scenarios
+
+The suite is `test/integration/readback_test.cc`. Two of its scenarios:
+
+```gherkin
+Scenario: a buffer read is staged, not fetched
+  Given a stream that asks for 48 bytes of buffer 11 from offset 8
+  When it is submitted
+  Then the device creates a staging buffer and sizes it without data
+  And copies the range into it through COPY_READ, which it releases again
+  And leaves a fence, then flushes so the fence can signal
+
+Scenario: the GPU never catches up
+  Given fences that never signal
+  When the same slot is requested on six submits
+  Then four reads are staged and the other two are dropped
+```
+
+## The fetch
+
+The fetch is the one call that WebGL2 and GLES 3.0 do not share.
+
+| Build | The fetch |
+| --- | --- |
+| Emscripten | `getBufferSubData`. Emscripten cannot map a buffer for reading. |
+| Native | `glMapBufferRange(GL_MAP_READ_BIT)` |
+
+- `glcb::readBoundBuffer` picks one at compile time.
+- Both paths have a mock test.
+- The native path also runs on ANGLE. The WebGL path also runs in the browser replay.
+
+## With the Flecs module
+
+Put a `readPixels` that must see every thread's draws in a pass of its own.
+
+- Give that pass the same framebuffer, no clear and a later `order`.
+- Inside the drawing pass the read sits in one thread's stream. That places it ahead of the other threads' draws.
 
 ## Limits
 
-Readback limits: RGBA8 pixels only, no multisampled source, and under WebGL2 no index buffer as a `readBuffer` source (a WebGL buffer cannot change between index and non-index use).
+- Readback takes RGBA8 pixels only.
+- Readback takes no multisampled source.
+- Under WebGL2 an index buffer cannot be a `readBuffer` source. A WebGL buffer cannot change between index and non-index use.

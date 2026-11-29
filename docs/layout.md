@@ -20,6 +20,6 @@ Every path, with what it holds.
 | `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
 | `bench/` | The benchmark program and the benchmark page. See [benchmarks.md](benchmarks.md) |
 | `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
-| `test/wasm/` | The library built by emcc: a page that compares the device's capabilities with the browser's extension list, draws (plain, indexed and multi-draw) and runs transform feedback through the Flecs module on that WebGL2 context, and reads pixels and a buffer back |
-| `tools/gpu/` | `run.js`: the replay, the smoke page and the benchmark page again with hardware WebGL2, in each of Chrome, Edge, Brave and Firefox that is installed; fails on a CPU rasterizer or a browser that alters `readPixels`. CI runs it on a self-hosted Windows machine (the `gpu` job) and on a self-hosted Mac (`gpu-macos`) |
+| `test/wasm/` | The library built by emcc, and its smoke page. [testing.md](testing.md) lists what the page draws and reads back |
+| `tools/gpu/` | `run.js` runs the replay, the smoke page and the benchmark page again on hardware WebGL2. It takes each of Chrome, Edge, Brave and Firefox that it finds. It fails on a CPU rasterizer, and on a browser that alters `readPixels`. CI runs it on a self-hosted Windows machine (the `gpu` job) and on a self-hosted Mac (`gpu-macos`) |
 | `tools/wasm/` | `node_test.bzl`: the test rule that runs an emcc-built program under node. `run.sh`: the wasm tests, the tag checks, and the smoke page and the benchmark page (cut short) in headless Chrome |
