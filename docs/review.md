@@ -24,7 +24,7 @@ There are three ways.
 | --- | --- | --- |
 | Mark the pull request ready | The `ready_for_review` event | One of this repository's own branches |
 | Push to a pull request that is ready | The `synchronize` event | The same |
-| By hand | `workflow_dispatch`, with the number | Any of this repository's own branches, a draft too |
+| By hand | `workflow_dispatch`, with the number | Any open one of this repository's own branches, a draft too |
 
 By hand, from a shell:
 
@@ -45,6 +45,7 @@ By hand, from a Claude session with GitHub's MCP tools:
 
 - While a pull request is a draft, the workflow shall review it only when asked by hand.
 - If a pull request comes from a fork, then the workflow shall refuse to review it.
+- If a pull request is no longer open, then the workflow shall refuse to review it.
 - When a second review of a pull request starts, the workflow shall cancel the first.
 - The job that runs Claude shall hold no token that writes to the repository or to a pull request.
 - The job that runs Claude shall read no file outside its checkout.
@@ -91,12 +92,13 @@ A second workflow can run `claude -p` the same way. Copy the steps of the `revie
 | --- | --- |
 | `permissions: id-token: write` | The job asks GitHub for a token that names the repository and the event |
 | The four `ANTHROPIC_*` ids from the repository's secrets | They name the federation rule and the workspace that pays. A log masks a secret |
-| The token written to a file by `actions/github-script` | A `run:` step has no way to ask for that token. GitHub's lasts 5 minutes, so the step writes it again every 4 |
+| The token written to a file by `actions/github-script` | The runner hands the means to ask for that token to an action, not to a `run:` script. GitHub's lasts 5 minutes, so the step writes it again every 4 |
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | Claude Code trades the file's token for an API token of 10 minutes, and reads the file again for the next |
 | `--permission-prompts none` and an `--allowedTools` list | Nobody answers a prompt in CI. Claude Code refuses what no rule allows |
 | Each allowed command written out in full, with no `*` | An argument can name another host: `gh` takes one with `-R` |
 | `blockReadsOutsideWorkingDirectories` in `--settings` | The identity token is a file on the runner. What a model reads can end up in what it writes |
 | `--setting-sources user`, hooks off, and no `.claude` or `.mcp.json` in the checkout | The checkout is the pull request's. Its settings and hooks would otherwise run in the job |
+| What the model wrote, printed between `::stop-commands::` and its end | The runner takes a line of the log that begins with `::` for a command |
 | `--max-budget-usd` | The most one run may spend |
 | `--output-format json` | The result carries `total_cost_usd`, `is_error`, `subtype` and `permission_denials` |
 | A pinned version of `@anthropic-ai/claude-code` | A flag or a skill can change between versions |
