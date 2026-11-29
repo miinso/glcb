@@ -1,9 +1,10 @@
 name: review
 
-# Claude reviews a pull request and leaves its findings as comments on the
-# lines they are about: anthropics/claude-code-action with the code-review
-# plugin, as the action's documentation sets it up. It reads CLAUDE.md, so the
-# working rules there are part of what it checks.
+# Claude reviews a pull request and its findings become comments on the lines
+# they are about. The job runs Claude Code itself (`claude -p` with the
+# bundled /code-review), not the Claude Code GitHub Action: the monthly API
+# credit of a plan pays for the first and, by its terms, not for the second.
+# It reads CLAUDE.md, so the working rules there are part of what it checks.
 #
 # No key is stored. The job asks GitHub for a token that says which
 # repository and event it runs for (id-token: write), and the Claude API
@@ -13,46 +14,455 @@ name: review
 # by themselves, but they name an account, and a log prints what a step is
 # given: so they are kept as secrets of the repository, which a log masks.
 #
-# The comments are posted as the Claude GitHub App, which is installed on
-# the repository. The job runs only for a pull request that is
+# Two jobs, so that what reads the diff cannot write to the pull request. A
+# diff is text from outside, and a model can be talked into things by text.
+#   review    runs Claude with a token that only reads, and hands its
+#             findings on as data
+#   comment   never runs Claude; it posts those findings with a token that
+#             may write to pull requests, as github-actions
+# An allow rule of Claude Code is not that boundary (its documentation says
+# so: a rule matches the text of a command, not what the command does); the
+# token is.
+#
+# By themselves the jobs run only for a pull request that is
 #   not a draft   a review is asked for by marking the pull request ready,
 #                 and comes again with every push after that
 #   not a fork    the rule is for this repository's own branches
-# It is not a required check: a finding is advice, and merging is a person's
-# decision.
+# A review of any pull request of this repository, a draft too, can be asked
+# for by hand (workflow_dispatch, with its number). docs/review.md has both
+# ways. Neither job is a required check: a finding is advice, and merging is
+# a person's decision.
 
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
-
-# A push while a review is running replaces it.
-concurrency:
-  group: review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The number of the pull request to review
+        required: true
+        type: number
+      effort:
+        description: How hard the review looks
+        type: choice
+        options: [low, medium, high]
+        default: medium
 
 jobs:
   review:
     if: >-
+      github.event_name == 'workflow_dispatch' || (
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # A push while a review is running replaces it, and so does asking
+    # again. The group is this job's: a run whose review is skipped (a push
+    # to a draft) joins no group and cancels nothing, and a `comment` job
+    # that has begun to post is left to finish.
+    concurrency:
+      group: review-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: read
       issues: read
       id-token: write
+    outputs:
+      findings: ${{ steps.review.outputs.findings }}
+      count: ${{ steps.review.outputs.count }}
+      head: ${{ steps.pull.outputs.head }}
     steps:
+      # Asked for by hand, the number can name any pull request, or none.
+      # One from a fork is refused here, before any of its files arrive, as
+      # the job's condition refuses it for the pull request's own event.
+      - name: Pull request
+        id: pull
+        uses: actions/github-script@v8
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        with:
+          script: |
+            const pull_number = Number(process.env.PR);
+            if (!Number.isInteger(pull_number) || pull_number < 1) {
+              core.setFailed(`"${process.env.PR}" is not the number of a pull request`);
+              return;
+            }
+            const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
+            if (!pull.head.repo || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+              core.setFailed(`pull request ${pull_number} is from a fork`);
+              return;
+            }
+            // Asked for by hand, a pull request may be closed already: its
+            // review would cost what any does, and nobody would act on it.
+            if (pull.state !== 'open') {
+              core.setFailed(`pull request ${pull_number} is ${pull.merged ? 'merged' : 'closed'}`);
+              return;
+            }
+            core.setOutput('number', pull_number);
+            core.setOutput('head', pull.head.sha);
+      # The files the review reads beside the diff: the head that the step
+      # above read, which is also the commit the comments go on. Not the
+      # merge with the base, where a line can have another number.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ steps.pull.outputs.head }}
           fetch-depth: 1
-      - uses: anthropics/claude-code-action@v1
+          persist-credentials: false
+      # A version that has been seen to review here. A newer one is a change
+      # to this line, with a review to show for it.
+      - run: npm install -g @anthropic-ai/claude-code@2.1.332
+      - name: Review
+        id: review
+        uses: actions/github-script@v8
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pull.outputs.number }}
+          EFFORT: ${{ inputs.effort || 'medium' }}
         with:
-          anthropic_federation_rule_id: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
-          anthropic_organization_id: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
-          anthropic_service_account_id: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          anthropic_workspace_id: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
-          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
-          plugins: "code-review@claude-plugins-official"
-          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
-          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const {spawn} = require('child_process');
+            const {randomUUID} = require('crypto');
+            // The runner takes a line of the log that begins with `::` for a
+            // command to it. What the program and the model wrote is printed
+            // between a stop and a word made up here, so no line of it is one.
+            const say = text => {
+              const word = randomUUID();
+              console.log(`::stop-commands::${word}`);
+              console.log(String(text));
+              console.log(`::${word}::`);
+            };
+
+            const pull_number = Number(process.env.PR);
+            const effort = process.env.EFFORT;
+            if (!['low', 'medium', 'high'].includes(effort)) {
+              core.setFailed(`"${effort}" is not an effort of a review`);
+              return;
+            }
+
+            // What a review needs a rule for. Reading the checkout needs
+            // none, and neither do the forms of git that only read; a rule
+            // for `git diff` would also allow its --output, and a bare
+            // `Read` every file of the runner.
+            // The two commands are allowed as written, with this number and
+            // nothing after it: an argument could name another host (-R),
+            // and a request there would carry what the review has read.
+            const tools = [
+              'Agent', `Bash(gh pr diff ${pull_number})`, `Bash(gh pr view ${pull_number})`,
+            ].join(',');
+            // Nothing outside the checkout is read: not the identity file
+            // above, and not the environment of a process under /proc. What
+            // a finding says is posted where anyone reads it.
+            const settings = {
+              permissions: {blockReadsOutsideWorkingDirectories: true},
+              disableAllHooks: true,
+            };
+            // The checkout is the pull request's, and Claude Code would take
+            // settings, hooks, skills and MCP servers from it: a pull
+            // request could then allow itself what this job does not. They
+            // are removed, and the project's settings are not a source
+            // (--setting-sources). CLAUDE.md stays: it is rules to check
+            // against, read as text like the diff. A file it names after an
+            // @ is read with it, but one outside the checkout only where a
+            // person approved that in a session of their own (Claude Code's
+            // page on memory, "external imports"), and nobody has here.
+            // At any depth: Claude Code also finds a .claude beside the
+            // files it works with. A link that leads out of the checkout
+            // goes too, though a read through one is checked where it ends.
+            const root = fs.realpathSync(process.env.GITHUB_WORKSPACE);
+            const leadsOut = at => {
+              let end;
+              try { end = fs.realpathSync(at); } catch { return true; }
+              return end !== root && !end.startsWith(root + path.sep);
+            };
+            const strip = dir => {
+              for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+                const at = path.join(dir, entry.name);
+                if (entry.name === '.claude' || entry.name === '.mcp.json') {
+                  fs.rmSync(at, {recursive: true, force: true});
+                } else if (entry.isSymbolicLink()) {
+                  if (leadsOut(at)) fs.rmSync(at, {force: true});
+                } else if (entry.isDirectory() && entry.name !== '.git') {
+                  strip(at);
+                }
+              }
+            };
+            strip(root);
+            // The identity the API trades for a token of ten minutes. GitHub's
+            // lasts five, so the file is written again while the review runs:
+            // beside it and then renamed over it, so that a reader finds a
+            // whole token whenever it looks.
+            const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'identity-'));
+            const file = path.join(dir, 'token');
+            let over = false;
+            const mint = async () => {
+              const token = await core.getIDToken('https://api.anthropic.com');
+              core.setSecret(token);
+              if (over) return;  // the review ended while GitHub answered
+              fs.writeFileSync(`${file}.next`, token, {mode: 0o600});
+              fs.renameSync(`${file}.next`, file);
+            };
+            // The timer starts after the checkout is made ready, with nothing
+            // between it and the run that can fail: what follows clears it.
+            await mint();
+            const renew = setInterval(
+              () => mint().catch(e => core.warning(`identity token not renewed: ${e.message}`)),
+              4 * 60 * 1000);
+
+            // The program gets the file, not the means to ask for another:
+            // nothing of what the runner gives a step to act for the job
+            // (ACTIONS_*: the identity request, the cache, the artifacts) and
+            // nothing of this step's own inputs (INPUT_*: the script, a
+            // token). That it runs in a workflow stays for it to see.
+            const env = {...process.env, ANTHROPIC_IDENTITY_TOKEN_FILE: file};
+            for (const name of Object.keys(env)) {
+              if (name.startsWith('ACTIONS_') || name.startsWith('INPUT_')) delete env[name];
+            }
+
+            const args = [
+              '-p', `/code-review ${effort} ${pull_number}`,
+              '--allowedTools', tools,
+              '--settings', JSON.stringify(settings),
+              '--setting-sources', 'user',
+              // Nobody answers a prompt here, so what no rule allows is
+              // refused (`claude --help` of the version above lists the flag).
+              '--permission-prompts', 'none',
+              '--max-budget-usd', '5',
+              '--output-format', 'json',
+            ];
+            let out;
+            try {
+              out = await new Promise((resolve, reject) => {
+                const child = spawn('claude', args, {env, stdio: ['ignore', 'pipe', 'pipe']});
+                let text = '';
+                let errors = '';
+                child.stdout.setEncoding('utf8');
+                child.stdout.on('data', d => { text += d; });
+                child.stderr.setEncoding('utf8');
+                child.stderr.on('data', d => { errors += d; });
+                child.on('error', reject);
+                child.on('close', code => resolve({code, text, errors}));
+              });
+            } finally {
+              // Also when the program did not start: a timer left running
+              // would hold the step open until the job's time is up.
+              over = true;
+              clearInterval(renew);
+              fs.rmSync(dir, {recursive: true, force: true});
+            }
+
+            if (out.errors.trim()) say(out.errors);
+            let result;
+            try { result = JSON.parse(out.text); } catch { result = null; }
+            if (Array.isArray(result)) result = result.find(m => m.type === 'result');
+            if (!result) {
+              say(out.text.slice(0, 2000));
+              core.setFailed(`claude exited with ${out.code} and no result`);
+              return;
+            }
+            // What the review cost and what it was refused, then its own words.
+            say(JSON.stringify({
+              subtype: result.subtype,
+              is_error: result.is_error,
+              total_cost_usd: result.total_cost_usd,
+              duration_ms: result.duration_ms,
+              models: Object.keys(result.modelUsage || {}),
+              permission_denials: (result.permission_denials || []).map(
+                d => `${d.tool_name}: ${JSON.stringify(d.tool_input).slice(0, 200)}`),
+            }, null, 2));
+            say(result.result || '');
+            // A review that stopped at its budget is not a review.
+            if (result.is_error || result.subtype !== 'success' || out.code !== 0) {
+              core.setFailed(`the review ended as ${result.subtype}, exit ${out.code}`);
+              return;
+            }
+            // The review ends its words with its findings as a block of JSON
+            // (with --json-schema it still did, and filled no
+            // structured_output). The last such block is taken, and only
+            // what has the shape of a finding goes on to the next job. A
+            // string of JSON holds no line break, so a fence quoted in a
+            // finding does not end the block.
+            const words = String(result.result || '');
+            const blocks = [...words.matchAll(/```json\s*\n([\s\S]*?)\n```/g)];
+            // Where it cannot read the pull request the review turns to the
+            // checkout instead, and begins with these words. That is a
+            // review of something else, and none of it is posted. Only what
+            // stands before the findings counts, whatever it begins with: a
+            // finding may quote the words, as one about this very line did.
+            const last = blocks.length ? blocks[blocks.length - 1].index : words.length;
+            if (words.slice(0, last).includes('Could not read GitHub pull request')) {
+              core.setFailed('the review could not read the pull request');
+              return;
+            }
+            let found;
+            try { found = JSON.parse(blocks[blocks.length - 1][1]); } catch { found = null; }
+            if (found && Array.isArray(found.findings)) found = found.findings;
+            if (!Array.isArray(found)) {
+              core.setFailed('the review ended without its findings as data');
+              return;
+            }
+            // One that names no file or says nothing is left out, and the
+            // log says so; one with no line goes on without one.
+            const isFinding = f => f && typeof f.file === 'string' && typeof f.summary === 'string';
+            // A line is a whole number from 1, also where it came as "42".
+            const lineOf = line => {
+              const n = typeof line === 'string' && line.trim() !== '' ? Number(line) : line;
+              return Number.isInteger(n) && n > 0 ? n : null;
+            };
+            for (const f of found.filter(f => !isFinding(f))) {
+              core.warning(`left out, not a finding: ${JSON.stringify(f).slice(0, 300)}`);
+            }
+            const findings = found.filter(isFinding).map(f => ({
+              file: f.file, line: lineOf(f.line), summary: f.summary,
+              failure_scenario: typeof f.failure_scenario === 'string' ? f.failure_scenario : '',
+              severity: String(f.severity),
+            }));
+            // GitHub passes no output that holds a secret of the job, and
+            // says nothing. The count is a number and always passes, so the
+            // next job can tell findings that were lost from none found.
+            core.setOutput('count', findings.length);
+            core.setOutput('findings', JSON.stringify(findings));
+
+  comment:
+    needs: review
+    # Also for a review that found nothing: what the review before it left in
+    # the comment on the pull request is then no longer the last word.
+    if: needs.review.outputs.count != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # One at a time for a pull request, and the one that runs is not
+    # cancelled: it reads the comments that are there before it adds its own.
+    # Of those that wait GitHub keeps the newest.
+    concurrency:
+      group: review-comment-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Comment
+        uses: actions/github-script@v8
+        env:
+          # Data, not script: the findings are read from the environment and
+          # never pasted into what runs.
+          FINDINGS: ${{ needs.review.outputs.findings }}
+          COUNT: ${{ needs.review.outputs.count }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          HEAD: ${{ needs.review.outputs.head }}
+        with:
+          script: |
+            if (!process.env.FINDINGS && process.env.COUNT !== '0') {
+              core.setFailed('the review found something and its findings did not arrive: ' +
+                'GitHub passes no output that holds a secret of the job that set it');
+              return;
+            }
+            const findings = JSON.parse(process.env.FINDINGS || '[]');
+            const pull_number = Number(process.env.PR);
+            // A review of a head that a push has since replaced says nothing
+            // here: the review of the new head does.
+            const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
+            if (pull.head.sha !== process.env.HEAD) {
+              console.log(`reviewed ${process.env.HEAD}, and the head is now ${pull.head.sha}: nothing posted`);
+              return;
+            }
+            const label = {
+              important: 'Important',
+              pre_existing: 'Was there before this change',
+              nit: 'Nit (optional)',
+            };
+            // The words are a model's, about text from outside: a name after
+            // an @ in them must not notify its account.
+            // Nor may they bring a picture from another site into the page,
+            // as Markdown or as a tag: a `<` that could open a tag opens none.
+            const quiet = text => String(text)
+              .replace(/@(?=[A-Za-z0-9])/g, '@\u200b')
+              .replace(/!\[/g, '!\u200b[')
+              .replace(/<(?=[A-Za-z\/!?])/g, '<\u200b');
+            // A path is shown as code, and a backtick in it would end that.
+            const code = text => '`' + quiet(text).replace(/`/g, "'") + '`';
+            // A line that already has a comment of a review gets no second
+            // one: a finding that no push answered comes back in other words
+            // with every push, and would pile up there. It goes in the
+            // comment on the pull request instead, of which there is one.
+            // GitHub takes a comment off its line when the line changes.
+            const earlier = await github.paginate(github.rest.pulls.listReviewComments, {
+              ...context.repo, pull_number, per_page: 100,
+            });
+            const taken = new Set(earlier
+              .filter(c => c.user && c.user.login === 'github-actions[bot]' && c.line)
+              .map(c => `${c.path}:${c.line}`));
+            // A comment goes on its line. GitHub takes one only on a line of
+            // the diff (422 otherwise). Those findings, those with no line,
+            // and any whose comment failed for another reason go in one
+            // comment on the pull request, so that one failure loses none of
+            // the others.
+            const elsewhere = [];
+            const failures = [];
+            let repeated = 0;
+            for (const f of findings) {
+              const body = quiet(`${label[f.severity] || 'Note'}: ${f.summary}\n\n${f.failure_scenario}`);
+              if (f.line === null) {
+                elsewhere.push(`${code(f.file)}\n\n${body}`);
+                continue;
+              }
+              if (taken.has(`${f.file}:${f.line}`)) {
+                repeated += 1;
+                elsewhere.push(`${code(`${f.file}:${f.line}`)}, a line that has a comment already\n\n${body}`);
+                continue;
+              }
+              try {
+                await github.rest.pulls.createReviewComment({
+                  ...context.repo, pull_number, commit_id: process.env.HEAD,
+                  path: f.file, line: f.line, side: 'RIGHT', body,
+                });
+                taken.add(`${f.file}:${f.line}`);
+              } catch (e) {
+                if (e.status !== 422) failures.push(`${f.file}:${f.line}: ${e.status} ${e.message}`);
+                elsewhere.push(`${code(`${f.file}:${f.line}`)}\n\n${body}`);
+              }
+            }
+            // One comment on the pull request holds what is on no line, and a
+            // later review writes over it: with what it has, or with a line
+            // that says it has nothing. GitHub takes a comment of 65536
+            // characters at most, so whole findings go in where they fit,
+            // and the comment says how many did not.
+            // It names the commit it is about: after a review that failed it
+            // still stands, and is then not the latest.
+            const marker = 'Findings that are not on a line of their own, from the review of ';
+            const header = `${marker}${process.env.HEAD.slice(0, 7)}:`;
+            const between = '\n\n---\n\n';
+            const parts = [header];
+            let size = header.length;
+            for (const part of elsewhere) {
+              if (size + between.length + part.length > 60000) continue;
+              parts.push(part);
+              size += between.length + part.length;
+            }
+            const cut = elsewhere.length - (parts.length - 1);
+            if (cut > 0) parts.push(`${cut} more did not fit here. The log of the \`review\` job has them all.`);
+            if (elsewhere.length === 0) parts.push('None.');
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                ...context.repo, issue_number: pull_number, per_page: 100,
+              });
+              const mine = comments.find(c => c.user && c.user.login === 'github-actions[bot]' &&
+                c.body && c.body.startsWith(marker));
+              if (mine) {
+                await github.rest.issues.updateComment({
+                  ...context.repo, comment_id: mine.id, body: parts.join(between),
+                });
+              } else if (elsewhere.length > 0) {
+                await github.rest.issues.createComment({
+                  ...context.repo, issue_number: pull_number, body: parts.join(between),
+                });
+              }
+            } catch (e) {
+              failures.push(`the comment for ${elsewhere.length} findings: ${e.status} ${e.message}`);
+            }
+            console.log(`${findings.length - elsewhere.length} on lines, ${elsewhere.length} in the comment, ${repeated} of those for a line that had one`);
+            if (failures.length > 0) core.setFailed(`comments that failed: ${failures.join('; ')}`);
