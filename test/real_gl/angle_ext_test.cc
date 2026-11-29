@@ -13,7 +13,6 @@
 #include <chrono>
 #include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -413,7 +412,7 @@ TEST_F(AngleExtensionsTest, TimedPassReportsItsGpuTime) {
         dev.submit(empty, nothing);
         const double ms = dev.gpuMs(1);
         if (ms > 0.0 && (quickestEmptyMs == 0.0 || ms < quickestEmptyMs)) quickestEmptyMs = ms;
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        glFinish();  // the queries of this frame have their results when the next one asks
         ++frames;
     };
     while (dev.gpuMs(0) == 0.0 && frames < 500) frame();

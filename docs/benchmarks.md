@@ -214,13 +214,14 @@ The context and the program also build on Windows x64 with MSVC. ANGLE draws wit
 
 ### The `windows` job
 
-The job runs on a hosted runner, on Direct3D's software rasterizer.
+The job runs on a hosted runner, on Direct3D's software rasterizer. That machine has no graphics card.
 
-1. It builds the program.
-2. It runs one iteration of every benchmark.
-3. It runs the fourteen runs below, one for each check the program makes.
-4. It builds the program again with AVX2 and OpenMP (`--config=cpu_best_msvc`).
-5. It runs Eigen's rows from that build.
+1. It runs the suites, built by MSVC. The `real_gl` tier is among them.
+2. It builds the program.
+3. It runs one iteration of every benchmark.
+4. It runs the fourteen runs below, one for each check the program makes.
+5. It builds the program again with AVX2 and OpenMP (`--config=cpu_best_msvc`).
+6. It runs Eigen's rows from that build.
 
 - When a run carries one of these flags, the program shall exit with 1.
 

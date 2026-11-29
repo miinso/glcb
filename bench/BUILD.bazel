@@ -2,6 +2,7 @@ load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//tools:angle_hosts.bzl", "ANGLE_HOSTS")
 load("//tools:warnings.bzl", "WARNINGS")
 
 # Timings of the library on a real GLES 3.0 driver, with Google Benchmark, on
@@ -13,13 +14,6 @@ load("//tools:warnings.bzl", "WARNINGS")
 # Nothing gates on a time: a shared machine's clock is too noisy for that.
 
 LINUX = ["@platforms//os:linux"]
-
-# Where the prebuilt ANGLE of //test/real_gl runs.
-ANGLE_HOSTS = select({
-    "@platforms//os:linux": [],
-    "@platforms//os:windows": [],
-    "//conditions:default": ["@platforms//:incompatible"],
-})
 
 # How a benchmark page sizes a run and sums up its samples. No GL: its suite
 # is //test/unit:sampling_test.
@@ -101,7 +95,7 @@ cc_test(
     srcs = ["stories_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":stories",
         "//glcb:angle",
@@ -131,7 +125,7 @@ cc_test(
     srcs = ["solvers_test.cc"],
     copts = WARNINGS,
     tags = ["real_gl"],
-    target_compatible_with = LINUX,
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         ":solve",
         ":solvers",

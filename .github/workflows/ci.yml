@@ -150,12 +150,14 @@ jobs:
             bazel-bin/bench/dispatch_page.js
             bazel-bin/bench/dispatch_page.wasm
 
-  # Windows, with MSVC, on a hosted runner: the suites that need no GL (unit
-  # and integration; the real_gl tier is Linux's and is skipped here), and the
-  # benchmark program. That machine has no graphics card: the program is run
-  # once there, on Direct3D's software rasterizer, only to see that it starts,
-  # computes what it times and fails when it should. The gpu job runs what
-  # this one built.
+  # Windows, with MSVC, on a hosted runner: every suite but two that are
+  # Linux's and skipped (the one that starts the benchmark program through a
+  # POSIX shell, and real_gl's compute_test, which the prebuilt ANGLE's
+  # Direct3D backend does not survive), and the benchmark program. That
+  # machine has no graphics card, so the real_gl tier and the program draw
+  # with Direct3D's software rasterizer there: the program is run once, only
+  # to see that it starts, computes what it times and fails when it should.
+  # The gpu job runs what this one built.
   windows:
     runs-on: windows-2025
     timeout-minutes: 30

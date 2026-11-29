@@ -56,7 +56,7 @@ The headers are `glcb/glcb.h` and `glcb/kernel.h`.
 | --- | --- | --- |
 | Browser (Emscripten) | WebGL2 | The wasm tests, the smoke page, the benchmark page, the replay |
 | Linux x86_64 | ANGLE on Mesa llvmpipe | Every suite, the benchmark program |
-| Windows x64 (MSVC) | ANGLE on Direct3D 11 | The suites that need no GL, the benchmark program |
+| Windows x64 (MSVC) | ANGLE on Direct3D 11 | Every suite but two, the benchmark program |
 | Windows, a Radeon | Direct3D 11 and the OpenGL driver | The browser pages, the benchmark program |
 | macOS, Intel UHD 630 | ANGLE on Metal (Brave), Firefox | The browser pages |
 
@@ -113,7 +113,7 @@ glcb builds with Bazel. `.bazelversion` names the release.
 - Readback takes RGBA8 pixels only, and no multisampled source.
 - Under WebGL2 an index buffer cannot be a `readBuffer` source.
 - A program keeps all its arrays in buffers or all in textures.
-- The `real_gl` tier runs on Linux x86_64 only.
+- The `real_gl` tier runs on Linux x86_64 and on Windows x64. One suite of it, `compute_test`, runs on Linux only.
 - Headless Chrome has all nine extensions. The fallbacks without them have not run in a browser.
 
 ## Working on this repo

@@ -1,2 +1,21 @@
-# What the BUILD files of the suites share (warnings.bzl). The scripts beside
-# this file are run by hand and by CI, not by Bazel.
+# What the BUILD files of the suites share (warnings.bzl, angle_hosts.bzl).
+# The scripts beside this file are run by hand and by CI, not by Bazel.
+
+# The two machines the prebuilt ANGLE of @gl_boilerplate is built for.
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    visibility = ["//:__subpackages__"],
+)
+
+config_setting(
+    name = "windows_x86_64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+    visibility = ["//:__subpackages__"],
+)

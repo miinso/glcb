@@ -1,5 +1,6 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("//tools:angle_hosts.bzl", "ANGLE_HOSTS")
 load("//tools:warnings.bzl", "WARNINGS")
 load("//tools/wasm:node_test.bzl", "wasm_node_test")
 
@@ -62,7 +63,7 @@ cc_test(
     srcs = ["egl_attribs_test.cc"],
     copts = WARNINGS,
     tags = ["unit"],
-    target_compatible_with = ["@platforms//os:linux"],
+    target_compatible_with = ANGLE_HOSTS,
     deps = [
         "//test/real_gl:egl_attribs",
         "@googletest//:gtest_main",
