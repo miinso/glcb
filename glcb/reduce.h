@@ -12,7 +12,7 @@
 // A window is `window` terms next to each other in the index, a run, or,
 // where the array takes enough rows of its texture, a square block of it: a
 // graphics card reads 64 texels of an 8 by 8 block several times faster than
-// 64 of one row (README has the times). The two add the same terms in
+// 64 of one row (docs/measurements.md has the times). The two add the same terms in
 // another order, so the sum depends on how long a row of the context's
 // textures is: windows() says which a stage takes, and folded() follows it.
 #pragma once
@@ -133,7 +133,7 @@ inline kernel::Kernel stage(std::string name, kernel::Type type, std::vector<ker
                    "      " + adds + "    }\n";
         };
         // The check is made once for the block, not for each of its terms:
-        // inside the loops it takes a card longer than the terms do (README).
+        // inside the loops it takes a card longer than the terms do (docs/measurements.md).
         k.body += "int bx = gid & " + std::to_string(across - 1) + ", by = gid >> " + log2(across) + ";\n"
                   "if (((by * " + side + " + " + last + ") << " + row + ") + bx * " + side + " + " + last + " < " + sized + ") {\n" +
                   block(add) + "} else {\n" + block(addInside) + "}";

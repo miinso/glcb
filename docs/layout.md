@@ -1,0 +1,25 @@
+# Layout
+
+Every path, with what it holds.
+
+| Path | What |
+| --- | --- |
+| `glcb/stream.h` `arena.h` `cached.h` `ring.h` `cache.h` `hash.h` | Units: command byte stream, uniform staging arena, state-filter slot, query slot ring, keyed cache, FNV-1a. No GL dependency |
+| `glcb/ext_names.h` | Unit: the optional extensions, each by the name WebGL lists it under and by the name a native GLES/ANGLE driver does |
+| `glcb/readback.h` | Unit: in-flight read requests of one slot and the latest delivered payload. No GL dependency |
+| `glcb/program_desc.h` | Unit: plain-data description of a GL program and its cache key; `feedbackProgram(chain)` |
+| `glcb/program.h` | Builds a GL program from a description: compile, link, transform feedback varyings, fixed bindings |
+| `glcb/glcb.h` | Recorder (`CommandBuffer`) and replayer (`Device`) built from the units: state filter, per-submit UBO, program cache, transform feedback, async readback, optional WebGL2 extensions |
+| `glcb/angle.h` | The extension table for a context made by ANGLE, the desktop target: `glcb::Device dev(glcb::angle::api(eglGetProcAddress))`. Requests each extension the context offers and finds the entry points through the application's loader |
+| `glcb/glcb_flecs.h` | Flecs v4 module: one stream per pass per stage, replay in a `Submit` phase |
+| `glcb/shader.h` | Fuses a chain of pointwise stages into one transform-feedback vertex shader, with a cache key |
+| `glcb/kernel.h` | Describes a kernel and plans the program that runs it. See [compute.md](compute.md) |
+| `glcb/reduce.h` | Unit: a sum over an array, folded a window at a time. See [compute.md](compute.md) |
+| `test/unit/` | Small cases, one unit per suite |
+| `test/integration/` | Recorder + device against `test/mock_gl` (a fake GLES3 that logs calls as WebGL2 JavaScript), and the Flecs module on a real world. `core_profile_test` builds without the WebGL extension layer, as on native GLES 3.0, and `angle_test` runs ANGLE's extension table against a fake loader |
+| `test/real_gl/` | The same library on a real GLES 3.0 driver: headless ANGLE with WebGL validation on. Asserts on read-back bytes and pixels |
+| `bench/` | The benchmark program and the benchmark page. See [benchmarks.md](benchmarks.md) |
+| `tools/replay/` | Replays the mock's log in a real browser to check the call sequences are legal WebGL2 |
+| `test/wasm/` | The library built by emcc: a page that compares the device's capabilities with the browser's extension list, draws (plain, indexed and multi-draw) and runs transform feedback through the Flecs module on that WebGL2 context, and reads pixels and a buffer back |
+| `tools/gpu/` | `run.js`: the replay, the smoke page and the benchmark page again with hardware WebGL2, in each of Chrome, Edge, Brave and Firefox that is installed; fails on a CPU rasterizer or a browser that alters `readPixels`. CI runs it on a self-hosted Windows machine (the `gpu` job) and on a self-hosted Mac (`gpu-macos`) |
+| `tools/wasm/` | `node_test.bzl`: the test rule that runs an emcc-built program under node. `run.sh`: the wasm tests, the tag checks, and the smoke page and the benchmark page (cut short) in headless Chrome |
