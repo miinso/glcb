@@ -37,7 +37,7 @@ Optional extensions reach the device through `glcb::ext::Api`, a table of entry 
 | With `glcb/angle.h` | ANGLE's entry points |
 
 - `glcb/angle.h` requests each extension first, as a browser does. These tests hand it `eglGetProcAddress`.
-- On this backend ANGLE does not offer polygon mode. So that one test reports SKIPPED.
+- On Linux's GLES renderer ANGLE does not offer polygon mode. So that one test reports SKIPPED there.
 
 ### The suite that stays on Linux
 

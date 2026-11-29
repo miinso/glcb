@@ -5,7 +5,7 @@
 # of a machine without one). A target that makes a real context is compatible
 # with these and skipped elsewhere.
 ANGLE_HOSTS = select({
-    "@platforms//os:linux": [],
-    "@platforms//os:windows": [],
+    "//tools:linux_x86_64": [],
+    "//tools:windows_x86_64": [],
     "//conditions:default": ["@platforms//:incompatible"],
 })
