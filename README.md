@@ -118,4 +118,4 @@ glcb builds with Bazel. `.bazelversion` names the release.
 
 ## Working on this repo
 
-`CLAUDE.md` holds the working rules: the test-first order, Gherkin comments, coverage markers and the commands. `.github/workflows/ci.yml` runs the tests, coverage, lint, the replay and the wasm build on every pull request. `.github/workflows/review.yml` has Claude review a pull request that is ready. `tools/cloud/setup.sh` sets up a Claude Code cloud environment.
+`CLAUDE.md` holds the working rules: the test-first order, Gherkin comments, coverage markers and the commands. `.github/workflows/ci.yml` runs the tests, coverage, lint, the replay and the wasm build on every pull request. `.github/workflows/review.yml` has Claude review a pull request that is ready, while the repository variable `CLAUDE_REVIEW` is `on`. `tools/cloud/setup.sh` sets up a Claude Code cloud environment.

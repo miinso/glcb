@@ -20,6 +20,13 @@ name: review
 #   not a fork    the rule is for this repository's own branches
 # It is not a required check: a finding is advice, and merging is a person's
 # decision.
+#
+# The review is off unless the repository variable CLAUDE_REVIEW is "on"
+# (Settings, Secrets and variables, Actions, Variables). It is off for now:
+# the sign-in works, and the API then refuses the action's first request with
+# "Credit balance is too low", while it serves the same sign-in outside the
+# action. That is issue 1888 of anthropics/claude-code-action. With the
+# variable unset the job is skipped, which a pull request shows as such.
 
 on:
   pull_request:
@@ -33,6 +40,7 @@ concurrency:
 jobs:
   review:
     if: >-
+      vars.CLAUDE_REVIEW == 'on' &&
       github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
