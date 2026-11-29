@@ -56,6 +56,7 @@ By hand, from a Claude session with GitHub's MCP tools:
 - A finding on a line outside the diff goes in one comment on the pull request. The comment names the commit it is about.
 - The next review that ends writes over that comment. A review that fails leaves it as it was.
 - A review with no finding posts no comment. If the one comment on the pull request exists, it then says "None."
+- A review whose pull request got a push while it ran posts nothing. Where the pull request is ready, the review of the new head follows. Where it is a draft, none follows: the run carries a warning, and the findings are in its log.
 - A finding is advice. Answer it on its thread or fix it, and say which.
 
 The log of the `review` job has the rest.

@@ -108,6 +108,17 @@ if [ "$got" != "code=true native=true " ]; then
     failed=1
 fi
 
+# Scenario: a list whose last line does not end
+#   Given a list of two files, a document and then a header of the library,
+#     with no line break after the header
+#   When it is classified
+#   Then the header counts: the jobs build and test
+got="$(printf 'docs/a.md\nglcb/glcb.h' | ./changes.sh | tr '\n' ' ')"
+if [ "$got" != "code=true native=true " ]; then
+    echo "FAIL: a list whose last line does not end: got '$got'"
+    failed=1
+fi
+
 # Scenario: a header moved into the documents
 #   Given a pull request that moves a header of the library under docs/ and
 #     calls it a document
