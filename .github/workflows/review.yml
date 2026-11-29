@@ -1,0 +1,129 @@
+name: review
+
+# Claude reviews a pull request and leaves its findings as comments on the
+# lines they are about. The job runs Claude Code itself (`claude -p` with the
+# bundled /code-review), not the Claude Code GitHub Action: the monthly API
+# credit of a plan pays for the first and, by its terms, not for the second.
+# It reads CLAUDE.md, so the working rules there are part of what it checks.
+#
+# No key is stored. The job asks GitHub for a token that says which
+# repository and event it runs for (id-token: write), and the Claude API
+# trades it for a short-lived one where a federation rule of the Console
+# matches it (workload identity federation). The four ids below name that
+# rule and where its use is billed. They are identifiers that open nothing
+# by themselves, but they name an account, and a log prints what a step is
+# given: so they are kept as secrets of the repository, which a log masks.
+#
+# The comments are posted with the job's own token, as github-actions. The
+# job runs only for a pull request that is
+#   not a draft   a review is asked for by marking the pull request ready,
+#                 and comes again with every push after that
+#   not a fork    the rule is for this repository's own branches
+# It is not a required check: a finding is advice, and merging is a person's
+# decision.
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+# A push while a review is running replaces it.
+concurrency:
+  group: review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      # A version that has been seen to review here. A newer one is a change
+      # to this line, with a review to show for it.
+      - run: npm install -g @anthropic-ai/claude-code@2.1.332
+      - name: Review
+        uses: actions/github-script@v8
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: ${{ secrets.ANTHROPIC_FEDERATION_RULE_ID }}
+          ANTHROPIC_ORGANIZATION_ID: ${{ secrets.ANTHROPIC_ORGANIZATION_ID }}
+          ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+          ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const {spawn} = require('child_process');
+
+            // The identity the API trades for a token of ten minutes. GitHub's
+            // lasts five, so the file is written again while the review runs.
+            const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'identity-'));
+            const file = path.join(dir, 'token');
+            const mint = async () => {
+              const token = await core.getIDToken('https://api.anthropic.com');
+              core.setSecret(token);
+              fs.writeFileSync(file, token, {mode: 0o600});
+            };
+            await mint();
+            const renew = setInterval(
+              () => mint().catch(e => core.warning(`identity token not renewed: ${e.message}`)),
+              4 * 60 * 1000);
+
+            // The program gets the file, not the means to ask for another.
+            const env = {...process.env, ANTHROPIC_IDENTITY_TOKEN_FILE: file};
+            delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
+            delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+
+            // What a review reads with, and `gh api` to post its comments.
+            // The job's token can read the repository and write to pull
+            // requests, and nothing else.
+            const tools = [
+              'Read', 'Grep', 'Glob', 'Agent',
+              'Bash(gh pr diff *)', 'Bash(gh pr view *)', 'Bash(gh api *)',
+              'Bash(git diff *)', 'Bash(git log *)', 'Bash(git show *)',
+            ].join(',');
+            const args = [
+              '-p', `/code-review medium --comment ${process.env.PR}`,
+              '--allowedTools', tools,
+              '--permission-prompts', 'none',
+              '--max-budget-usd', '5',
+              '--output-format', 'json',
+            ];
+            const out = await new Promise((resolve, reject) => {
+              const child = spawn('claude', args, {env, stdio: ['ignore', 'pipe', 'inherit']});
+              let text = '';
+              child.stdout.on('data', d => { text += d; });
+              child.on('error', reject);
+              child.on('close', code => resolve({code, text}));
+            });
+            clearInterval(renew);
+            fs.rmSync(dir, {recursive: true, force: true});
+
+            let result;
+            try { result = JSON.parse(out.text); } catch { result = null; }
+            if (Array.isArray(result)) result = result.find(m => m.type === 'result');
+            if (!result) {
+              core.setFailed(`claude exited with ${out.code} and no result: ${out.text.slice(0, 2000)}`);
+              return;
+            }
+            // What the review cost and what it was refused, then its own words.
+            console.log(JSON.stringify({
+              subtype: result.subtype,
+              is_error: result.is_error,
+              total_cost_usd: result.total_cost_usd,
+              duration_ms: result.duration_ms,
+              models: Object.keys(result.modelUsage || {}),
+              permission_denials: (result.permission_denials || []).map(
+                d => `${d.tool_name}: ${JSON.stringify(d.tool_input).slice(0, 200)}`),
+            }, null, 2));
+            console.log(String(result.result || ''));
+            if (result.is_error) core.setFailed(`the review ended in an error: ${result.result || result.subtype}`);
