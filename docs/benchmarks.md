@@ -242,9 +242,9 @@ The job runs on a hosted runner, on Direct3D's software rasterizer. That machine
 | `cg/eigen_stencil` | `--expect_extra_solve` |
 | `cg/grid/again/pq` | `--expect_extra_draw` |
 
-### The `gpu` job
+### The `gpu-native` job
 
-The `gpu` job runs what the `windows` job built, on the runner's graphics card.
+The `gpu-native` job runs what the `windows` job built, on the runner's graphics card. It runs only where a file of the pull request can reach the program. It is the one job on a graphics card that waits for the `windows` job.
 
 - It runs the program once on Direct3D 11.
 - It runs the program once with `--angle_backend=gl`, on the card's OpenGL driver.
