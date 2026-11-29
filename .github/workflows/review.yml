@@ -24,27 +24,40 @@ name: review
 # so: a rule matches the text of a command, not what the command does); the
 # token is.
 #
-# The jobs run only for a pull request that is
+# By themselves the jobs run only for a pull request that is
 #   not a draft   a review is asked for by marking the pull request ready,
 #                 and comes again with every push after that
 #   not a fork    the rule is for this repository's own branches
-# Neither is a required check: a finding is advice, and merging is a
-# person's decision.
+# A review of any pull request of this repository, a draft too, can be asked
+# for by hand (workflow_dispatch, with its number). Neither job is a required
+# check: a finding is advice, and merging is a person's decision.
 
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The number of the pull request to review
+        required: true
+        type: number
+      effort:
+        description: How hard the review looks
+        type: choice
+        options: [low, medium, high]
+        default: medium
 
-# A push while a review is running replaces it.
+# A push while a review is running replaces it, and so does asking again.
 concurrency:
-  group: review-${{ github.event.pull_request.number }}
+  group: review-${{ github.event.pull_request.number || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
   review:
     if: >-
+      github.event_name == 'workflow_dispatch' || (
       github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -53,9 +66,13 @@ jobs:
       id-token: write
     outputs:
       findings: ${{ steps.review.outputs.findings }}
+      head: ${{ steps.review.outputs.head }}
     steps:
+      # The files the review reads beside the diff: the merge of the pull
+      # request for its own event, its head when asked for by hand.
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/head', inputs.pr) || '' }}
           fetch-depth: 1
           persist-credentials: false
       # A version that has been seen to review here. A newer one is a change
@@ -70,12 +87,29 @@ jobs:
           ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ secrets.ANTHROPIC_SERVICE_ACCOUNT_ID }}
           ANTHROPIC_WORKSPACE_ID: ${{ secrets.ANTHROPIC_WORKSPACE_ID }}
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          EFFORT: ${{ inputs.effort || 'medium' }}
         with:
           script: |
             const fs = require('fs');
             const path = require('path');
             const {spawn} = require('child_process');
+
+            // Asked for by hand, the number can name any pull request. One
+            // from a fork is refused here, as the job's condition refuses
+            // it for the pull request's own event.
+            const pull_number = Number(process.env.PR);
+            const effort = process.env.EFFORT;
+            if (!Number.isInteger(pull_number) || !['low', 'medium', 'high'].includes(effort)) {
+              core.setFailed(`cannot review pull request "${process.env.PR}" at effort "${effort}"`);
+              return;
+            }
+            const {data: pull} = await github.rest.pulls.get({...context.repo, pull_number});
+            if (!pull.head.repo || pull.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+              core.setFailed(`pull request ${pull_number} is from a fork`);
+              return;
+            }
+            core.setOutput('head', pull.head.sha);
 
             // The identity the API trades for a token of ten minutes. GitHub's
             // lasts five, so the file is written again while the review runs:
@@ -94,10 +128,15 @@ jobs:
               () => mint().catch(e => core.warning(`identity token not renewed: ${e.message}`)),
               4 * 60 * 1000);
 
-            // The program gets the file, not the means to ask for another.
+            // The program gets the file, not the means to ask for another:
+            // nothing of what the runner gives a step to act for the job
+            // (ACTIONS_*: the identity request, the cache, the artifacts) and
+            // nothing of this step's own inputs (INPUT_*: the script, a
+            // token). That it runs in a workflow stays for it to see.
             const env = {...process.env, ANTHROPIC_IDENTITY_TOKEN_FILE: file};
-            delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
-            delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+            for (const name of Object.keys(env)) {
+              if (name.startsWith('ACTIONS_') || name.startsWith('INPUT_')) delete env[name];
+            }
 
             // What a review reads with. The forms of git that only read need
             // no rule, and a rule for `git diff` would also allow its
@@ -106,45 +145,31 @@ jobs:
               'Read', 'Grep', 'Glob', 'Agent',
               'Bash(gh pr diff *)', 'Bash(gh pr view *)',
             ].join(',');
-            // The findings come back as data of this shape, for the next job.
-            const schema = {
-              type: 'object',
-              required: ['findings'],
-              properties: {
-                findings: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    required: ['file', 'line', 'summary', 'failure_scenario', 'severity'],
-                    properties: {
-                      file: {type: 'string'},
-                      line: {type: 'integer'},
-                      summary: {type: 'string'},
-                      failure_scenario: {type: 'string'},
-                      severity: {type: 'string', enum: ['important', 'pre_existing', 'nit']},
-                    },
-                  },
-                },
-              },
-            };
             const args = [
-              '-p', `/code-review medium ${process.env.PR}`,
+              '-p', `/code-review ${effort} ${pull_number}`,
               '--allowedTools', tools,
+              // Nobody answers a prompt here, so what no rule allows is
+              // refused (`claude --help` of the version above lists the flag).
               '--permission-prompts', 'none',
               '--max-budget-usd', '5',
               '--output-format', 'json',
-              '--json-schema', JSON.stringify(schema),
             ];
-            const out = await new Promise((resolve, reject) => {
-              const child = spawn('claude', args, {env, stdio: ['ignore', 'pipe', 'inherit']});
-              let text = '';
-              child.stdout.setEncoding('utf8');
-              child.stdout.on('data', d => { text += d; });
-              child.on('error', reject);
-              child.on('close', code => resolve({code, text}));
-            });
-            clearInterval(renew);
-            fs.rmSync(dir, {recursive: true, force: true});
+            let out;
+            try {
+              out = await new Promise((resolve, reject) => {
+                const child = spawn('claude', args, {env, stdio: ['ignore', 'pipe', 'inherit']});
+                let text = '';
+                child.stdout.setEncoding('utf8');
+                child.stdout.on('data', d => { text += d; });
+                child.on('error', reject);
+                child.on('close', code => resolve({code, text}));
+              });
+            } finally {
+              // Also when the program did not start: a timer left running
+              // would hold the step open until the job's time is up.
+              clearInterval(renew);
+              fs.rmSync(dir, {recursive: true, force: true});
+            }
 
             let result;
             try { result = JSON.parse(out.text); } catch { result = null; }
@@ -169,12 +194,24 @@ jobs:
               core.setFailed(`the review ended as ${result.subtype}, exit ${out.code}: ${result.result || ''}`);
               return;
             }
-            const findings = result.structured_output && result.structured_output.findings;
-            if (!Array.isArray(findings)) {
+            // The review ends its words with its findings as a block of JSON
+            // (with --json-schema it still did, and filled no
+            // structured_output). The last such block is taken, and only
+            // what has the shape of a finding goes on to the next job.
+            const blocks = [...String(result.result || '').matchAll(/```json\s*\n([\s\S]*?)\n```/g)];
+            let found;
+            try { found = JSON.parse(blocks[blocks.length - 1][1]); } catch { found = null; }
+            if (found && Array.isArray(found.findings)) found = found.findings;
+            const isFinding = f => f && typeof f.file === 'string' && Number.isInteger(f.line) &&
+              typeof f.summary === 'string' && typeof f.failure_scenario === 'string';
+            if (!Array.isArray(found) || !found.every(isFinding)) {
               core.setFailed('the review ended without its findings as data');
               return;
             }
-            console.log(JSON.stringify(findings, null, 2));
+            const findings = found.map(f => ({
+              file: f.file, line: f.line, summary: f.summary,
+              failure_scenario: f.failure_scenario, severity: String(f.severity),
+            }));
             core.setOutput('findings', JSON.stringify(findings));
 
   comment:
@@ -191,8 +228,8 @@ jobs:
           # Data, not script: the findings are read from the environment and
           # never pasted into what runs.
           FINDINGS: ${{ needs.review.outputs.findings }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          HEAD: ${{ needs.review.outputs.head }}
         with:
           script: |
             const findings = JSON.parse(process.env.FINDINGS);
@@ -202,26 +239,32 @@ jobs:
               pre_existing: 'Was there before this change',
               nit: 'Nit (optional)',
             };
+            // The words are a model's, about text from outside: a name after
+            // an @ in them must not notify its account.
+            const quiet = text => String(text).replace(/@(?=[A-Za-z0-9])/g, '@\u200b');
             // A comment goes on its line. GitHub takes one only on a line of
-            // the diff (422 otherwise), and those findings go in one comment
-            // on the pull request.
+            // the diff (422 otherwise). Those findings, and any whose comment
+            // failed for another reason, go in one comment on the pull
+            // request, so that one failure loses none of the others.
             const elsewhere = [];
+            const failures = [];
             for (const f of findings) {
-              const body = `${label[f.severity] || 'Note'}: ${f.summary}\n\n${f.failure_scenario}`;
+              const body = quiet(`${label[f.severity] || 'Note'}: ${f.summary}\n\n${f.failure_scenario}`);
               try {
                 await github.rest.pulls.createReviewComment({
                   ...context.repo, pull_number, commit_id: process.env.HEAD,
                   path: f.file, line: f.line, side: 'RIGHT', body,
                 });
               } catch (e) {
-                if (e.status !== 422) throw e;
-                elsewhere.push(`\`${f.file}:${f.line}\`\n\n${body}`);
+                if (e.status !== 422) failures.push(`${f.file}:${f.line}: ${e.status} ${e.message}`);
+                elsewhere.push(`\`${quiet(f.file)}:${f.line}\`\n\n${body}`);
               }
             }
             if (elsewhere.length > 0) {
               await github.rest.issues.createComment({
                 ...context.repo, issue_number: pull_number,
-                body: ['Findings on lines outside the diff:', ...elsewhere].join('\n\n---\n\n'),
+                body: ['Findings that are not on a line of the diff:', ...elsewhere].join('\n\n---\n\n'),
               });
             }
             console.log(`${findings.length - elsewhere.length} on lines, ${elsewhere.length} in a comment`);
+            if (failures.length > 0) core.setFailed(`comments that failed: ${failures.join('; ')}`);
