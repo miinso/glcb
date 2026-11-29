@@ -871,7 +871,10 @@ TEST_F(WebGlCompatTest, ReadingEveryFrameKeepsPingPongLegal) {
         cb.readBuffer(0, buffers[to], 0, sizeof kQuad);
         dev.submit(computePass(), cb);
         ASSERT_EQ(glGetError(), GLenum(GL_NO_ERROR)) << "frame " << frame;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));  // let the fence signal: no request is dropped
+        // The fence of this frame's read has signaled before the next frame asks
+        // it, so no slot fills and no read is dropped. A sleep stood here, and
+        // Direct3D's software rasterizer once took longer than it.
+        glFinish();
     }
     const uint64_t delivered = dev.readback(0).sequence;
     ASSERT_GT(submitsUntilDelivered(dev, 0, 6), 0) << "delivered " << delivered << " of 6";
