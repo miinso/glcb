@@ -1,0 +1,38 @@
+name: bazel
+description: Bazel through bazelisk, with what this job's last run on main saved
+
+# Caching is bazel-contrib/setup-bazel's, in three parts per job:
+#   bazelisk    the Bazel release .bazelversion names
+#   repository  what the modules download (for wasm: the Emscripten toolchain)
+#   disk        action outputs; saved again whenever a BUILD or MODULE file
+#               changes, and restored from the nearest older one otherwise
+# cache-version puts each job in a namespace of its own: the jobs fetch
+# different repositories, and a shared key would keep whichever finished
+# first. Only runs on main save; pull requests restore what main saved.
+#
+# On Linux, bazelrc narrows the PATH repository rules see. The runner image
+# ships a Swift compiler, and rules_swift (reached through rules_cc ->
+# protobuf -> rules_apple) probes any swiftc it finds on PATH, in a repository
+# rule no cache holds: 24 s of every run, for a toolchain nothing here uses.
+
+inputs:
+  job:
+    description: The id of the calling job (github.job), which names its caches
+    required: true
+  disk-cache:
+    description: >-
+      "true", "false", or a name that keeps the configurations of one job
+      apart
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - uses: bazel-contrib/setup-bazel@0.19.2
+      with:
+        bazelrc: ${{ runner.os == 'Linux' && 'common --repo_env=PATH=/usr/bin:/bin' || '' }}
+        bazelisk-cache: true
+        repository-cache: true
+        disk-cache: ${{ inputs.disk-cache }}
+        cache-version: ${{ inputs.job }}
+        cache-save: ${{ github.event_name != 'pull_request' }}
