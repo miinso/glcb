@@ -77,10 +77,11 @@ Read the log with `get_job_logs` once the job has ended. Before that the tool an
 | 64 after a push: about 200 changed lines | `medium` | $0.26 | 58 s |
 
 - A review stops at $5 (`--max-budget-usd`). A review that stops there fails its job.
-- The credit is a month's. The Console's billing page shows what is left of it.
+- The credit is a month's. The Console's billing page shows the rest of it.
 - Every push to a ready pull request is a review. So a pull request stays a draft while pushes are frequent.
 - A cancelled review has still spent what it used.
 - Each review writes its findings afresh. A finding that no push answered comes back in other words.
+- A line that already has a comment of an earlier review gets no second one. The job's log names what it left out.
 
 ## Another job on the same credit
 
@@ -94,6 +95,7 @@ A second workflow can run `claude -p` the same way. Copy the steps of the `revie
 | `ANTHROPIC_IDENTITY_TOKEN_FILE` | Claude Code trades the file's token for an API token of 10 minutes, and reads the file again for the next |
 | `--permission-prompts none` and an `--allowedTools` list | Nobody answers a prompt in CI. Claude Code refuses what no rule allows |
 | `blockReadsOutsideWorkingDirectories` in `--settings` | The identity token is a file on the runner. What a model reads can end up in what it writes |
+| `--setting-sources user`, hooks off, and no `.claude` or `.mcp.json` in the checkout | The checkout is the pull request's. Its settings and hooks would otherwise run in the job |
 | `--max-budget-usd` | The most one run may spend |
 | `--output-format json` | The result carries `total_cost_usd`, `is_error`, `subtype` and `permission_denials` |
 | A pinned version of `@anthropic-ai/claude-code` | A flag or a skill can change between versions |
