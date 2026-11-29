@@ -55,7 +55,7 @@ By hand, from a Claude session with GitHub's MCP tools:
 - Each finding is a comment on its line, posted by `github-actions`.
 - A finding on a line outside the diff goes in one comment on the pull request. The comment names the commit it is about.
 - The next review that ends writes over that comment. A review that fails leaves it as it was.
-- A review with no finding posts nothing new.
+- A review with no finding posts no comment. If the one comment on the pull request exists, it then says "None."
 - A finding is advice. Answer it on its thread or fix it, and say which.
 
 The log of the `review` job has the rest.

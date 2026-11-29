@@ -146,35 +146,6 @@ jobs:
               return;
             }
 
-            // The identity the API trades for a token of ten minutes. GitHub's
-            // lasts five, so the file is written again while the review runs:
-            // beside it and then renamed over it, so that a reader finds a
-            // whole token whenever it looks.
-            const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'identity-'));
-            const file = path.join(dir, 'token');
-            let over = false;
-            const mint = async () => {
-              const token = await core.getIDToken('https://api.anthropic.com');
-              core.setSecret(token);
-              if (over) return;  // the review ended while GitHub answered
-              fs.writeFileSync(`${file}.next`, token, {mode: 0o600});
-              fs.renameSync(`${file}.next`, file);
-            };
-            await mint();
-            const renew = setInterval(
-              () => mint().catch(e => core.warning(`identity token not renewed: ${e.message}`)),
-              4 * 60 * 1000);
-
-            // The program gets the file, not the means to ask for another:
-            // nothing of what the runner gives a step to act for the job
-            // (ACTIONS_*: the identity request, the cache, the artifacts) and
-            // nothing of this step's own inputs (INPUT_*: the script, a
-            // token). That it runs in a workflow stays for it to see.
-            const env = {...process.env, ANTHROPIC_IDENTITY_TOKEN_FILE: file};
-            for (const name of Object.keys(env)) {
-              if (name.startsWith('ACTIONS_') || name.startsWith('INPUT_')) delete env[name];
-            }
-
             // What a review needs a rule for. Reading the checkout needs
             // none, and neither do the forms of git that only read; a rule
             // for `git diff` would also allow its --output, and a bare
@@ -197,7 +168,10 @@ jobs:
             // request could then allow itself what this job does not. They
             // are removed, and the project's settings are not a source
             // (--setting-sources). CLAUDE.md stays: it is rules to check
-            // against, read as text like the diff.
+            // against, read as text like the diff. A file it names after an
+            // @ is read with it, but one outside the checkout only where a
+            // person approved that in a session of their own (Claude Code's
+            // page on memory, "external imports"), and nobody has here.
             // At any depth: Claude Code also finds a .claude beside the
             // files it works with. A link that leads out of the checkout
             // goes too, though a read through one is checked where it ends.
@@ -220,6 +194,37 @@ jobs:
               }
             };
             strip(root);
+            // The identity the API trades for a token of ten minutes. GitHub's
+            // lasts five, so the file is written again while the review runs:
+            // beside it and then renamed over it, so that a reader finds a
+            // whole token whenever it looks.
+            const dir = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'identity-'));
+            const file = path.join(dir, 'token');
+            let over = false;
+            const mint = async () => {
+              const token = await core.getIDToken('https://api.anthropic.com');
+              core.setSecret(token);
+              if (over) return;  // the review ended while GitHub answered
+              fs.writeFileSync(`${file}.next`, token, {mode: 0o600});
+              fs.renameSync(`${file}.next`, file);
+            };
+            // The timer starts after the checkout is made ready, with nothing
+            // between it and the run that can fail: what follows clears it.
+            await mint();
+            const renew = setInterval(
+              () => mint().catch(e => core.warning(`identity token not renewed: ${e.message}`)),
+              4 * 60 * 1000);
+
+            // The program gets the file, not the means to ask for another:
+            // nothing of what the runner gives a step to act for the job
+            // (ACTIONS_*: the identity request, the cache, the artifacts) and
+            // nothing of this step's own inputs (INPUT_*: the script, a
+            // token). That it runs in a workflow stays for it to see.
+            const env = {...process.env, ANTHROPIC_IDENTITY_TOKEN_FILE: file};
+            for (const name of Object.keys(env)) {
+              if (name.startsWith('ACTIONS_') || name.startsWith('INPUT_')) delete env[name];
+            }
+
             const args = [
               '-p', `/code-review ${effort} ${pull_number}`,
               '--allowedTools', tools,
@@ -287,10 +292,11 @@ jobs:
             const blocks = [...words.matchAll(/```json\s*\n([\s\S]*?)\n```/g)];
             // Where it cannot read the pull request the review turns to the
             // checkout instead, and begins with these words. That is a
-            // review of something else, and none of it is posted. Only the
-            // beginning counts: a finding may quote the words, as one about
-            // this very line did.
-            if (words.trimStart().startsWith('Could not read GitHub pull request')) {
+            // review of something else, and none of it is posted. Only what
+            // stands before the findings counts, whatever it begins with: a
+            // finding may quote the words, as one about this very line did.
+            const last = blocks.length ? blocks[blocks.length - 1].index : words.length;
+            if (words.slice(0, last).includes('Could not read GitHub pull request')) {
               core.setFailed('the review could not read the pull request');
               return;
             }
