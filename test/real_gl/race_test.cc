@@ -1,6 +1,11 @@
 // Feature: demo/race.h on a real driver (headless ANGLE with WebGL2's
 // validation on): Jacobi and conjugate gradients on one Poisson problem, the
 // residual of both worked out on the device, and the picture of both
+//
+// The residuals are held to the CPU's bits: that says the device folded the
+// squares in the CPU's order. A driver may fuse a product into the sum after
+// it; this tier's do not (//bench:solvers_test holds them to it, window by
+// window), and the race's page judges a graphics card's within a thousandth.
 #include "bench/solve.h"
 #include "demo/race.h"
 #include "demo/race_problem.h"
@@ -26,9 +31,10 @@ protected:
         ASSERT_TRUE(context_.ok()) << context_.error();
         ASSERT_TRUE(dev_.profile().floatTargets);
     }
-    // One pass of compute commands.
+    // One pass of compute commands, after whatever a read left bound.
     template <class Record>
     void compute(Record record) {
+        dev_.invalidate();
         glcb::PassDesc pass;
         pass.raster = false;
         glcb::CommandBuffer cb(dev_.caps().uboAlign);

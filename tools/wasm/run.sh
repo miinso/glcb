@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the targets tagged "wasm" with emcc and runs them: the tests under
-# node (bazel test --config=wasm //...), the smoke page and the benchmark page
-# in headless Chrome (software WebGL2). Prints one line per test and what each
+# node (bazel test --config=wasm //...), the smoke page, the benchmark page
+# and the race's page in headless Chrome (software WebGL2). Prints one line per test and what each
 # page reports; exits 0 if all of them pass, 1 otherwise.
 #
 #   tools/wasm/run.sh
@@ -171,6 +171,32 @@ case "$solves" in
         ;;
     *)
         echo "bench/dispatch_page.html?quick&expect_extra_solve: expected FAIL in the solve stories, got: $solves"
+        status=1
+        ;;
+esac
+
+# Scenario: the race's page judges its first race
+#   Given the race page on a grid of 64 a side
+#   When conjugate gradients get no further
+#   Then it reports PASS: they solved the problem where Jacobi, in as many steps, had not, and each residual the
+#     device summed is the CPU's of the x read back
+if race="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=64&report')"; then
+    :
+else
+    status=1
+fi
+echo "demo/race.html?side=64&report: $race"
+# Scenario: a race page that holds a residual to the wrong x fails
+#   Given the race page told to hold each solver's residual to the other solver's x
+#   When conjugate gradients get no further
+#   Then it reports FAIL, for the residual of conjugate gradients
+swapped="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=64&report&expect_swapped_x' | head -n 1 || true)"
+case "$swapped" in
+    "FAIL | the device's residual of conjugate gradients is "*)
+        echo "demo/race.html?side=64&report&expect_swapped_x: FAIL for the residual of conjugate gradients, as it must"
+        ;;
+    *)
+        echo "demo/race.html?side=64&report&expect_swapped_x: expected FAIL for the residual of conjugate gradients, got: $swapped"
         status=1
         ;;
 esac

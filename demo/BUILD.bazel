@@ -1,4 +1,7 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//tools:warnings.bzl", "WARNINGS")
 
 # Demos of glcb: pages that show what it does, with the problems they work
 # out on the CPU to hold a device to.
@@ -15,6 +18,14 @@ cc_library(
         "//test/unit:__pkg__",
     ],
     deps = ["//bench:solve"],
+)
+
+# How the race's page paces the solvers frame by frame, and how it judges a
+# race. GL-free: its suite is //test/unit:race_pace_test.
+cc_library(
+    name = "race_pace",
+    hdrs = ["race_pace.h"],
+    visibility = ["//test/unit:__pkg__"],
 )
 
 # The race itself: both solvers on a device, their residuals summed there,
@@ -36,4 +47,38 @@ cc_library(
         "//glcb:kernel",
         "//glcb:program_desc",
     ],
+)
+
+# The race on a page: race.html. Only ever built through :race_wasm, which
+# switches to the wasm platform.
+cc_binary(
+    name = "race_page",
+    srcs = ["race_page.cc"],
+    # EM_ASM names its arguments $0, $1: Emscripten's own spelling.
+    copts = WARNINGS + ["-Wno-dollar-in-identifier-extension"],
+    linkopts = [
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        # A grid of 1024 a side reads back two x of four megabytes each to be judged.
+        "-sALLOW_MEMORY_GROWTH=1",
+    ],
+    target_compatible_with = ["@platforms//os:emscripten"],
+    deps = [
+        ":race",
+        ":race_pace",
+        ":race_problem",
+    ],
+)
+
+#   bazel build --config=wasm //demo:race_wasm
+#   tools/wasm/run.sh                # builds, then runs race.html?side=64&report in headless Chrome
+wasm_cc_binary(
+    name = "race_wasm",
+    cc_target = ":race_page",
+    outputs = [
+        "race_page.js",
+        "race_page.wasm",
+    ],
+    tags = ["wasm"],
+    threads = "off",
 )

@@ -151,6 +151,17 @@ The report of the run that passes must hold two more things.
 - A row for each solve story.
 - Under the table, the lines on how the driver rounds an iteration.
 
+### The race's page
+
+`demo/race.html` runs `race_wasm`: Jacobi steps and conjugate gradient iterations on one problem, side by side. With `?report` it judges its first race once conjugate gradients get no further (`race::wrong` in `demo/race_pace.h`, whose suite is `test/unit/race_pace_test.cc`). `tools/wasm/run.sh` runs it two ways, on a grid of 64 a side.
+
+| Query | What the script requires |
+| --- | --- |
+| `?side=64&report` | The page passes |
+| `?side=64&report&expect_swapped_x` | The page fails on the residual of conjugate gradients, which it holds to Jacobi's x |
+
+`tools/gpu/run.js` opens `?report`, on the page's own grid of 256 a side, on the graphics cards of the `gpu` jobs.
+
 ### The tags
 
 `tools/wasm/run.sh` also checks the tags themselves.
