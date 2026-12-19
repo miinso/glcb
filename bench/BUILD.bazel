@@ -57,6 +57,7 @@ cc_library(
     hdrs = ["solve.h"],
     visibility = [
         "//demo:__pkg__",
+        "//test/real_gl:__pkg__",
         "//test/unit:__pkg__",
     ],
     deps = [
@@ -84,6 +85,7 @@ cc_library(
 cc_library(
     name = "stories",
     hdrs = ["stories.h"],
+    visibility = ["//demo:__pkg__"],
     deps = [
         ":story",
         "//glcb",
@@ -111,6 +113,7 @@ cc_test(
 cc_library(
     name = "solvers",
     hdrs = ["solvers.h"],
+    visibility = ["//demo:__pkg__"],
     deps = [
         ":rounding",
         ":solve",

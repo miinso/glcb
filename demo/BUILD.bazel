@@ -10,6 +10,30 @@ load("@rules_cc//cc:cc_library.bzl", "cc_library")
 cc_library(
     name = "race_problem",
     hdrs = ["race_problem.h"],
-    visibility = ["//test/unit:__pkg__"],
+    visibility = [
+        "//test/real_gl:__pkg__",
+        "//test/unit:__pkg__",
+    ],
     deps = ["//bench:solve"],
+)
+
+# The race itself: both solvers on a device, their residuals summed there,
+# and the picture of both. Its suites are //test/integration:race_test, on the
+# mock, and //test/real_gl:race_test, on a real driver.
+cc_library(
+    name = "race",
+    hdrs = ["race.h"],
+    visibility = [
+        "//test/integration:__pkg__",
+        "//test/real_gl:__pkg__",
+    ],
+    deps = [
+        ":race_problem",
+        "//bench:solve",
+        "//bench:solvers",
+        "//bench:stories",
+        "//glcb",
+        "//glcb:kernel",
+        "//glcb:program_desc",
+    ],
 )
