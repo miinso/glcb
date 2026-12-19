@@ -35,7 +35,7 @@ build:cpu_best_msvc --copt=/arch:AVX2 --copt=/openmp
 # targets: those have to be instrumented too.
 coverage --combined_report=lcov
 coverage --instrument_test_targets
-coverage --instrumentation_filter=^//glcb[/:],^//bench[/:],^//test/unit[/:],^//test/integration[/:]
+coverage --instrumentation_filter=^//glcb[/:],^//bench[/:],^//demo[/:],^//test/unit[/:],^//test/integration[/:]
 
 # Machine-local settings (proxy registry, remote cache, ...). Not checked in.
 try-import %workspace%/user.bazelrc

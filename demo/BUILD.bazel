@@ -1,0 +1,15 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# Demos of glcb: pages that show what it does, with the problems they work
+# out on the CPU to hold a device to.
+
+# The problem of the race between Jacobi steps and conjugate gradient
+# iterations, worked out on the CPU: its charges, and the residual a
+# device's x is held against. GL-free: its suite is
+# //test/unit:race_problem_test.
+cc_library(
+    name = "race_problem",
+    hdrs = ["race_problem.h"],
+    visibility = ["//test/unit:__pkg__"],
+    deps = ["//bench:solve"],
+)
