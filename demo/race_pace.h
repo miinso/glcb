@@ -11,7 +11,9 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
+#include <iomanip>
+#include <ios>
+#include <sstream>
 #include <string>
 
 namespace race {
@@ -31,7 +33,8 @@ public:
     // Whether the frame at `now` (ms) starts the race again: the first frame,
     // and the first after a rest of kRestMs. A start resets the pace.
     bool startsAgain(double now) {
-        if (started_ && !(phase_ == Phase::Rest && now - restSince_ >= kRestMs)) return false;
+        const bool rested = phase_ == Phase::Rest && now - restSince_ >= kRestMs;
+        if (started_ && !rested) return false;
         *this = Pace{};
         started_ = true;
         return true;
@@ -94,29 +97,24 @@ struct Finish {
 // left to a thousandth of itself (a driver may fuse a square into its sum),
 // and the driver raised no error. Else what is wrong.
 inline std::string wrong(const Finish& f) {
-    char said[200];
-    if (f.glErrors != 0) {
-        std::snprintf(said, sizeof said, "the driver raised %u errors", unsigned(f.glErrors));
-    } else if (!(f.cg < 1e-2)) {
-        std::snprintf(said, sizeof said, "conjugate gradients left %.3e of b after %llu iterations, not less than a hundredth",
-                      f.cg, static_cast<unsigned long long>(f.iterations));
-    } else if (!(f.jacobi < 1.0)) {
-        std::snprintf(said, sizeof said, "Jacobi left %.3e of b after %llu steps: all of it", f.jacobi,
-                      static_cast<unsigned long long>(f.iterations));
-    } else if (!(f.jacobi > 100.0 * f.cg)) {
-        std::snprintf(said, sizeof said,
-                      "Jacobi left %.3e of b after %llu steps, not a hundred times what conjugate gradients left (%.3e)",
-                      f.jacobi, static_cast<unsigned long long>(f.iterations), f.cg);
-    } else if (!(std::fabs(f.cg - f.cgOnCpu) <= 1e-3 * f.cgOnCpu)) {
-        std::snprintf(said, sizeof said, "the device's residual of conjugate gradients is %.3e, the CPU's of their x %.3e",
-                      f.cg, f.cgOnCpu);
-    } else if (!(std::fabs(f.jacobi - f.jacobiOnCpu) <= 1e-3 * f.jacobiOnCpu)) {
-        std::snprintf(said, sizeof said, "the device's residual of Jacobi is %.3e, the CPU's of its x %.3e", f.jacobi,
-                      f.jacobiOnCpu);
-    } else {
-        return "";
-    }
-    return said;
+    const auto sci = [](double v) {  // as printf's %.3e writes it
+        std::ostringstream out;
+        out << std::scientific << std::setprecision(3) << v;
+        return out.str();
+    };
+    const std::string after = " of b after " + std::to_string(f.iterations);
+    if (f.glErrors != 0) return "errors the driver raised: " + std::to_string(f.glErrors);
+    if (!(f.cg < 1e-2))
+        return "conjugate gradients left " + sci(f.cg) + after + " iterations, not less than a hundredth";
+    if (!(f.jacobi < 1.0)) return "Jacobi left " + sci(f.jacobi) + after + " steps: all of it";
+    if (!(f.jacobi > 100.0 * f.cg))
+        return "Jacobi left " + sci(f.jacobi) + after + " steps, not more than a hundred times what conjugate gradients left (" +
+               sci(f.cg) + ")";
+    if (!(std::fabs(f.cg - f.cgOnCpu) <= 1e-3 * f.cgOnCpu))
+        return "the device's residual of conjugate gradients is " + sci(f.cg) + ", the CPU's of their x " + sci(f.cgOnCpu);
+    if (!(std::fabs(f.jacobi - f.jacobiOnCpu) <= 1e-3 * f.jacobiOnCpu))
+        return "the device's residual of Jacobi is " + sci(f.jacobi) + ", the CPU's of its x " + sci(f.jacobiOnCpu);
+    return "";
 }
 
 }  // namespace race

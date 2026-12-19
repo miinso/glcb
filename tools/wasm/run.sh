@@ -186,18 +186,22 @@ else
     status=1
 fi
 echo "demo/race.html?side=64&report: $race"
-# Scenario: a race page that holds a residual to the wrong x fails
-#   Given the race page told to hold each solver's residual to the other solver's x
+# Scenario: a race page that holds a residual to the other solver's x fails, on that residual
+#   Given the race page told to hold the residual of conjugate gradients to Jacobi's x, or Jacobi's to theirs
 #   When conjugate gradients get no further
-#   Then it reports FAIL, for the residual of conjugate gradients
-swapped="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=64&report&expect_swapped_x' | head -n 1 || true)"
-case "$swapped" in
-    "FAIL | the device's residual of conjugate gradients is "*)
-        echo "demo/race.html?side=64&report&expect_swapped_x: FAIL for the residual of conjugate gradients, as it must"
-        ;;
-    *)
-        echo "demo/race.html?side=64&report&expect_swapped_x: expected FAIL for the residual of conjugate gradients, got: $swapped"
-        status=1
-        ;;
-esac
+#   Then it reports FAIL, for the residual it was told to hold to the wrong x
+for wrong in "expect_jacobi_x_for_cg|conjugate gradients" "expect_cg_x_for_jacobi|Jacobi"; do
+    query="demo/race.html?side=64&report&${wrong%%|*}"
+    solver="${wrong#*|}"
+    said="$(node tools/wasm/page.js "$chrome" "$query" | head -n 1 || true)"
+    case "$said" in
+        "FAIL | the device's residual of $solver is "*)
+            echo "$query: FAIL for the residual of $solver, as it must"
+            ;;
+        *)
+            echo "$query: expected FAIL for the residual of $solver, got: $said"
+            status=1
+            ;;
+    esac
+done
 exit "$status"

@@ -46,6 +46,25 @@ TEST(RacePace, TheFirstFrameStartsTheRaceWithTwoStepsOfEach) {
     EXPECT_FALSE(pace.startsAgain(16.0));
 }
 
+// Scenario: a race that is running is not started again, however long it runs
+//   Given a race that started at 0 ms
+//   When a frame comes at 10000 ms while both solvers run, and another at 20000 ms while Jacobi runs alone
+//   Then neither starts it again
+TEST(RacePace, ARaceThatIsRunningIsNotStartedAgain) {
+    // Given
+    Pace pace;
+    pace.startsAgain(0.0);
+    // When
+    const bool whileBoth = pace.startsAgain(10000.0);
+    bothRun(pace, 0, 1000, [](uint64_t) { return 1e-6; });
+    ASSERT_EQ(pace.phase(), Phase::JacobiAlone);
+    const bool whileAlone = pace.startsAgain(20000.0);
+    // Then
+    EXPECT_FALSE(whileBoth);
+    EXPECT_FALSE(whileAlone);
+    EXPECT_EQ(pace.phase(), Phase::JacobiAlone);
+}
+
 // Scenario: conjugate gradients go on while their residual keeps falling
 //   Given a race that has started
 //   When the conjugate gradients' residual falls by a tenth every frame, for 200 frames
@@ -93,7 +112,7 @@ TEST(RacePace, ConjugateGradientsThatLoseNoTwentiethIn64IterationsGetNoFurther) 
 //   When frames take 10 ms, eleven of them
 //   Then its steps double each frame up to 1024, and stay there
 //   And when frames then take 40 ms its steps halve each frame down to 2, and stay there
-//   And frames of 20 ms change nothing
+//   And frames of 14 ms and of 30 ms, at either end, change nothing
 TEST(RacePace, JacobiAloneTakesAsManyStepsAsAFrameHasTimeFor) {
     // Given
     Pace pace;
@@ -109,12 +128,13 @@ TEST(RacePace, JacobiAloneTakesAsManyStepsAsAFrameHasTimeFor) {
         EXPECT_EQ(pace.jacobiSteps(), expected) << f;
     }
     EXPECT_EQ(pace.jacobiSteps(), 1024u);
-    pace.frameTook(20.0);
-    EXPECT_EQ(pace.jacobiSteps(), 1024u);
     for (int f = 0; f < 11; ++f) pace.frameTook(40.0);
     EXPECT_EQ(pace.jacobiSteps(), 2u);
-    pace.frameTook(20.0);
-    EXPECT_EQ(pace.jacobiSteps(), 2u);
+    for (int f = 0; f < 4; ++f) pace.frameTook(10.0);
+    pace.frameTook(14.0);
+    EXPECT_EQ(pace.jacobiSteps(), 32u);
+    pace.frameTook(30.0);
+    EXPECT_EQ(pace.jacobiSteps(), 32u);
 }
 
 // Scenario: while both run, the time of a frame does not change the steps
@@ -202,6 +222,24 @@ TEST(RacePace, ARestLastsFourSecondsThenTheRaceStartsAgain) {
     EXPECT_EQ(pace.phase(), Phase::Both);
 }
 
+// Scenario: a rest is timed from when it began, whatever the frames during it come to
+//   Given a race that came to rest at 1000 ms, Jacobi within twice the conjugate gradients' residual
+//   When a frame at 3000 ms comes to the same residuals
+//   Then the race is still at rest, and the frame at 5000 ms starts it again
+TEST(RacePace, ARestIsTimedFromWhenItBegan) {
+    // Given
+    Pace pace;
+    pace.startsAgain(0.0);
+    const uint64_t iterations = bothRun(pace, 0, 1000, [](uint64_t) { return 1e-6; });
+    pace.after(1000.0, 9000, 1e-6, iterations, 1e-6);
+    ASSERT_EQ(pace.phase(), Phase::Rest);
+    // When
+    pace.after(3000.0, 9000, 1e-6, iterations, 1e-6);
+    // Then
+    EXPECT_EQ(pace.phase(), Phase::Rest);
+    EXPECT_TRUE(pace.startsAgain(5000.0));
+}
+
 // A race that came out as it should: conjugate gradients at a millionth after
 // 300 iterations, Jacobi at a third, both residuals the CPU's of their x.
 Finish wellRun() {
@@ -231,24 +269,24 @@ TEST(RacePace, ARaceInWhichConjugateGradientsSolvedIsRight) {
 // Scenario: each way a race can come out wrong is said
 //   Given races that came out right but for one thing
 //   When each is judged
-//   Then what is wrong is said: errors of the driver, conjugate gradients that did not solve, Jacobi that did as well
-//     or did not move, and a residual of either that is not the CPU's of its x
+//   Then what is wrong is said: an error of the driver, conjugate gradients that did not solve, Jacobi only a
+//     hundred times behind or not moved, and a residual of either that is not the CPU's of its x
 TEST(RacePace, EachWayARaceCanComeOutWrongIsSaid) {
     // Given
     Finish errors = wellRun(), unsolved = wellRun(), close = wellRun(), stuck = wellRun(), cg = wellRun(),
            jacobi = wellRun();
-    errors.glErrors = 2;
+    errors.glErrors = 1;
     unsolved.cg = unsolved.cgOnCpu = 1e-2;
-    close.jacobi = close.jacobiOnCpu = 5e-5;
+    close.jacobi = close.jacobiOnCpu = 100.0 * close.cg;
     stuck.jacobi = stuck.jacobiOnCpu = 1.0;
     cg.cgOnCpu = 1.002e-6;
     jacobi.jacobiOnCpu = 0.2997;
     // When / Then
-    EXPECT_EQ(race::wrong(errors), "the driver raised 2 errors");
+    EXPECT_EQ(race::wrong(errors), "errors the driver raised: 1");
     EXPECT_EQ(race::wrong(unsolved),
               "conjugate gradients left 1.000e-02 of b after 300 iterations, not less than a hundredth");
-    EXPECT_EQ(race::wrong(close), "Jacobi left 5.000e-05 of b after 300 steps, not a hundred times what conjugate "
-                                  "gradients left (1.000e-06)");
+    EXPECT_EQ(race::wrong(close), "Jacobi left 1.000e-04 of b after 300 steps, not more than a hundred times what "
+                                  "conjugate gradients left (1.000e-06)");
     EXPECT_EQ(race::wrong(stuck), "Jacobi left 1.000e+00 of b after 300 steps: all of it");
     EXPECT_EQ(race::wrong(cg), "the device's residual of conjugate gradients is 1.000e-06, the CPU's of their x 1.002e-06");
     EXPECT_EQ(race::wrong(jacobi), "the device's residual of Jacobi is 3.000e-01, the CPU's of its x 2.997e-01");

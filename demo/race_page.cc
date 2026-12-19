@@ -5,8 +5,9 @@
 //
 // ?side=256 sets the grid. ?report judges the first race once conjugate
 // gradients get no further (race::wrong) and says so to tools/wasm/page.js;
-// ?report&expect_swapped_x holds each solver's residual to the other's x,
-// a judgement that has to fail.
+// ?report&expect_jacobi_x_for_cg holds the conjugate gradients' residual to
+// Jacobi's x, and ?report&expect_cg_x_for_jacobi Jacobi's to theirs:
+// judgements that have to fail, each on its own residual.
 #include "demo/race.h"
 #include "demo/race_pace.h"
 #include "demo/race_problem.h"
@@ -28,7 +29,7 @@ struct App {
     glcb::CommandBuffer cb{dev.caps().uboAlign};
     std::unique_ptr<race::Race> sim;
     race::Pace pace;
-    bool report = false, swapped = false, reported = false;
+    bool report = false, jacobiXForCg = false, cgXForJacobi = false, reported = false;
     double jacobi = 1.0, cg = 1.0;      // the residuals, of |b|
     double last = 0.0, saidAt = 0.0;
     double jacobiMs = 0.0, cgMs = 0.0;  // the GPU's time for a step of each, where the browser has a timer
@@ -65,8 +66,8 @@ void judge(App& app) {
     f.iterations = app.pace.cgDoneAt();
     f.jacobi = app.jacobi;
     f.cg = app.cg;
-    f.jacobiOnCpu = race::residualOf(b, app.swapped ? cgX : jacobiX, side, maxSide);
-    f.cgOnCpu = race::residualOf(b, app.swapped ? jacobiX : cgX, side, maxSide);
+    f.jacobiOnCpu = race::residualOf(b, app.cgXForJacobi ? cgX : jacobiX, side, maxSide);
+    f.cgOnCpu = race::residualOf(b, app.jacobiXForCg ? jacobiX : cgX, side, maxSide);
     while (glGetError() != GL_NO_ERROR) ++f.glErrors;
     const std::string why = race::wrong(f);
     char said[300];
@@ -176,7 +177,8 @@ int main() {
         return 1;
     }
     app.report = has("report");
-    app.swapped = has("expect_swapped_x");
+    app.jacobiXForCg = has("expect_jacobi_x_for_cg");
+    app.cgXForJacobi = has("expect_cg_x_for_jacobi");
     app.last = emscripten_get_now();
     emscripten_set_main_loop_arg(frame, &app, 0, true);
     return 0;
