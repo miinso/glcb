@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the targets tagged "wasm" with emcc and runs them: the tests under
-# node (bazel test --config=wasm //...), the smoke page and the benchmark page
-# in headless Chrome (software WebGL2). Prints one line per test and what each
+# node (bazel test --config=wasm //...), the smoke page, the benchmark page
+# and the race's page in headless Chrome (software WebGL2). Prints one line per test and what each
 # page reports; exits 0 if all of them pass, 1 otherwise.
 #
 #   tools/wasm/run.sh
@@ -174,4 +174,34 @@ case "$solves" in
         status=1
         ;;
 esac
+
+# Scenario: the race's page judges its first race
+#   Given the race page on a grid of 64 a side
+#   When conjugate gradients get no further
+#   Then it reports PASS: they solved the problem where Jacobi, in as many steps, had not, and each residual the
+#     device summed is the CPU's of the x read back
+if race="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=64&report')"; then
+    :
+else
+    status=1
+fi
+echo "demo/race.html?side=64&report: $race"
+# Scenario: a race page that holds a residual to the other solver's x fails, on that residual
+#   Given the race page told to hold the residual of conjugate gradients to Jacobi's x, or Jacobi's to theirs
+#   When conjugate gradients get no further
+#   Then it reports FAIL, for the residual it was told to hold to the wrong x
+for wrong in "expect_jacobi_x_for_cg|conjugate gradients" "expect_cg_x_for_jacobi|Jacobi"; do
+    query="demo/race.html?side=64&report&${wrong%%|*}"
+    solver="${wrong#*|}"
+    said="$(node tools/wasm/page.js "$chrome" "$query" | head -n 1 || true)"
+    case "$said" in
+        "FAIL | the device's residual of $solver is "*)
+            echo "$query: FAIL for the residual of $solver, as it must"
+            ;;
+        *)
+            echo "$query: expected FAIL for the residual of $solver, got: $said"
+            status=1
+            ;;
+    esac
+done
 exit "$status"

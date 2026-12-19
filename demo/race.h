@@ -198,7 +198,12 @@ public:
     Race& operator=(const Race&) = delete;
     Race(Race&&) = delete;
     Race& operator=(Race&&) = delete;
-    ~Race() { glDeleteVertexArrays(1, &noAttributes_); }
+    // The device may still hold the vertex array as bound, and the driver
+    // hands its name to the next one made.
+    ~Race() {
+        glDeleteVertexArrays(1, &noAttributes_);
+        dev_.invalidate();
+    }
 
     [[nodiscard]] bool ok() const { return ok_; }
     [[nodiscard]] const std::string& why() const { return why_; }

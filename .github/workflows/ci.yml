@@ -147,7 +147,8 @@ jobs:
         with:
           job: ${{ github.job }}
       # Builds every target tagged "wasm" with emcc, runs the unit suites in
-      # node and the smoke page and the benchmark page in headless Chrome.
+      # node and the smoke page, the benchmark page and the race's page in
+      # headless Chrome.
       - run: tools/wasm/run.sh
       - uses: actions/upload-artifact@v7
         with:
@@ -161,6 +162,12 @@ jobs:
           path: |
             bazel-bin/bench/dispatch_page.js
             bazel-bin/bench/dispatch_page.wasm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: race-page
+          path: |
+            bazel-bin/demo/race_page.js
+            bazel-bin/demo/race_page.wasm
 
   # Windows, with MSVC, on a hosted runner: every suite but two that are
   # Linux's and skipped (the one that starts the benchmark program through a
@@ -287,6 +294,10 @@ jobs:
         with:
           name: bench-page
           path: bazel-bin/bench
+      - uses: actions/download-artifact@v8
+        with:
+          name: race-page
+          path: bazel-bin/demo
       - uses: actions/setup-node@v7
         with:
           node-version: 24

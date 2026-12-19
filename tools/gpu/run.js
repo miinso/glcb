@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs the browser tier on the machine's own GPU: the renderer check, the mock
-// trace replay, the wasm smoke page and the benchmark page (whose table is the
-// only place a graphics card's times show), with hardware WebGL2, in every browser
+// trace replay, the wasm smoke page, the benchmark page (whose table is the
+// only place a graphics card's times show) and the race's page, with hardware WebGL2, in every browser
 // it finds: Chrome, Edge, Brave (one engine, three validators' worth of driver
 // workarounds apart) and Firefox (another engine and another validator).
 // Prints one line per browser and page. Exits 0 if no page failed and every
@@ -12,8 +12,9 @@
 // A page may answer SKIP when the browser lacks what it needs: the replay was
 // recorded with every extension, and Firefox has no WEBGL_multi_draw.
 //
-// Builds nothing. tools/replay/trace.js, bazel-bin/test/wasm/smoke.{js,wasm}
-// and bazel-bin/bench/dispatch_page.{js,wasm} must be there already: CI builds them on Linux and hands them over, and
+// Builds nothing. tools/replay/trace.js, bazel-bin/test/wasm/smoke.{js,wasm},
+// bazel-bin/bench/dispatch_page.{js,wasm} and bazel-bin/demo/race_page.{js,wasm}
+// must be there already: CI builds them on Linux and hands them over, and
 // tools/replay/run.sh and tools/wasm/run.sh leave them behind locally.
 const { spawnSync } = require('child_process');
 const fs = require('fs');
@@ -89,6 +90,8 @@ const PAGES = [
     { page: 'tools/replay/index.html', needs: ['tools/replay/trace.js'] },
     { page: 'test/wasm/smoke.html', needs: ['bazel-bin/test/wasm/smoke.js', 'bazel-bin/test/wasm/smoke.wasm'] },
     { page: 'bench/dispatch_page.html', needs: ['bazel-bin/bench/dispatch_page.js', 'bazel-bin/bench/dispatch_page.wasm'] },
+    // The race at the page's own grid, 256 a side, whose sums go in blocks of the texture.
+    { page: 'demo/race.html?report', needs: ['bazel-bin/demo/race_page.js', 'bazel-bin/demo/race_page.wasm'] },
 ];
 
 const found = browsers();

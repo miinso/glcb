@@ -193,6 +193,41 @@ TEST_F(RaceTest, ThePictureIsOneTriangleThatSamplesBothSolvers) {
     EXPECT_EQ(at<float>(bytes, 24), 16.0f);
 }
 
+// Scenario: a race that is gone leaves its vertex array's name to be bound again
+//   Given a race on a grid of 64 a side that drew its picture and is gone
+//   And a driver that hands the name of its deleted vertex array to the next race's
+//   When the next race draws its picture
+//   Then that vertex array is bound before the draw
+TEST_F(RaceTest, ARaceThatIsGoneLeavesItsVertexArraysNameToBeBoundAgain) {
+    // Given
+    glcb::Device dev;
+    glcb::PassDesc pass;
+    pass.width = 256;
+    pass.height = 128;
+    std::string bind;  // the binding of the first race's vertex array, the last before its draw
+    {
+        race::Race first(dev, 64);
+        ASSERT_TRUE(first.ok()) << first.why();
+        glcb::CommandBuffer cb(dev.caps().uboAlign);
+        const size_t drawn = g_log.size();
+        first.recordDraw(cb, 256, 128, 16.0f);
+        dev.submit(pass, cb);
+        for (size_t i = drawn; i < g_log.size(); ++i)
+            if (g_log[i].rfind("gl.bindVertexArray(V[", 0) == 0) bind = g_log[i];
+    }
+    ASSERT_NE(bind, "");
+    g_gl.nextVertexArray = GLuint(std::stoul(bind.substr(std::strlen("gl.bindVertexArray(V["))));
+    race::Race next(dev, 64);
+    ASSERT_TRUE(next.ok()) << next.why();
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const size_t from = g_log.size();
+    // When
+    next.recordDraw(cb, 256, 128, 16.0f);
+    dev.submit(pass, cb);
+    // Then
+    EXPECT_TRUE(gltest::inOrder({bind, js("gl.drawArrays", GL_TRIANGLES, 0, 3)}, from)) << trace(from);
+}
+
 // Scenario: a grid too coarse to hold a charge is refused
 //   Given a grid of 4 a side, in which no cell's middle is inside a disc
 //   When a race is asked for
@@ -242,7 +277,9 @@ TEST_F(RaceTest, AGridWhoseCells32BitsCannotCountIsRefused) {
     EXPECT_EQ(calls("gl.texStorage2D", from), 0) << trace(from);
 }
 
-// A piece of GLSL that only one of the race's shaders has, and the shader.
+// A piece of GLSL that only one of the race's shaders has, and the shader. A
+// kernel's body is a function named after the kernel: clear's statement is
+// also the first of start's.
 struct Refused {
     const char* source;
     const char* shader;
@@ -267,7 +304,7 @@ TEST_P(ARefusedShader, RefusesTheRace) {
 
 INSTANTIATE_TEST_SUITE_P(
     RaceTest, ARefusedShader,
-    ::testing::Values(Refused{"s.x = 0.0;", "clear"}, Refused{"s.r = s.b;", "start"},
+    ::testing::Values(Refused{"_clear(inout State s", "clear"}, Refused{"s.r = s.b;", "start"},
                       Refused{"s.left = s.b", "residual"}, Refused{"(s.b + l + r + d + u) * 0.25", "relax"},
                       Refused{"s.q = 4.0 * load_p(gid)", "apply"}, Refused{"float alpha", "advance"},
                       Refused{"float beta", "direct"}, Refused{"load_r(i) * load_r(i)", "r.r"},
