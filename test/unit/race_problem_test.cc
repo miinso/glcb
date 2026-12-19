@@ -108,6 +108,25 @@ TEST(RaceProblem, ADiscIsWhereItSaysItIs) {
     EXPECT_NEAR(y / cells, double(disc.y), 0.25 / side);
 }
 
+// Scenario: a cell on the edge of a disc is charged as two roundings place it, whatever the build fuses
+//   Given a grid of 365 a side, in which the middle of the cell in row 114, column 120 is inside the first disc
+//     when the squares of its distance are rounded before they are added, and outside it when one is not
+//   When the charges are laid out
+//   Then that cell carries the disc's charge, in a build that fuses a multiply and an add as in one that does not
+TEST(RaceProblem, ACellOnTheEdgeOfADiscIsChargedAsTwoRoundingsPlaceIt) {
+    // Given
+    const uint32_t side = 365, row = 114, col = 120;
+    const race::Charge disc = race::discs()[0];
+    const float dx = (float(col) + 0.5f) / float(side) - disc.x, dy = (float(row) + 0.5f) / float(side) - disc.y;
+    const float reach = disc.radius * disc.radius;
+    ASSERT_LT(bench::mulAdd(dx, dx, dy * dy), reach);
+    ASSERT_GE(std::fma(dy, dy, dx * dx), reach);
+    // When
+    const std::vector<float> b = charges(side);
+    // Then
+    EXPECT_EQ(b[size_t(row) * side + col], disc.value);
+}
+
 // Scenario: the charges keep their place and their share when the grid is finer
 //   Given grids of 64 and of 256 a side
 //   When the charges are laid out on both
@@ -301,7 +320,9 @@ std::vector<float> numbersAMillionApart(uint32_t n) {
 }
 
 // What is left after summing `parts` 64 at a time, in runs of the index,
-// until one is left.
+// until one is left. Written apart from glcb/reduce.h on purpose: the cases
+// below hold foldedSquares, which folds through it, to an order they state
+// themselves, and should fail if the window or the order changes.
 float foldedInRuns(std::vector<float> parts) {
     while (parts.size() > 1) {
         std::vector<float> next((parts.size() + 63) / 64, 0.0f);

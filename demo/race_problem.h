@@ -34,14 +34,17 @@ inline const std::array<Charge, 5>& discs() {
 }
 
 // The right-hand side on a grid of `side` by `side`: a disc's value in the
-// cells whose middle is inside it, zero in the others.
+// cells whose middle is inside it, zero in the others. The squares of the
+// distance are rounded before they are added, whatever the build fuses: on a
+// grid of 365 a side a cell is inside the first disc one way and outside the
+// other.
 inline std::vector<float> charges(uint32_t side) {
     std::vector<float> b(size_t(side) * side, 0.0f);
     for (uint32_t row = 0; row < side; ++row)
         for (uint32_t col = 0; col < side; ++col)
             for (const Charge& c : discs()) {
                 const float dx = (float(col) + 0.5f) / float(side) - c.x, dy = (float(row) + 0.5f) / float(side) - c.y;
-                if (dx * dx + dy * dy < c.radius * c.radius) b[size_t(row) * side + col] = c.value;
+                if (bench::mulAdd(dx, dx, dy * dy) < c.radius * c.radius) b[size_t(row) * side + col] = c.value;
             }
     return b;
 }
