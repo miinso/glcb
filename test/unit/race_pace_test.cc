@@ -109,10 +109,11 @@ TEST(RacePace, ConjugateGradientsThatLoseNoTwentiethIn64IterationsGetNoFurther) 
 
 // Scenario: Jacobi alone takes as many steps as a frame has time for
 //   Given a race in which Jacobi runs alone, at two steps a frame
-//   When frames take 10 ms, eleven of them
+//   When its steps and the read that waits for them take 2 ms, eleven frames running
 //   Then its steps double each frame up to 1024, and stay there
-//   And when frames then take 40 ms its steps halve each frame down to 2, and stay there
-//   And frames of 14 ms and of 30 ms, at either end, change nothing
+//   And when they then take 20 ms its steps halve each frame down to 2, and stay there
+//   And steps that take 4 ms or 10 ms, at either end, change nothing: a frame of a 60 Hz display
+//     is 16.7 ms however little its steps took, so what is timed is the steps
 TEST(RacePace, JacobiAloneTakesAsManyStepsAsAFrameHasTimeFor) {
     // Given
     Pace pace;
@@ -123,32 +124,32 @@ TEST(RacePace, JacobiAloneTakesAsManyStepsAsAFrameHasTimeFor) {
     // When / Then
     uint32_t expected = 2;
     for (int f = 0; f < 11; ++f) {
-        pace.frameTook(10.0);
+        pace.stepsTook(2.0);
         expected = expected < 1024 ? expected * 2 : expected;
         EXPECT_EQ(pace.jacobiSteps(), expected) << f;
     }
     EXPECT_EQ(pace.jacobiSteps(), 1024u);
-    for (int f = 0; f < 11; ++f) pace.frameTook(40.0);
+    for (int f = 0; f < 11; ++f) pace.stepsTook(20.0);
     EXPECT_EQ(pace.jacobiSteps(), 2u);
-    for (int f = 0; f < 4; ++f) pace.frameTook(10.0);
-    pace.frameTook(14.0);
+    for (int f = 0; f < 4; ++f) pace.stepsTook(2.0);
+    pace.stepsTook(4.0);
     EXPECT_EQ(pace.jacobiSteps(), 32u);
-    pace.frameTook(30.0);
+    pace.stepsTook(10.0);
     EXPECT_EQ(pace.jacobiSteps(), 32u);
 }
 
-// Scenario: while both run, the time of a frame does not change the steps
+// Scenario: while both run, the time their steps take does not change them
 //   Given a race in which both solvers run
-//   When frames take 1 ms and then 100 ms
+//   When their steps take 1 ms and then 100 ms
 //   Then Jacobi takes two steps a frame all the same
 TEST(RacePace, WhileBothRunTheTimeOfAFrameChangesNothing) {
     // Given
     Pace pace;
     pace.startsAgain(0.0);
     // When
-    pace.frameTook(1.0);
+    pace.stepsTook(1.0);
     const uint32_t fast = pace.jacobiSteps();
-    pace.frameTook(100.0);
+    pace.stepsTook(100.0);
     // Then
     EXPECT_EQ(fast, 2u);
     EXPECT_EQ(pace.jacobiSteps(), 2u);
@@ -204,7 +205,7 @@ TEST(RacePace, ARestLastsFourSecondsThenTheRaceStartsAgain) {
     Pace pace;
     pace.startsAgain(0.0);
     const uint64_t iterations = bothRun(pace, 0, 1000, [](uint64_t) { return 1e-6; });
-    for (int f = 0; f < 11; ++f) pace.frameTook(10.0);
+    for (int f = 0; f < 11; ++f) pace.stepsTook(2.0);
     ASSERT_EQ(pace.jacobiSteps(), 1024u);
     pace.after(1000.0, 9000, 1e-6, iterations, 1e-6);
     ASSERT_EQ(pace.phase(), Phase::Rest);

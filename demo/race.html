@@ -44,7 +44,9 @@
     if (!cg.length || cg[cg.length - 1][0] !== cgIterations) cg.push([cgIterations, cgLeft]);
     draw();
   }
+  let failed = false;  // a failure, once said, stays on the page
   function raceSays(left, right) {
+    if (failed) return;
     document.getElementById("jacobi").textContent = left;
     document.getElementById("cg").textContent = right;
   }
@@ -86,7 +88,10 @@
     const renderer = gl ? String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)) : "no WebGL2 context";
     document.title = verdict + " | " + canvas.width + "x" + canvas.height + " on " + renderer;
     report = document.title + (said ? "\n" + said : "");
-    if (!/^PASS/.test(verdict)) raceSays(verdict, "");
+    if (!/^PASS/.test(verdict)) {
+      raceSays(verdict, "");
+      failed = true;
+    }
   }
   window.onerror = (message) => raceReports("FAIL | " + message, "");
   window.onunhandledrejection = (event) => raceReports("FAIL | " + event.reason, "");

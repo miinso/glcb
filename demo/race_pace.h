@@ -4,7 +4,8 @@
 //
 // Both solvers start from zero and take two steps a frame until conjugate
 // gradients get no further: in 32-bit floats their residual stops falling.
-// Then Jacobi goes on alone, as many steps a frame as a frame has time for,
+// Then Jacobi goes on alone, as many steps a frame as a frame has time for
+// (timed by the steps themselves: a frame's own length is the display's),
 // until its residual is within twice theirs or it has taken 400 times the
 // steps. Then the race rests for four seconds and starts again.
 #pragma once
@@ -27,8 +28,8 @@ public:
     static constexpr uint32_t kMostSteps = 1024;   // Jacobi steps a frame: each has a block in the frame's uniforms
     static constexpr uint32_t kLongest = 400;      // Jacobi alone stops after this many times the iterations
     static constexpr double kRestMs = 4000.0;      // the end of a race stays on the page this long
-    static constexpr double kQuickMs = 14.0;       // a frame shorter than this has time for twice the steps
-    static constexpr double kSlowMs = 30.0;        // a frame longer than this, for half
+    static constexpr double kQuickMs = 4.0;        // steps quicker than this: twice as many fit a 60 Hz frame
+    static constexpr double kSlowMs = 10.0;        // steps slower than this: half as many
 
     // Whether the frame at `now` (ms) starts the race again: the first frame,
     // and the first after a rest of kRestMs. A start resets the pace.
@@ -48,9 +49,12 @@ public:
     // The iterations conjugate gradients took to get no further; 0 while they go on.
     [[nodiscard]] uint64_t cgDoneAt() const { return cgDoneAt_; }
 
-    // How long the frame before took. Jacobi alone takes twice the steps
-    // after a quick one and half after a slow one, between kSteps and kMostSteps.
-    void frameTook(double ms) {
+    // How long a frame's steps took, with the read of their residuals that
+    // waits for them. Not the time from one frame to the next: that is the
+    // display's, 16.7 ms at 60 Hz however little the steps took. Jacobi alone
+    // takes twice the steps after quick ones and half after slow ones,
+    // between kSteps and kMostSteps.
+    void stepsTook(double ms) {
         if (phase_ != Phase::JacobiAlone) return;
         if (ms < kQuickMs && jacobiSteps_ < kMostSteps) jacobiSteps_ *= 2;
         else if (ms > kSlowMs && jacobiSteps_ > kSteps) jacobiSteps_ /= 2;

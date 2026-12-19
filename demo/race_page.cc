@@ -31,7 +31,7 @@ struct App {
     race::Pace pace;
     bool report = false, jacobiXForCg = false, cgXForJacobi = false, reported = false;
     double jacobi = 1.0, cg = 1.0;      // the residuals, of |b|
-    double last = 0.0, saidAt = 0.0;
+    double saidAt = 0.0;
     double jacobiMs = 0.0, cgMs = 0.0;  // the GPU's time for a step of each, where the browser has a timer
 };
 
@@ -86,8 +86,6 @@ void frame(void* arg) {
     int width = 0, height = 0;
     emscripten_get_canvas_element_size("#canvas", &width, &height);
     const double now = emscripten_get_now();
-    pace.frameTook(now - app.last);
-    app.last = now;
 
     glcb::PassDesc compute;
     compute.raster = false;
@@ -118,6 +116,7 @@ void frame(void* arg) {
         app.jacobi = sim.residual(0);
         app.cg = sim.residual(1);
         app.dev.invalidate();  // the reads bound things of their own
+        pace.stepsTook(emscripten_get_now() - now);  // the reads waited for the steps
         EM_ASM({ racePoint($0, $1, $2, $3); }, double(sim.jacobiSteps()), app.jacobi, double(sim.cgIterations()), app.cg);
         pace.after(now, sim.jacobiSteps(), app.jacobi, sim.cgIterations(), app.cg);
         if (app.report && !app.reported && pace.cgDoneAt() != 0) {
@@ -179,7 +178,6 @@ int main() {
     app.report = has("report");
     app.jacobiXForCg = has("expect_jacobi_x_for_cg");
     app.cgXForJacobi = has("expect_cg_x_for_jacobi");
-    app.last = emscripten_get_now();
     emscripten_set_main_loop_arg(frame, &app, 0, true);
     return 0;
 }
