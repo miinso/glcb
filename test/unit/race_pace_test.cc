@@ -253,13 +253,15 @@ Finish wellRun() {
 
 // Scenario: a race in which conjugate gradients solved the problem and Jacobi did not is judged right
 //   Given a race that ended with conjugate gradients at a millionth of b and Jacobi at a third, after 300 steps of each
-//   And residuals that are the CPU's of the x read back to a ten-thousandth
+//   And residuals the CPU's of the x read back: the conjugate gradients' to nine thousandths, as at the floor of
+//     32-bit floats a driver that orders the stencil's subtractions otherwise leaves it, and Jacobi's to a
+//     ten-thousandth
 //   When it is judged
 //   Then nothing is wrong with it
 TEST(RacePace, ARaceInWhichConjugateGradientsSolvedIsRight) {
     // Given
     Finish f = wellRun();
-    f.cgOnCpu = 1.0001e-6;
+    f.cgOnCpu = 1.009e-6;
     f.jacobiOnCpu = 0.29997;
     // When
     const std::string said = race::wrong(f);
@@ -271,7 +273,8 @@ TEST(RacePace, ARaceInWhichConjugateGradientsSolvedIsRight) {
 //   Given races that came out right but for one thing
 //   When each is judged
 //   Then what is wrong is said: an error of the driver, conjugate gradients that did not solve, Jacobi only a
-//     hundred times behind or not moved, and a residual of either that is not the CPU's of its x
+//     hundred times behind or not moved, the conjugate gradients' residual more than a hundredth off the CPU's of
+//     their x, and Jacobi's more than a thousandth off its
 TEST(RacePace, EachWayARaceCanComeOutWrongIsSaid) {
     // Given
     Finish errors = wellRun(), unsolved = wellRun(), close = wellRun(), stuck = wellRun(), cg = wellRun(),
@@ -280,7 +283,7 @@ TEST(RacePace, EachWayARaceCanComeOutWrongIsSaid) {
     unsolved.cg = unsolved.cgOnCpu = 1e-2;
     close.jacobi = close.jacobiOnCpu = 100.0 * close.cg;
     stuck.jacobi = stuck.jacobiOnCpu = 1.0;
-    cg.cgOnCpu = 1.002e-6;
+    cg.cgOnCpu = 1.011e-6;
     jacobi.jacobiOnCpu = 0.2997;
     // When / Then
     EXPECT_EQ(race::wrong(errors), "errors the driver raised: 1");
@@ -289,7 +292,7 @@ TEST(RacePace, EachWayARaceCanComeOutWrongIsSaid) {
     EXPECT_EQ(race::wrong(close), "Jacobi left 1.000e-04 of b after 300 steps, not more than a hundred times what "
                                   "conjugate gradients left (1.000e-06)");
     EXPECT_EQ(race::wrong(stuck), "Jacobi left 1.000e+00 of b after 300 steps: all of it");
-    EXPECT_EQ(race::wrong(cg), "the device's residual of conjugate gradients is 1.000e-06, the CPU's of their x 1.002e-06");
+    EXPECT_EQ(race::wrong(cg), "the device's residual of conjugate gradients is 1.000e-06, the CPU's of their x 1.011e-06");
     EXPECT_EQ(race::wrong(jacobi), "the device's residual of Jacobi is 3.000e-01, the CPU's of its x 2.997e-01");
 }
 

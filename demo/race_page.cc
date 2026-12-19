@@ -33,6 +33,7 @@ struct App {
     double jacobi = 1.0, cg = 1.0;      // the residuals, of |b|
     double saidAt = 0.0;
     double jacobiMs = 0.0, cgMs = 0.0;  // the GPU's time for a step of each, where the browser has a timer
+    uint32_t lastSteps = 0, sameSteps = 0;  // Jacobi's steps a frame, and the frames since they last changed
 };
 
 bool has(const char* word) {
@@ -101,7 +102,12 @@ void frame(void* arg) {
         app.cb.reset();
         sim.recordJacobi(app.cb, steps);
         app.dev.submit(compute, app.cb);
-        if (app.dev.gpuMs(0) > 0.0) app.jacobiMs = app.dev.gpuMs(0) / steps;
+        // Device::gpuMs is of a frame a few before (its ring holds four
+        // queries): it is divided by this frame's steps only once they have
+        // held for twice that.
+        app.sameSteps = steps == app.lastSteps ? app.sameSteps + 1 : 0;
+        app.lastSteps = steps;
+        if (app.sameSteps >= 8 && app.dev.gpuMs(0) > 0.0) app.jacobiMs = app.dev.gpuMs(0) / steps;
         if (iterations) {
             compute.timer = 1;
             app.cb.reset();
@@ -135,10 +141,11 @@ void frame(void* arg) {
 
     if (now - app.saidAt < 250.0) return;
     app.saidAt = now;
-    char jacobi[300], cg[300], timed[80] = "";
+    char jacobi[300], cg[300], timed[80] = "", rate[40] = "resting";
     if (app.jacobiMs > 0.0) std::snprintf(timed, sizeof timed, "\n%.3f ms of GPU a step", app.jacobiMs);
-    std::snprintf(jacobi, sizeof jacobi, "Jacobi\n%llu steps, %u a frame\nresidual %.2e of |b|%s",
-                  static_cast<unsigned long long>(sim.jacobiSteps()), unsigned(pace.jacobiSteps()), app.jacobi, timed);
+    if (pace.phase() != race::Phase::Rest) std::snprintf(rate, sizeof rate, "%u a frame", unsigned(pace.jacobiSteps()));
+    std::snprintf(jacobi, sizeof jacobi, "Jacobi\n%llu steps, %s\nresidual %.2e of |b|%s",
+                  static_cast<unsigned long long>(sim.jacobiSteps()), rate, app.jacobi, timed);
     timed[0] = 0;
     if (app.cgMs > 0.0) std::snprintf(timed, sizeof timed, "\n%.3f ms of GPU an iteration", app.cgMs);
     std::snprintf(cg, sizeof cg, "conjugate gradients\n%llu iterations%s\nresidual %.2e of |b|%s",

@@ -97,9 +97,15 @@ struct Finish {
 // Empty if the race came out as it should: conjugate gradients solved the
 // problem to a hundredth (in 32-bit floats a grid of 256 a side gets no
 // further than about 5e-4), Jacobi in as many steps moved but stayed a
-// hundred times further, each residual the device summed is the CPU's of the x it
-// left to a thousandth of itself (a driver may fuse a square into its sum),
-// and the driver raised no error. Else what is wrong.
+// hundred times further, each residual the device summed is the CPU's of the
+// x it left, and the driver raised no error. Else what is wrong.
+//
+// The residuals are compared to a hundredth of the conjugate gradients' and
+// a thousandth of Jacobi's. Where conjugate gradients get no further, their
+// residual is the rounding of b - A x itself: on a grid of 256 a side,
+// another order of the stencil's four subtractions moves it by up to 1.05e-3
+// (Metal's moved it by 9.8e-4), where a fused square in the sum moves it by
+// nothing a float shows. Jacobi's, far above that floor, moves by far less.
 inline std::string wrong(const Finish& f) {
     const auto sci = [](double v) {  // as printf's %.3e writes it
         std::ostringstream out;
@@ -114,7 +120,7 @@ inline std::string wrong(const Finish& f) {
     if (!(f.jacobi > 100.0 * f.cg))
         return "Jacobi left " + sci(f.jacobi) + after + " steps, not more than a hundred times what conjugate gradients left (" +
                sci(f.cg) + ")";
-    if (!(std::fabs(f.cg - f.cgOnCpu) <= 1e-3 * f.cgOnCpu))
+    if (!(std::fabs(f.cg - f.cgOnCpu) <= 1e-2 * f.cgOnCpu))
         return "the device's residual of conjugate gradients is " + sci(f.cg) + ", the CPU's of their x " + sci(f.cgOnCpu);
     if (!(std::fabs(f.jacobi - f.jacobiOnCpu) <= 1e-3 * f.jacobiOnCpu))
         return "the device's residual of Jacobi is " + sci(f.jacobi) + ", the CPU's of its x " + sci(f.jacobiOnCpu);

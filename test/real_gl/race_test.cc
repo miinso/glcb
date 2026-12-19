@@ -5,7 +5,8 @@
 // The residuals are held to the CPU's bits: that says the device folded the
 // squares in the CPU's order. A driver may fuse a product into the sum after
 // it; this tier's do not (//bench:solvers_test holds them to it, window by
-// window), and the race's page judges a graphics card's within a thousandth.
+// window), and the race's page judges a graphics card's within a hundredth or
+// a thousandth (race::wrong in demo/race_pace.h says which and why).
 #include "bench/solve.h"
 #include "demo/race.h"
 #include "demo/race_problem.h"
