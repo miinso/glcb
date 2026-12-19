@@ -6,7 +6,7 @@
 //   - an iteration of conjugate gradients that never leaves the device: its
 //     dot products are reduced there, and alpha and beta are gathered by the
 //     next kernel from where the reductions end;
-//   - a kernel and a reduction of this page's own on the same arrays: the
+//   - a kernel and a reduction of the demo's own on the same arrays: the
 //     residual b - A x of both, summed to one element each, the only two
 //     numbers a frame reads back;
 //   - a draw that samples the arrays' textures where the solvers left them.
@@ -19,11 +19,15 @@
 // until the device itself goes: a page makes one race and restarts it.
 #pragma once
 
+#include "bench/solve.h"
 #include "bench/solvers.h"
 #include "bench/stories.h"
 #include "demo/race_problem.h"
 #include "glcb/glcb.h"
 #include "glcb/kernel.h"
+#include "glcb/program_desc.h"
+
+#include <GLES3/gl3.h>
 
 #include <cassert>
 #include <cmath>
@@ -122,8 +126,8 @@ public:
         b_ = array(rhs.data());
         if (!b_) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
 
-        // The benchmark's kernels, and three of this page's: the two starts
-        // and the residual.
+        // The benchmark's kernels, and three of the demo's own: the two
+        // starts and the residual.
         Kernel clear;
         clear.name = "clear";
         clear.out = {{"x", f32}};
@@ -192,6 +196,8 @@ public:
     }
     Race(const Race&) = delete;
     Race& operator=(const Race&) = delete;
+    Race(Race&&) = delete;
+    Race& operator=(Race&&) = delete;
     ~Race() { glDeleteVertexArrays(1, &noAttributes_); }
 
     [[nodiscard]] bool ok() const { return ok_; }

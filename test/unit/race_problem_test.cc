@@ -110,7 +110,7 @@ TEST(RaceProblem, ADiscIsWhereItSaysItIs) {
 
 // Scenario: a cell on the edge of a disc is charged as two roundings place it, whatever the build fuses
 //   Given a grid of 365 a side, in which the middle of the cell in row 114, column 120 is inside the first disc
-//     when the squares of its distance are rounded before they are added, and outside it when one is not
+//     when both squares of its distance are rounded before they are added, and outside it when one is not
 //   When the charges are laid out
 //   Then that cell carries the disc's charge, in a build that fuses a multiply and an add as in one that does not
 TEST(RaceProblem, ACellOnTheEdgeOfADiscIsChargedAsTwoRoundingsPlaceIt) {
@@ -119,8 +119,9 @@ TEST(RaceProblem, ACellOnTheEdgeOfADiscIsChargedAsTwoRoundingsPlaceIt) {
     const race::Charge disc = race::discs()[0];
     const float dx = (float(col) + 0.5f) / float(side) - disc.x, dy = (float(row) + 0.5f) / float(side) - disc.y;
     const float reach = disc.radius * disc.radius;
-    ASSERT_LT(bench::mulAdd(dx, dx, dy * dy), reach);
-    ASSERT_GE(std::fma(dy, dy, dx * dx), reach);
+    volatile float across = dx * dx, up = dy * dy;  // each rounded, as a volatile has to hold them
+    ASSERT_LT(across + up, reach);
+    ASSERT_GE(std::fma(dy, dy, across), reach);
     // When
     const std::vector<float> b = charges(side);
     // Then

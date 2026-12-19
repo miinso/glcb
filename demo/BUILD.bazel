@@ -29,9 +29,11 @@ cc_library(
     ],
     deps = [
         ":race_problem",
+        "//bench:solve",
         "//bench:solvers",
         "//bench:stories",
         "//glcb",
         "//glcb:kernel",
+        "//glcb:program_desc",
     ],
 )

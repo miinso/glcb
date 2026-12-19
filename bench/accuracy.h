@@ -110,7 +110,9 @@ inline Accuracy compareToLargest(const float* got, const float* want, size_t n, 
 // goes through a volatile, which has to hold the rounded float, so that no
 // compiler flag can fuse the two operations into one rounding here. Writing
 // it through doubles did not do: GCC with -mfma reads that as x * a + b in
-// floats again and emits one fused instruction.
+// floats again and emits one fused instruction. Only its own product: b is
+// what the caller computed, and where that is a product GCC fuses it with
+// this addition once mulAdd is inlined.
 inline float mulAdd(float x, float a, float b) {
     volatile float product = x * a;
     return product + b;
