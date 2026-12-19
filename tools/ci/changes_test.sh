@@ -74,6 +74,14 @@ expect "the real driver's tier" true true test/real_gl/headless.h
 #   But the benchmark program is the one it was
 expect "the smoke page" true false test/wasm/smoke.cc tools/wasm/page.js
 
+# Scenario: a change to a demo
+#   Given a pull request that changes a header of a demo and its unit suite
+#   When its files are classified
+#   Then the jobs build and test
+#   But the benchmark program reaches no demo: the card would time what it
+#     timed before
+expect "a demo" true false demo/race_problem.h test/unit/race_problem_test.cc
+
 # Scenario: a file nobody has classified
 #   Given a pull request that changes a file in a directory that is new
 #   When its files are classified

@@ -26,7 +26,7 @@ while IFS= read -r file || [ -n "$file" ]; do
     case "$file" in
         *.md | docs/*) ;;
         .github/workflows/review.yml) ;;
-        test/unit/* | test/integration/* | test/mock_gl/* | test/wasm/*) ;;
+        test/unit/* | test/integration/* | test/mock_gl/* | test/wasm/* | demo/*) ;;
         tools/replay/* | tools/wasm/* | tools/gpu/* | tools/cloud/* | tools/ci/*) ;;
         tools/coverage.py | tools/tidy.py | tools/compile_commands.py | .clang-tidy) ;;
         *) native=true ;;

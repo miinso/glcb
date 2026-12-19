@@ -95,6 +95,7 @@ glcb builds with Bazel. `.bazelversion` names the release.
 | `test/real_gl/` | The same library on headless ANGLE with WebGL validation on |
 | `test/wasm/` | The library built by emcc, and its smoke page |
 | `bench/` | The benchmark program and the benchmark page, one workload for both |
+| `demo/` | Demos of the library, and the problems they work out on the CPU |
 | `tools/replay/` | Replays the mock's log in a browser to prove the calls are legal WebGL2 |
 | `tools/gpu/` | Runs the replay and the pages on a graphics card |
 | `tools/wasm/` | The rule that runs an emcc program under node, and the page runner |
