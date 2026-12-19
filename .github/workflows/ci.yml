@@ -315,34 +315,37 @@ jobs:
       # of what an earlier run left in it: where the download fails, there
       # is no program of another commit to time.
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - id: program
+        uses: actions/download-artifact@v8
         with:
           name: bench-windows
           path: bench-windows
       # GLES 3.0 on ANGLE over Direct3D 11, no browser between: the table in
-      # this step's log is what a dispatch costs on this card natively.
+      # this step's log is what a dispatch costs on this card natively. Each
+      # step after it runs where one before it failed, but not where there is
+      # no program: a download that failed is the one error in the log.
       - name: The benchmark program on this machine's GPU
         run: ./bench-windows/dispatch_bench.exe
       # The same program with ANGLE on the card's own OpenGL driver: what the
       # backend costs or saves on one card. Fails on a wrong result, and if
       # that backend does not start.
       - name: The benchmark program on this machine's OpenGL driver
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl
       # Grids of 4096 and 8192 a side, which only a graphics card takes in
       # seconds, with every device held to textures of 8192 a side: the rows
       # an array has in the contexts that allow no more.
       - name: The large grids, in textures of 8192 a side
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
         run: ./bench-windows/dispatch_bench.exe --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       - name: The large grids on this machine's OpenGL driver
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
         run: ./bench-windows/dispatch_bench.exe --angle_backend=gl --large --texture_side=8192 "--benchmark_filter=grid/(repeat|dispatches)/n:(16777216|67108864)/"
       # What the CPU beside the card does at its best: the rows Eigen takes,
       # from the build with AVX2 and OpenMP. The two tables above have them on
       # one thread with SSE2.
       - name: The rows Eigen takes, with AVX2 and OpenMP
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.program.outcome == 'success' }}
         run: ./bench-windows/dispatch_bench_cpu_best.exe --benchmark_filter=eigen
 
   # The one check a branch rule needs: it passes when no job on a hosted

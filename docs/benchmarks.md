@@ -116,7 +116,7 @@ Two tools say why (`rounding.h`).
 
 The counted stories start every element from a number of its own, in no pattern. What an array holds decides the rate at which a graphics card moves it.
 
-The Radeon of CI's `gpu` job took these times over a step of a million elements in textures.
+The Radeon took these times natively, over a step of a million elements in textures. They came from the `gpu` job, when it still ran the benchmark program; the `gpu-native` job runs it now.
 
 | The elements start as | A step |
 | --- | --- |
@@ -248,6 +248,7 @@ The `gpu-native` job runs what the `windows` job built, on the runner's graphics
 
 - It runs the program once on Direct3D 11.
 - It runs the program once with `--angle_backend=gl`, on the card's OpenGL driver.
+- It runs the grids of 4096 and 8192 a side (`--large`), with textures held to 8192 a side, on each of those two.
 - It runs Eigen's rows once more from the build with AVX2 and OpenMP.
 
 The logs of those steps hold a card's native times: GLES 3.0 on ANGLE, with no browser between.
