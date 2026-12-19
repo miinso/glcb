@@ -68,3 +68,18 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+# The race demo's device side: what it draws and moves, and when it is
+# refused. Its numbers are judged in //test/real_gl:race_test.
+cc_test(
+    name = "race_test",
+    size = "small",
+    srcs = ["race_test.cc"],
+    copts = WARNINGS,
+    tags = ["integration"],
+    deps = [
+        "//demo:race",
+        "//test:gl_test",
+        "@googletest//:gtest_main",
+    ],
+)
