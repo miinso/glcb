@@ -160,9 +160,17 @@ inline std::vector<float> leftOver(const std::vector<float>& b, const std::vecto
 }
 
 // b - A x in vacuum, each cell as the demo's kernel works it out:
-// b - ((((4 x - left) - right) - below) - above).
+// b - ((((4 x - left) - right) - below) - above). The bits of the stencil of
+// vacuum, with no stencil made: a product by 4 or by 1 is exact.
 inline std::vector<float> leftOver(const std::vector<float>& b, const std::vector<float>& x, uint32_t side) {
-    return leftOver(b, x, stencil(side, Medium::Vacuum));
+    assert(b.size() == size_t(side) * side && x.size() == b.size() &&
+           "the right-hand side and x have an element for every cell");
+    std::vector<float> left(b.size());
+    for (uint32_t i = 0; i < left.size(); ++i) {
+        const bench::detail::Neighbours around = bench::detail::neighbours(x, side, i);
+        left[i] = b[i] - (4.0f * x[i] - around.l - around.r - around.d - around.u);
+    }
+    return left;
 }
 
 // The sum of the squares of v as the device's reduction leaves it on a
@@ -180,16 +188,25 @@ inline double normOf(const std::vector<float>& b) {
     return std::sqrt(sum);
 }
 
-// How much of b is left: |b - A x| / |b|, the first as the device sums it.
-inline double residualOf(const std::vector<float>& b, const std::vector<float>& x, const Stencil& a, uint32_t maxSide) {
+namespace detail {
+
+// |left| / |b|, the first as the device sums it.
+inline double residualOf(const std::vector<float>& b, const std::vector<float>& left, uint32_t maxSide) {
     const double size = normOf(b);
     assert(size > 0.0 && "a residual is measured against a right-hand side");
-    return std::sqrt(double(foldedSquares(leftOver(b, x, a), maxSide))) / size;
+    return std::sqrt(double(foldedSquares(left, maxSide))) / size;
 }
 
-// The same in vacuum.
+}  // namespace detail
+
+// How much of b is left: |b - A x| / |b|, the first as the device sums it.
+inline double residualOf(const std::vector<float>& b, const std::vector<float>& x, const Stencil& a, uint32_t maxSide) {
+    return detail::residualOf(b, leftOver(b, x, a), maxSide);
+}
+
+// The same in vacuum, with no stencil made.
 inline double residualOf(const std::vector<float>& b, const std::vector<float>& x, uint32_t side, uint32_t maxSide) {
-    return residualOf(b, x, stencil(side, Medium::Vacuum), maxSide);
+    return detail::residualOf(b, leftOver(b, x, side), maxSide);
 }
 
 // x after `steps` Jacobi steps from zero, as the device's kernel takes a

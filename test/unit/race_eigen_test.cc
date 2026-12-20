@@ -3,7 +3,6 @@
 // gradients on it, with its default preconditioner (Jacobi's) or with none
 #include "demo/race_eigen.h"
 
-#include "bench/accuracy.h"
 #include "bench/solve.h"
 #include "demo/race_problem.h"
 

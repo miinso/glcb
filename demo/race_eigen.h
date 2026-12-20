@@ -25,13 +25,14 @@ namespace eigen {
 using Matrix = Eigen::SparseMatrix<float, Eigen::RowMajor>;
 using Vector = Eigen::VectorXf;
 
-// How far Eigen's x may be from the race's after a solve, in ulps of the
-// largest element of x (bench::compareToLargest). On grids of 16 to 256 a
-// side, after 16 to 100 iterations, Jacobi-preconditioned x stays within 65
-// ulps. With no preconditioner, across the slab, A is worse conditioned and
-// the order of the sums tells more: up to 4152 ulps at 64 a side after 100
-// iterations. The suite's grid of 32 a side after 40 iterations is 4 and 159
-// ulps away, where an iteration more or fewer is 11498 or more.
+// How far Eigen's x may be from the race's on the suite's grid, 32 a side
+// across the slab, after 40 iterations, in ulps of the largest element of x
+// (bench::compareToLargest): it is 4 ulps away with Jacobi's preconditioner
+// and 159 with none, where an iteration more or fewer is 11498 or more. It
+// holds there only. On grids of 16 to 256 a side, after 16 to 100
+// iterations, Jacobi-preconditioned x stays within 65 ulps; with no
+// preconditioner, across the slab, A is worse conditioned and the order of
+// the sums tells more: 4152 ulps at 64 a side after 100 iterations.
 constexpr uint32_t kAllowed = 1024;
 
 // A of a stencil: the diagonal, and minus the face to each neighbour inside
