@@ -1,6 +1,7 @@
 // Unit: demo/race_problem.h, the problem the race demo solves, worked out on
-// the CPU: the charges that are its right-hand side, and the residual
-// b - A x a device's x is held against
+// the CPU: the charges that are its right-hand side, the medium round them
+// and the A it makes, the residual b - A x a device's x is held against, and
+// the solvers' x in the order the device takes them
 #include "demo/race_problem.h"
 
 #include <gtest/gtest.h>
@@ -14,6 +15,15 @@ namespace {
 
 using race::charges;
 using race::leftOver;
+using race::Medium;
+using race::Preconditioner;
+using race::Stencil;
+
+// a * b rounded to a float, whatever the build fuses into what follows.
+float product(float a, float b) {
+    const volatile float p = a * b;
+    return p;
+}
 
 constexpr uint32_t kSide = 16384;  // texels a side of the textures of a context such as the Radeon's
 
@@ -421,7 +431,275 @@ TEST(RaceProblem, TheResidualSumsItsSquaresAsTheDeviceDoes) {
     EXPECT_NE(small, large);
 }
 
+// Scenario: in vacuum every cell has a permittivity of 1
+//   Given a grid of 64 a side
+//   When the permittivity of vacuum is laid out
+//   Then there is an element for every cell, and each is 1
+TEST(RaceProblem, InVacuumEveryCellHasAPermittivityOfOne) {
+    // Given
+    const uint32_t side = 64;
+    // When
+    const std::vector<float> e = race::permittivity(side, Medium::Vacuum);
+    // Then
+    EXPECT_EQ(e, std::vector<float>(side * side, 1.0f));
+}
+
+// Scenario: a slab of water crosses the grid through its middle
+//   Given a grid of 64 a side
+//   When the permittivity of the slab is laid out
+//   Then the 10 rows whose middles are between 0.42 and 0.58 of the side are water, 80, from edge to edge
+//   And every other cell is 1
+TEST(RaceProblem, ASlabOfWaterCrossesTheGridThroughItsMiddle) {
+    // Given
+    const uint32_t side = 64;
+    // When
+    const std::vector<float> e = race::permittivity(side, Medium::Slab);
+    // Then
+    ASSERT_EQ(e.size(), size_t(side) * side);
+    EXPECT_EQ(race::kWater, 80.0f);
+    for (uint32_t row = 0; row < side; ++row)
+        for (uint32_t col = 0; col < side; ++col)
+            EXPECT_EQ(e[size_t(row) * side + col], row >= 27 && row <= 36 ? 80.0f : 1.0f) << row << ", " << col;
+}
+
+// Scenario: the slab holds the middle charge and no other
+//   Given a grid of 256 a side, its charges and the slab
+//   When the charged cells inside the water are looked at
+//   Then all of them are -1, the middle disc's, and there are as many as that disc has cells
+TEST(RaceProblem, TheSlabHoldsTheMiddleChargeAndNoOther) {
+    // Given
+    const uint32_t side = 256;
+    const std::vector<float> b = charges(side), e = race::permittivity(side, Medium::Slab);
+    // When
+    size_t inWater = 0, outside = 0;
+    for (size_t i = 0; i < b.size(); ++i) {
+        if (b[i] == 0.0f) continue;
+        if (e[i] == race::kWater) {
+            EXPECT_EQ(b[i], -1.0f) << i;
+            ++inWater;
+        } else {
+            ++outside;
+        }
+    }
+    // Then: the middle disc's radius is 0.026 of the side, about 6.7 cells: some 140 cells
+    const double area = 3.14159265 * 0.026 * 0.026 * side * side;
+    EXPECT_NEAR(double(inWater), area, area / 10.0);
+    EXPECT_GT(outside, 4 * inWater);
+}
+
+// Scenario: a face between two cells is the harmonic mean of their permittivities, and beyond the edge the cell's own
+//   Given a grid of 3 a side whose middle cell is water, the cell right of it 5 and every other cell 1
+//   When A's stencil is made of it
+//   Then the middle cell's faces to the left, below and above are 2 * 80 * 1 / 81 and to the right 2 * 80 * 5 / 85,
+//     each worked out in doubles and rounded once
+//   And a corner cell's faces are all 1: two to cells of 1, two beyond the edge, where its own is 1
+//   And the faces are four a cell, to the left, right, below and above
+TEST(RaceProblem, AFaceIsTheHarmonicMeanOfTheTwoCellsAndBeyondTheEdgeTheCellsOwn) {
+    // Given
+    const uint32_t side = 3;
+    std::vector<float> e(9, 1.0f);
+    e[4] = 80.0f;
+    e[5] = 5.0f;
+    // When
+    const Stencil a = race::stencil(side, e);
+    // Then
+    ASSERT_EQ(a.side, side);
+    ASSERT_EQ(a.faces.size(), 36u);
+    const float toWater = float(2.0 * 80.0 / 81.0), toFive = float(2.0 * 80.0 * 5.0 / 85.0);
+    EXPECT_EQ(race::face(80.0f, 1.0f), toWater);
+    EXPECT_EQ(race::face(80.0f, 5.0f), toFive);
+    EXPECT_EQ(a.faces[4 * 4 + 0], toWater);
+    EXPECT_EQ(a.faces[4 * 4 + 1], toFive);
+    EXPECT_EQ(a.faces[4 * 4 + 2], toWater);
+    EXPECT_EQ(a.faces[4 * 4 + 3], toWater);
+    for (int f = 0; f < 4; ++f) EXPECT_EQ(a.faces[f], 1.0f) << f;
+    EXPECT_EQ(a.faces[4 * 3 + 1], toWater);  // the cell left of the water, to its right
+    EXPECT_EQ(a.faces[4 * 5 + 0], toFive);   // the cell of 5, to its left
+    EXPECT_EQ(a.faces[4 * 5 + 1], 5.0f);     // and beyond the edge
+}
+
+// Scenario: the diagonal is the four faces added in their order, and Jacobi's preconditioner is one over it
+//   Given a grid of 3 a side whose middle cell and the one left of it are 3e7, and the three other neighbours 0.5,
+//     so that the middle's faces are 3e7 to the left and 1 to the right, below and above
+//   When A's stencil is made of it
+//   Then the middle's diagonal is ((3e7 + 1) + 1) + 1, each sum rounded: 3e7, where 3e7 + (1 + 1 + 1) is 30000004
+//   And its inverse is 1 over that, rounded once
+TEST(RaceProblem, TheDiagonalIsTheFacesAddedInTheirOrderAndItsInverseIsJacobis) {
+    // Given
+    const uint32_t side = 3;
+    std::vector<float> e(9, 1.0f);
+    e[4] = e[3] = 3e7f;
+    e[5] = e[1] = e[7] = 0.5f;
+    // When
+    const Stencil a = race::stencil(side, e);
+    // Then
+    ASSERT_EQ(a.faces[4 * 4 + 0], 3e7f);
+    for (int f = 1; f < 4; ++f) ASSERT_EQ(a.faces[4 * 4 + f], 1.0f) << f;
+    EXPECT_EQ(a.diagonal[4], 3e7f);
+    EXPECT_EQ(3e7f + (1.0f + 1.0f + 1.0f), 30000004.0f);
+    EXPECT_EQ(a.inverse[4], 1.0f / 3e7f);
+    for (uint32_t i = 0; i < 9; ++i) {
+        EXPECT_EQ(a.diagonal[i], ((a.faces[4 * i] + a.faces[4 * i + 1]) + a.faces[4 * i + 2]) + a.faces[4 * i + 3]) << i;
+        EXPECT_EQ(a.inverse[i], 1.0f / a.diagonal[i]) << i;
+    }
+}
+
+// Scenario: in vacuum A's stencil is the race's A, and so is what it leaves over
+//   Given a grid of 64 a side in vacuum, its charges and an x of numbers of very different sizes
+//   When A's stencil is made of it, and b - A x is worked out with it
+//   Then every face is 1, the diagonal 4 and its inverse a quarter
+//   And b - A x is what the race's A leaves, to the bit
+TEST(RaceProblem, InVacuumTheStencilIsTheRacesA) {
+    // Given
+    const uint32_t side = 64;
+    const std::vector<float> b = charges(side), x = unevenNumbers(side * side);
+    // When
+    const Stencil a = race::stencil(side, Medium::Vacuum);
+    const std::vector<float> left = leftOver(b, x, a);
+    // Then
+    EXPECT_EQ(a.faces, std::vector<float>(4 * side * side, 1.0f));
+    EXPECT_EQ(a.diagonal, std::vector<float>(side * side, 4.0f));
+    EXPECT_EQ(a.inverse, std::vector<float>(side * side, 0.25f));
+    EXPECT_EQ(left, leftOver(b, x, side));
+}
+
+// Scenario: in a medium what is left over rounds every product before it is taken away
+//   Given a grid of 3 a side whose middle cell is water and the cell right of it 5, and an x of uneven numbers
+//   When b - A x is worked out in the middle cell
+//   Then it is b - ((((diagonal x - left x) - right x) - below x) - above x), each product rounded before it is taken away
+//   And that is not what each product fused into its subtraction gives
+TEST(RaceProblem, InAMediumWhatIsLeftOverRoundsEveryProductBeforeItIsTakenAway) {
+    // Given
+    const uint32_t side = 3;
+    std::vector<float> e(9, 1.0f);
+    e[4] = 80.0f;
+    e[5] = 5.0f;
+    const Stencil a = race::stencil(side, e);
+    std::vector<float> b(9, 0.0f), x = {0.0f, 0.7f, 0.0f, 0.1f, 1.3f, 2.9f, 0.0f, 0.3f, 0.0f};
+    b[4] = 0.6f;
+    // When
+    const std::vector<float> left = leftOver(b, x, a);
+    // Then
+    const float* k = &a.faces[16];
+    float applied = product(a.diagonal[4], x[4]);
+    applied = applied - product(k[0], x[3]);
+    applied = applied - product(k[1], x[5]);
+    applied = applied - product(k[2], x[1]);
+    applied = applied - product(k[3], x[7]);
+    const float fused =
+        std::fma(-k[3], x[7], std::fma(-k[2], x[1], std::fma(-k[1], x[5], std::fma(-k[0], x[3], a.diagonal[4] * x[4]))));
+    EXPECT_EQ(left[4], b[4] - applied);
+    EXPECT_NE(b[4] - applied, b[4] - fused);
+}
+
+// Scenario: a Jacobi step in a medium adds b and the four neighbours' shares in order, and multiplies by the inverse
+//   Given a grid of 3 a side whose middle cell is water and the cell right of it 5, and a right-hand side of uneven numbers
+//   When Jacobi takes one step from zero, and then two
+//   Then after one, x is b times the inverse of the diagonal
+//   And after two, the middle is ((((b + left x) + right x) + below x) + above x) times its inverse, each product rounded
+TEST(RaceProblem, AJacobiStepInAMediumAddsTheNeighboursSharesInOrder) {
+    // Given
+    const uint32_t side = 3;
+    std::vector<float> e(9, 1.0f);
+    e[4] = 80.0f;
+    e[5] = 5.0f;
+    const Stencil a = race::stencil(side, e);
+    const std::vector<float> b = {0.3f, -0.7f, 0.1f, 1.1f, 0.6f, -1.9f, 0.2f, 0.5f, -0.4f};
+    // When
+    const std::vector<float> one = race::relaxed(b, a, 1), two = race::relaxed(b, a, 2);
+    // Then
+    for (uint32_t i = 0; i < 9; ++i) EXPECT_EQ(one[i], product(b[i], a.inverse[i])) << i;
+    const float* k = &a.faces[16];
+    float sum = b[4] + product(k[0], one[3]);
+    sum = sum + product(k[1], one[5]);
+    sum = sum + product(k[2], one[1]);
+    sum = sum + product(k[3], one[7]);
+    EXPECT_EQ(two[4], product(sum, a.inverse[4]));
+}
+
+// Scenario: in vacuum the race's Jacobi steps and conjugate gradients are the benchmark's
+//   Given the benchmark's right-hand side on a grid of 64 a side, in vacuum
+//   When Jacobi takes 9 steps and conjugate gradients 30 iterations by the race's reference
+//   Then both x are the benchmark's reference's, to the bit
+TEST(RaceProblem, InVacuumTheRacesSolversAreTheBenchmarks) {
+    // Given
+    const uint32_t side = 64, n = side * side;
+    const std::vector<float> b = bench::detail::rightHandSides(n);
+    const Stencil a = race::stencil(side, Medium::Vacuum);
+    // When
+    const std::vector<float> relaxed = race::relaxed(b, a, 9),
+                             cg = race::conjugate(b, a, 30, Preconditioner::None, kSide);
+    // Then
+    EXPECT_EQ(relaxed, bench::relaxed(n, 9));
+    EXPECT_EQ(cg, bench::conjugate(n, 30, bench::Leeway{}, kSide));
+}
+
+// Scenario: in vacuum Jacobi's preconditioner changes nothing
+//   Given the charges on a grid of 64 a side, in vacuum, where every diagonal is 4
+//   When conjugate gradients take 60 iterations with Jacobi's preconditioner and 60 without
+//   Then the two x are the same to the bit: a quarter of r is r scaled by a power of two, which every rounding keeps
+TEST(RaceProblem, InVacuumJacobisPreconditionerChangesNothing) {
+    // Given
+    const uint32_t side = 64;
+    const std::vector<float> b = charges(side);
+    const Stencil a = race::stencil(side, Medium::Vacuum);
+    // When
+    const std::vector<float> with = race::conjugate(b, a, 60, Preconditioner::Jacobi, kSide),
+                             without = race::conjugate(b, a, 60, Preconditioner::None, kSide);
+    // Then
+    EXPECT_EQ(with, without);
+    EXPECT_NE(with, race::conjugate(b, a, 59, Preconditioner::Jacobi, kSide));
+}
+
+// Scenario: across the slab Jacobi's preconditioner leaves conjugate gradients far behind
+//   Given the charges on a grid of 64 a side, crossed by the slab of water
+//   When conjugate gradients take 100 iterations with Jacobi's preconditioner and 100 without
+//   Then with it they leave less than a hundredth of b, and without it more than a tenth
+TEST(RaceProblem, AcrossTheSlabJacobisPreconditionerLeavesConjugateGradientsFarBehind) {
+    // Given
+    const uint32_t side = 64;
+    const std::vector<float> b = charges(side);
+    const Stencil a = race::stencil(side, Medium::Slab);
+    // When
+    const std::vector<float> with = race::conjugate(b, a, 100, Preconditioner::Jacobi, kSide),
+                             without = race::conjugate(b, a, 100, Preconditioner::None, kSide);
+    // Then
+    EXPECT_LT(race::residualOf(b, with, a, kSide), 1e-2);
+    EXPECT_GT(race::residualOf(b, without, a, kSide), 0.1);
+}
+
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
+// Scenario: a permittivity that is not above zero, or not one for every cell, is a contract violation
+//   Given a grid of 4 a side, and permittivities of 15 cells, or of 16 with a 0 or a NaN among them
+//   When A's stencil is made of them
+//   Then the program dies on the assertion
+TEST(RaceProblem, APermittivityNotAboveZeroOrNotForEveryCellDies) {
+    // Given
+    const std::vector<float> short1(15, 1.0f);
+    std::vector<float> zero(16, 1.0f), nan(16, 1.0f);
+    zero[5] = 0.0f;
+    nan[5] = std::nanf("");
+    // When / Then
+    EXPECT_DEATH((void)race::stencil(4, short1), "a permittivity for every cell");
+    EXPECT_DEATH((void)race::stencil(4, zero), "a permittivity is above zero");
+    EXPECT_DEATH((void)race::stencil(4, nan), "a permittivity is above zero");
+}
+
+// Scenario: a right-hand side of another size than the stencil's grid is a contract violation
+//   Given the stencil of a grid of 8 a side, and a right-hand side or an x of 63 elements
+//   When what is left over, Jacobi's steps or conjugate gradients are asked for
+//   Then the program dies on the assertion
+TEST(RaceProblem, ARightHandSideOfAnotherSizeThanTheStencilsDies) {
+    // Given
+    const Stencil a = race::stencil(8, Medium::Vacuum);
+    const std::vector<float> whole(64, 0.0f), short1(63, 0.0f);
+    // When / Then
+    EXPECT_DEATH((void)leftOver(whole, short1, a), "the right-hand side and x have an element for every cell");
+    EXPECT_DEATH((void)leftOver(short1, whole, a), "the right-hand side and x have an element for every cell");
+    EXPECT_DEATH((void)race::relaxed(short1, a, 2), "a right-hand side for every cell");
+    EXPECT_DEATH((void)race::conjugate(short1, a, 2, Preconditioner::Jacobi, kSide), "a right-hand side for every cell");
+}
+
 // Scenario: a right-hand side and an x of other sizes than the grid are a contract violation
 //   Given a grid of 8 a side, and an x of 63 elements, or a right-hand side of 63
 //   When what is left over is asked for
