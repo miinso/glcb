@@ -1,19 +1,23 @@
-// Demo: one Poisson problem solved twice at once, by Jacobi steps and by
-// conjugate gradient iterations, with the kernels of the benchmark's solve
-// stories (bench/solvers.h). Shows:
-//   - a stencil as a gather of four neighbours, and hundreds of Jacobi steps
-//     a frame as one repeated dispatch between two arrays;
+// Demo: one Poisson problem solved three times at once, by Jacobi steps and
+// by conjugate gradient iterations without a preconditioner and with
+// Jacobi's. Shows:
+//   - a stencil as a gather of four neighbours, each through the face
+//     between, and hundreds of Jacobi steps a frame as one repeated dispatch
+//     between two arrays;
 //   - an iteration of conjugate gradients that never leaves the device: its
 //     dot products are reduced there, and alpha and beta are gathered by the
-//     next kernel from where the reductions end;
-//   - a kernel and a reduction of the demo's own on the same arrays: the
-//     residual b - A x of both, summed to one element each, the only two
+//     next kernel from where the reductions end. Jacobi's preconditioner
+//     costs it no draw: z = r / the diagonal is worked out where r.z and the
+//     next direction need it;
+//   - the residual b - A x of each, summed to one element each, the only
 //     numbers a frame reads back;
 //   - a draw that samples the arrays' textures where the solvers left them.
 //
-// The problem is the benchmark's (4 on the diagonal, -1 for each neighbour,
-// zero beyond the edge of a square grid); the right-hand side is a few
-// charges (race_problem.h), so that x is a picture: the potential around them.
+// A is the medium's (race_problem.h): in vacuum the benchmark's, 4 on the
+// diagonal and -1 for each neighbour, zero beyond the edge of a square grid;
+// across a slab of water, larger where the water is. The step and the update
+// of x and r are the benchmark's kernels (bench/solvers.h). The right-hand
+// side is a few charges, so that x is a picture: the potential around them.
 //
 // The device keeps what a race made on it (arrays, pipelines, bind groups)
 // until the device itself goes: a page makes one race and restarts it.
@@ -37,6 +41,10 @@
 #include <vector>
 
 namespace race {
+
+// The three solvers of a race: Jacobi's steps, and conjugate gradients
+// without a preconditioner and with Jacobi's.
+enum class Lane { Jacobi, Cg, Pcg };
 
 // What the picture's draw reads from the uniform block View.
 struct View {
@@ -87,13 +95,14 @@ public:
     // Refused, with the reason in why(), where the grid has more cells than
     // 32 bits count or a texture of the device holds, holds no charge, or the
     // driver refuses one of the race's shaders.
-    Race(glcb::Device& dev, uint32_t side) : dev_(dev), side_(side), n_(uint32_t(uint64_t(side) * side)) {
-        using glcb::Bind;
+    Race(glcb::Device& dev, uint32_t side, Medium medium = Medium::Vacuum)
+        : dev_(dev), side_(side), n_(uint32_t(uint64_t(side) * side)), medium_(medium) {
         using glcb::kernel::Home;
         using glcb::kernel::Kernel;
         using glcb::kernel::Layout;
         using glcb::kernel::Program;
-        const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1}, i32{glcb::kernel::Scalar::I32, 1};
+        const glcb::kernel::Type f32{glcb::kernel::Scalar::F32, 1}, vec4{glcb::kernel::Scalar::F32, 4},
+            i32{glcb::kernel::Scalar::I32, 1};
         const auto pipeline = [&](const Kernel& kernel) {
             Layout textures;
             textures.in.assign(kernel.in.size(), Home::Texture);
@@ -110,74 +119,139 @@ public:
         q_ = array(nullptr);
         for (int f = 0; f < 2; ++f) {
             jacobi_[f] = array(nullptr);
-            x_[f] = array(nullptr);
-            r_[f] = array(nullptr);
-            p_[f] = array(nullptr);
-            left_[f] = array(nullptr);
+            for (Cg& cg : cg_) {
+                cg.x[f] = array(nullptr);
+                cg.r[f] = array(nullptr);
+                cg.p[f] = array(nullptr);
+            }
         }
+        for (glcb::ArrayId& left : left_) left = array(nullptr);
         if (!q_) return;
-        if (!left_[1]) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
+        if (!left_[kLanes - 1]) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
         const std::vector<float> rhs = charges(side);
         normOfB_ = normOf(rhs);
         if (normOfB_ == 0.0) {
             why_ = "a grid of " + std::to_string(side) + " by " + std::to_string(side) + " is too coarse to hold the charges";
             return;
         }
+        const Stencil a = stencil(side, medium);
         b_ = array(rhs.data());
-        if (!b_) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
+        faces_ = dev.createArray(vec4, n_, a.faces.data(), Home::Texture, &why_);
+        diagonal_ = array(a.diagonal.data());
+        inverse_ = array(a.inverse.data());
+        if (!b_ || !faces_ || !diagonal_ || !inverse_) return;  // LCOV_EXCL_BR_LINE: of the size of q, which was made
 
-        // The benchmark's kernels, and three of the demo's own: the two
-        // starts and the residual.
+        // The benchmark's update of x and r and its next direction, and the
+        // demo's own: the starts, a Jacobi step, A p and the residual through
+        // the faces, and the next direction with Jacobi's preconditioner.
         Kernel clear;
         clear.name = "clear";
         clear.out = {{"x", f32}};
         clear.body = "s.x = 0.0;";
-        Kernel start;  // from x = 0 the residual and the first direction are b
+        Kernel start;  // from x = 0 the residual is b, and the first direction b too
         start.name = "start";
         start.in = {{"b", f32}};
         start.out = {{"x", f32}, {"r", f32}, {"p", f32}};
         start.body = "s.x = 0.0;\ns.r = s.b;\ns.p = s.b;";
+        Kernel startJacobi;  // or z = b / the diagonal, with Jacobi's preconditioner
+        startJacobi.name = "startJacobi";
+        startJacobi.in = {{"b", f32}, {"inverse", f32}};
+        startJacobi.out = {{"x", f32}, {"r", f32}, {"p", f32}};
+        startJacobi.body = "s.x = 0.0;\ns.r = s.b;\ns.p = s.inverse * s.b;";
+        Kernel relax;  // x = (b + each neighbour's x through the face between) / the diagonal
+        relax.name = "relax";
+        relax.in = {{"b", f32}, {"faces", vec4}, {"inverse", f32}};
+        relax.gather = {{"x", f32}};
+        relax.out = {{"x", f32}};
+        relax.params = {{"side", i32}};
+        relax.body = bench::detail::neighboursOf("x") +
+                     "s.x = ((((s.b + s.faces.x * l) + s.faces.y * r) + s.faces.z * d) + s.faces.w * u) * s.inverse;";
+        // A v of a cell, every product rounded before it is taken away, as race::leftOver() works it out.
+        const auto appliedTo = [](const std::string& v) {
+            return "(((s.diagonal * load_" + v + "(gid) - s.faces.x * l) - s.faces.y * r) - s.faces.z * d) - s.faces.w * u";
+        };
+        Kernel apply;  // q = A p
+        apply.name = "apply";
+        apply.in = {{"faces", vec4}, {"diagonal", f32}};
+        apply.gather = {{"p", f32}};
+        apply.out = {{"q", f32}};
+        apply.params = {{"side", i32}};
+        apply.body = bench::detail::neighboursOf("p") + "s.q = " + appliedTo("p") + ";";
         Kernel residual;  // b - A x
         residual.name = "residual";
-        residual.in = {{"b", f32}};
+        residual.in = {{"b", f32}, {"faces", vec4}, {"diagonal", f32}};
         residual.gather = {{"x", f32}};
         residual.out = {{"left", f32}};
         residual.params = {{"side", i32}};
-        residual.body = bench::detail::neighboursOf("x") + "s.left = s.b - (4.0 * load_x(gid) - l - r - d - u);";
+        residual.body = bench::detail::neighboursOf("x") + "s.left = s.b - (" + appliedTo("x") + ");";
+        Kernel directJacobi;  // p = z + beta p, z = r / the diagonal
+        directJacobi.name = "directJacobi";
+        directJacobi.in = {{"r", f32}, {"p", f32}, {"inverse", f32}};
+        directJacobi.gather = {{"next", f32}, {"last", f32}};
+        directJacobi.out = {{"p", f32}};
+        directJacobi.body = "float beta = load_next(0) / load_last(0);\ns.p = s.inverse * s.r + beta * s.p;";
         clear_ = pipeline(clear);
-        start_ = pipeline(start);
+        cg_[0].start = pipeline(start);
+        cg_[1].start = pipeline(startJacobi);
+        relax_ = pipeline(relax);
+        apply_ = pipeline(apply);
         residual_ = pipeline(residual);
-        relax_ = pipeline(bench::detail::relaxKernel());
-        apply_ = pipeline(bench::detail::applyKernel());
         advance_ = pipeline(bench::detail::advanceKernel());
-        direct_ = pipeline(bench::detail::directKernel());
+        cg_[0].direct = pipeline(bench::detail::directKernel());
+        cg_[1].direct = pipeline(directJacobi);
         // Past here a handle is null where the driver refused a shader.
-        if (!clear_ || !start_ || !residual_ || !relax_ || !apply_ || !advance_ || !direct_) return;
+        if (!clear_ || !cg_[0].start || !cg_[1].start || !relax_ || !apply_ || !residual_ || !advance_ ||
+            !cg_[0].direct || !cg_[1].direct)
+            return;
 
-        for (int f = 0; f < 2; ++f) {
-            rr_[f] = dev.createReduction(f32, bench::kSolveWindow, {{"r", f32}}, bench::detail::kTermOfRr,
-                                         {{"r", r_[f]}}, &why_);
-            pq_[f] = dev.createReduction(f32, bench::kSolveWindow, {{"p", f32}, {"q", f32}}, bench::detail::kTermOfPq,
-                                         {{"p", p_[f]}, {"q", q_}}, &why_);
-            // |b - A x|^2: of Jacobi's x in [0], of the conjugate gradients' in [1].
-            leftOver_[f] = dev.createReduction(f32, bench::kSolveWindow, {{"left", f32}}, "load_left(i) * load_left(i)",
-                                               {{"left", left_[f]}}, &why_);
-            if (!rr_[f].result || !pq_[f].result || !leftOver_[f].result) return;
+        for (int m = 0; m < 2; ++m) {
+            Cg& cg = cg_[m];
+            for (int f = 0; f < 2; ++f) {
+                // r.r, or r.z with Jacobi's preconditioner: the products of
+                // r and z = r / the diagonal, z rounded first as the CPU's.
+                cg.rz[f] = m == 0 ? dev.createReduction(f32, bench::kSolveWindow, {{"r", f32}}, bench::detail::kTermOfRr,
+                                                        {{"r", cg.r[f]}}, &why_)
+                                  : dev.createReduction(f32, bench::kSolveWindow, {{"r", f32}, {"inverse", f32}},
+                                                        kTermOfRz, {{"r", cg.r[f]}, {"inverse", inverse_}}, &why_);
+                cg.pq[f] = dev.createReduction(f32, bench::kSolveWindow, {{"p", f32}, {"q", f32}},
+                                               bench::detail::kTermOfPq, {{"p", cg.p[f]}, {"q", q_}}, &why_);
+                if (!cg.rz[f].result || !cg.pq[f].result) return;
+            }
+        }
+        for (int lane = 0; lane < kLanes; ++lane) {
+            // |b - A x|^2 of each lane's x.
+            leftOver_[lane] = dev.createReduction(f32, bench::kSolveWindow, {{"left", f32}},
+                                                  "load_left(i) * load_left(i)", {{"left", left_[lane]}}, &why_);
+            if (!leftOver_[lane].result) return;
         }
         clears_ = dev.createBindGroup(clear_, {}, {{"x", jacobi_[0]}}, {}, &why_);
-        starts_ = dev.createBindGroup(start_, {{"b", b_}}, {{"x", x_[0]}, {"r", r_[0]}, {"p", p_[0]}}, {}, &why_);
-        residuals_[0] = dev.createBindGroup(residual_, {{"b", b_}}, {{"left", left_[0]}}, {{"x", jacobi_[0]}}, &why_);
-        residuals_[1] = dev.createBindGroup(residual_, {{"b", b_}}, {{"left", left_[1]}}, {{"x", x_[0]}}, &why_);
-        if (!clears_ || !starts_ || !residuals_[0] || !residuals_[1]) return;  // LCOV_EXCL_BR_LINE: arrays that were made, by the kernels' names; a framebuffer the sums' did not refuse
+        cg_[0].starts = dev.createBindGroup(cg_[0].start, {{"b", b_}},
+                                            {{"x", cg_[0].x[0]}, {"r", cg_[0].r[0]}, {"p", cg_[0].p[0]}}, {}, &why_);
+        cg_[1].starts = dev.createBindGroup(cg_[1].start, {{"b", b_}, {"inverse", inverse_}},
+                                            {{"x", cg_[1].x[0]}, {"r", cg_[1].r[0]}, {"p", cg_[1].p[0]}}, {}, &why_);
+        for (int lane = 0; lane < kLanes; ++lane)
+            residuals_[lane] =
+                dev.createBindGroup(residual_, {{"b", b_}, {"faces", faces_}, {"diagonal", diagonal_}},
+                                    {{"left", left_[lane]}}, {{"x", lane == 0 ? jacobi_[0] : cg_[lane - 1].x[0]}}, &why_);
+        if (!clears_ || !cg_[0].starts || !cg_[1].starts || !residuals_[0] || !residuals_[1] || !residuals_[2]) return;  // LCOV_EXCL_BR_LINE: arrays that were made, by the kernels' names; a framebuffer the sums' did not refuse
         for (int f = 0; f < 2; ++f) {
-            relaxes_[f] = dev.createBindGroup(relax_, {{"b", b_}}, {{"x", jacobi_[1 - f]}}, {{"x", jacobi_[f]}}, &why_);
-            applies_[f] = dev.createBindGroup(apply_, {}, {{"q", q_}}, {{"p", p_[f]}}, &why_);
-            advances_[f] = dev.createBindGroup(advance_, {{"x", x_[f]}, {"r", r_[f]}, {"p", p_[f]}, {"q", q_}},
-                                               {{"x", x_[1 - f]}, {"r", r_[1 - f]}},
-                                               {{"rr", rr_[f].result}, {"pq", pq_[f].result}}, &why_);
-            directs_[f] = dev.createBindGroup(direct_, {{"r", r_[1 - f]}, {"p", p_[f]}}, {{"p", p_[1 - f]}},
-                                              {{"next", rr_[1 - f].result}, {"last", rr_[f].result}}, &why_);
-            if (!relaxes_[f] || !applies_[f] || !advances_[f] || !directs_[f]) return;  // LCOV_EXCL_BR_LINE: as above
+            relaxes_[f] = dev.createBindGroup(relax_, {{"b", b_}, {"faces", faces_}, {"inverse", inverse_}},
+                                              {{"x", jacobi_[1 - f]}}, {{"x", jacobi_[f]}}, &why_);
+            if (!relaxes_[f]) return;  // LCOV_EXCL_BR_LINE: as above
+            for (int m = 0; m < 2; ++m) {
+                Cg& cg = cg_[m];
+                cg.applies[f] = dev.createBindGroup(apply_, {{"faces", faces_}, {"diagonal", diagonal_}}, {{"q", q_}},
+                                                    {{"p", cg.p[f]}}, &why_);
+                cg.advances[f] =
+                    dev.createBindGroup(advance_, {{"x", cg.x[f]}, {"r", cg.r[f]}, {"p", cg.p[f]}, {"q", q_}},
+                                        {{"x", cg.x[1 - f]}, {"r", cg.r[1 - f]}},
+                                        {{"rr", cg.rz[f].result}, {"pq", cg.pq[f].result}}, &why_);
+                std::vector<glcb::Bind> in = {{"r", cg.r[1 - f]}, {"p", cg.p[f]}};
+                if (m == 1) in.push_back({"inverse", inverse_});
+                cg.directs[f] = dev.createBindGroup(cg.direct, in, {{"p", cg.p[1 - f]}},
+                                                    {{"next", cg.rz[1 - f].result}, {"last", cg.rz[f].result}}, &why_);
+                if (!cg.applies[f] || !cg.advances[f] || !cg.directs[f]) return;  // LCOV_EXCL_BR_LINE: as above
+            }
         }
 
         glcb::ProgramDesc desc;
@@ -208,19 +282,23 @@ public:
     [[nodiscard]] bool ok() const { return ok_; }
     [[nodiscard]] const std::string& why() const { return why_; }
     [[nodiscard]] uint32_t side() const { return side_; }
+    [[nodiscard]] Medium medium() const { return medium_; }
     [[nodiscard]] uint64_t jacobiSteps() const { return jacobiSteps_; }
-    [[nodiscard]] uint64_t cgIterations() const { return cgIterations_; }
+    [[nodiscard]] uint64_t cgIterations(Preconditioner m = Preconditioner::None) const { return cg_[int(m)].iterations; }
 
-    // Both from x = 0 again.
+    // All three from x = 0 again.
     void recordRestart(glcb::CommandBuffer& cb) {
         cb.setComputePipeline(clear_);
         cb.setBindGroup(clears_);
         cb.dispatch(n_, 1);
-        cb.setComputePipeline(start_);
-        cb.setBindGroup(starts_);
-        cb.dispatch(n_, 1);
-        cb.reduce(rr_[0]);
-        jacobiSteps_ = cgIterations_ = 0;
+        jacobiSteps_ = 0;
+        for (Cg& cg : cg_) {
+            cb.setComputePipeline(cg.start);
+            cb.setBindGroup(cg.starts);
+            cb.dispatch(n_, 1);
+            cb.reduce(cg.rz[0]);
+            cg.iterations = 0;
+        }
     }
 
     // An even number of Jacobi steps, as one repeated dispatch: x goes from
@@ -233,52 +311,56 @@ public:
         jacobiSteps_ += steps;
     }
 
-    // An even number of conjugate gradient iterations, for the same reason.
-    void recordCg(glcb::CommandBuffer& cb, uint32_t iterations) {
+    // An even number of conjugate gradient iterations, for the same reason,
+    // without a preconditioner or with Jacobi's.
+    void recordCg(glcb::CommandBuffer& cb, uint32_t iterations, Preconditioner m = Preconditioner::None) {
         assert(iterations % 2 == 0 && "conjugate gradients take an even number of iterations");
         const bench::Side side{int32_t(side_), {}};
+        Cg& cg = cg_[int(m)];
         for (uint32_t k = 0; k < iterations; ++k) {
             const int f = int(k % 2);
             cb.setComputePipeline(apply_);
-            cb.setBindGroup(applies_[f]);
+            cb.setBindGroup(cg.applies[f]);
             cb.dispatch(n_, 1, side);
-            cb.reduce(pq_[f]);
+            cb.reduce(cg.pq[f]);
             cb.setComputePipeline(advance_);
-            cb.setBindGroup(advances_[f]);
+            cb.setBindGroup(cg.advances[f]);
             cb.dispatch(n_, 1);
-            cb.reduce(rr_[1 - f]);
-            cb.setComputePipeline(direct_);
-            cb.setBindGroup(directs_[f]);
+            cb.reduce(cg.rz[1 - f]);
+            cb.setComputePipeline(cg.direct);
+            cb.setBindGroup(cg.directs[f]);
             cb.dispatch(n_, 1);
         }
-        cgIterations_ += iterations;
+        cg.iterations += iterations;
     }
 
-    // b - A x of both, each summed to one element.
+    // b - A x of all three, each summed to one element.
     void recordResiduals(glcb::CommandBuffer& cb) {
         const bench::Side side{int32_t(side_), {}};
-        for (int which = 0; which < 2; ++which) {
+        for (int lane = 0; lane < kLanes; ++lane) {
             cb.setComputePipeline(residual_);  // a reduction leaves its own pipeline set
-            cb.setBindGroup(residuals_[which]);
+            cb.setBindGroup(residuals_[lane]);
             cb.dispatch(n_, 1, side);
-            cb.reduce(leftOver_[which]);
+            cb.reduce(leftOver_[lane]);
         }
     }
 
-    // |b - A x| / |b| as the last recordResiduals() left it: of Jacobi (0) or
-    // of conjugate gradients (1). Waits for the GPU, and leaves the
-    // framebuffer unbound: dev.invalidate() before the next submit.
-    [[nodiscard]] double residual(int which) const {
-        return std::sqrt(double(bench::first<float>(dev_, leftOver_[which].result, 1))) / normOfB_;
+    // |b - A x| / |b| of a lane's x as the last recordResiduals() left it.
+    // Waits for the GPU, and leaves the framebuffer unbound: dev.invalidate()
+    // before the next submit.
+    [[nodiscard]] double residual(Lane lane) const {
+        return std::sqrt(double(bench::first<float>(dev_, leftOver_[int(lane)].result, 1))) / normOfB_;
     }
 
-    // x as the steps recorded so far leave it, of Jacobi (0) or of conjugate
-    // gradients (1), and b - A x as the last recordResiduals() left it. Both
-    // wait for the GPU and leave the framebuffer unbound, as residual() does.
-    [[nodiscard]] std::vector<float> x(int which) const {
-        return bench::all<float>(dev_, which == 0 ? jacobi_[0] : x_[0], n_);
+    // A lane's x as the steps recorded so far leave it, and its b - A x as the
+    // last recordResiduals() left it. Both wait for the GPU and leave the
+    // framebuffer unbound, as residual() does.
+    [[nodiscard]] std::vector<float> x(Lane lane) const {
+        return bench::all<float>(dev_, lane == Lane::Jacobi ? jacobi_[0] : cg_[int(lane) - 1].x[0], n_);
     }
-    [[nodiscard]] std::vector<float> leftOver(int which) const { return bench::all<float>(dev_, left_[which], n_); }
+    [[nodiscard]] std::vector<float> leftOver(Lane lane) const {
+        return bench::all<float>(dev_, left_[int(lane)], n_);
+    }
 
     // Jacobi's x on the left, the conjugate gradients' on the right.
     void recordDraw(glcb::CommandBuffer& cb, int width, int height, float brightest) {
@@ -292,22 +374,37 @@ public:
         cb.setVertexArray(noAttributes_);
         cb.setUniforms(0, view);
         cb.setTexture(0, GL_TEXTURE_2D, dev_.texture(jacobi_[0]));
-        cb.setTexture(1, GL_TEXTURE_2D, dev_.texture(x_[0]));
+        cb.setTexture(1, GL_TEXTURE_2D, dev_.texture(cg_[0].x[0]));
         cb.draw(3);
     }
 
 private:
+    static constexpr int kLanes = 3;
+    // r.z with Jacobi's preconditioner: r times z = r / the diagonal, z rounded first.
+    static constexpr const char* kTermOfRz = "load_r(i) * (load_inverse(i) * load_r(i))";
+
+    // One lane of conjugate gradients: its arrays, two of each that an
+    // iteration goes from and to, and its sums, kernels and bindings.
+    struct Cg {
+        glcb::ArrayId x[2] = {}, r[2] = {}, p[2] = {};
+        glcb::Reduction rz[2], pq[2];  // r.z (r.r without a preconditioner) and p.q
+        glcb::ComputePipelineId start = 0, direct = 0;
+        glcb::BindGroupId starts = 0, applies[2] = {}, advances[2] = {}, directs[2] = {};
+        uint64_t iterations = 0;
+    };
+
     glcb::Device& dev_;
     uint32_t side_, n_;
+    Medium medium_;
     std::string why_;
     bool ok_ = false;
     double normOfB_ = 1.0;
-    uint64_t jacobiSteps_ = 0, cgIterations_ = 0;
-    glcb::ArrayId b_ = 0, q_ = 0, jacobi_[2] = {}, x_[2] = {}, r_[2] = {}, p_[2] = {}, left_[2] = {};
-    glcb::ComputePipelineId clear_ = 0, start_ = 0, residual_ = 0, relax_ = 0, apply_ = 0, advance_ = 0, direct_ = 0;
-    glcb::BindGroupId clears_ = 0, starts_ = 0, residuals_[2] = {}, relaxes_[2] = {}, applies_[2] = {}, advances_[2] = {},
-                      directs_[2] = {};
-    glcb::Reduction rr_[2], pq_[2], leftOver_[2];
+    uint64_t jacobiSteps_ = 0;
+    glcb::ArrayId b_ = 0, faces_ = 0, diagonal_ = 0, inverse_ = 0, q_ = 0, jacobi_[2] = {}, left_[kLanes] = {};
+    Cg cg_[2];  // without a preconditioner, and with Jacobi's: by Preconditioner
+    glcb::ComputePipelineId clear_ = 0, relax_ = 0, apply_ = 0, residual_ = 0, advance_ = 0;
+    glcb::BindGroupId clears_ = 0, residuals_[kLanes] = {}, relaxes_[2] = {};
+    glcb::Reduction leftOver_[kLanes];
     glcb::PipelineId picture_ = 0;
     GLuint noAttributes_ = 0;
 };
