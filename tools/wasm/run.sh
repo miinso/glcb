@@ -175,22 +175,42 @@ case "$solves" in
         ;;
 esac
 
-# Scenario: the race's page judges its first race
-#   Given the race page on a grid of 64 a side
-#   When conjugate gradients get no further
-#   Then it reports PASS: they solved the problem where Jacobi, in as many steps, had not, and each residual the
-#     device summed is the CPU's of the x read back
-if race="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=64&report')"; then
-    :
-else
-    status=1
-fi
-echo "demo/race.html?side=64&report: $race"
-# Scenario: a race page that holds a residual to the other solver's x fails, on that residual
-#   Given the race page told to hold the residual of conjugate gradients to Jacobi's x, or Jacobi's to theirs
-#   When conjugate gradients get no further
+# Scenario: the race's page judges its first race, across a slab of water and in vacuum
+#   Given the race page on a grid of 64 a side, across the slab or in vacuum
+#   When the conjugate gradients with Jacobi's preconditioner get no further
+#   Then it reports PASS: they solved the problem where Jacobi, in as many steps, had not; across the slab the
+#     conjugate gradients without a preconditioner had not either, and in vacuum they came to the same; and each
+#     residual the device summed is the CPU's of the x read back
+for medium in "" "&medium=vacuum"; do
+    query="demo/race.html?side=64${medium}&report"
+    if race="$(node tools/wasm/page.js "$chrome" "$query")"; then
+        :
+    else
+        status=1
+    fi
+    echo "$query: $race"
+done
+# Scenario: the race's page races no grid smaller than 32 a side
+#   Given the race page asked for a grid of 8 a side, where conjugate gradients reach r.z = 0, and then 0 / 0, before
+#     they are judged to get no further
+#   When the conjugate gradients with Jacobi's preconditioner get no further
+#   Then it reports PASS, of a grid of 32 by 32
+said="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=8&report' || true)"
+case "$said" in
+    "PASS |"*"a grid of 32 by 32 "*)
+        echo "demo/race.html?side=8&report: PASS on a grid of 32 by 32, as it must"
+        ;;
+    *)
+        echo "demo/race.html?side=8&report: expected PASS on a grid of 32 by 32, got: $said"
+        status=1
+        ;;
+esac
+# Scenario: a race page that holds a residual to another solver's x fails, on that residual
+#   Given the race page told to hold the residual of one solver to another's x
+#   When the conjugate gradients with Jacobi's preconditioner get no further
 #   Then it reports FAIL, for the residual it was told to hold to the wrong x
-for wrong in "expect_jacobi_x_for_cg|conjugate gradients" "expect_cg_x_for_jacobi|Jacobi"; do
+for wrong in "expect_jacobi_x_for_cg|conjugate gradients without a preconditioner" "expect_cg_x_for_jacobi|Jacobi" \
+    "expect_cg_x_for_pcg|conjugate gradients with Jacobi's preconditioner"; do
     query="demo/race.html?side=64&report&${wrong%%|*}"
     solver="${wrong#*|}"
     said="$(node tools/wasm/page.js "$chrome" "$query" | head -n 1 || true)"

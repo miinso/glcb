@@ -11,7 +11,8 @@
 //     next direction need it;
 //   - the residual b - A x of each, summed to one element each, the only
 //     numbers a frame reads back;
-//   - a draw that samples the arrays' textures where the solvers left them.
+//   - a draw that samples the arrays' textures where the solvers left them,
+//     the three side by side.
 //
 // A is the medium's (race_problem.h): in vacuum the benchmark's, 4 on the
 // diagonal and -1 for each neighbour, zero beyond the edge of a square grid;
@@ -50,7 +51,7 @@ enum class Lane { Jacobi, Cg, Pcg };
 
 // What the picture's draw reads from the uniform block View.
 struct View {
-    int32_t grid[4];  // x: the side of the grid, y: texels in a row of an array's texture
+    int32_t grid[4];  // x: the side of the grid, y: texels in a row of an array's texture, z to w: the rows of water
     float look[4];    // x, y: the canvas in pixels, z: the |x| drawn brightest
 };
 
@@ -66,29 +67,33 @@ precision highp int;  // an element's number does not fit the 16 bits a mediump 
 precision highp sampler2D;
 uniform sampler2D u_jacobi;
 uniform sampler2D u_cg;
+uniform sampler2D u_pcg;
 layout(std140) uniform View {
   ivec4 grid;
   vec4 look;
 };
 out vec4 o_color;
 void main() {
-  // Two squares, each in the middle of its half of the canvas.
-  float halfWidth = look.x * 0.5;
-  bool right = gl_FragCoord.x >= halfWidth;
-  float size = min(halfWidth, look.y) * 0.92;
-  vec2 origin = vec2((right ? halfWidth : 0.0) + (halfWidth - size) * 0.5, (look.y - size) * 0.5);
+  // Three squares, each in the middle of its third of the canvas.
+  float third = look.x / 3.0;
+  int lane = min(int(gl_FragCoord.x / third), 2);
+  float size = min(third, look.y) * 0.92;
+  vec2 origin = vec2(float(lane) * third + (third - size) * 0.5, (look.y - size) * 0.5);
   vec2 uv = (gl_FragCoord.xy - origin) / size;
   o_color = vec4(0.012, 0.012, 0.03, 1.0);
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return;
   ivec2 cell = ivec2(uv * float(grid.x));
+  vec3 ground = cell.y >= grid.z && cell.y < grid.w ? vec3(0.012, 0.035, 0.09) : o_color.rgb;
   int i = cell.y * grid.x + cell.x;
   ivec2 at = ivec2(i % grid.y, i / grid.y);
-  float v = (right ? texelFetch(u_cg, at, 0).r : texelFetch(u_jacobi, at, 0).r) / look.z;
+  // A sampler is chosen by a constant: GLSL ES 3.00 indexes no array of them by a variable.
+  float x = lane == 0 ? texelFetch(u_jacobi, at, 0).r : lane == 1 ? texelFetch(u_cg, at, 0).r : texelFetch(u_pcg, at, 0).r;
+  float v = x / look.z;
   // Warm above zero and cold below, with a line at every tenth.
   float strength = pow(min(abs(v), 1.0), 0.55);
   vec3 tone = v > 0.0 ? vec3(1.0, 0.50, 0.16) : vec3(0.18, 0.50, 1.0);
   float line = smoothstep(0.0, 0.12, abs(fract(v * 10.0 + 0.5) - 0.5));
-  o_color = vec4(tone * strength * (0.62 + 0.38 * line) + vec3(0.012, 0.012, 0.03), 1.0);
+  o_color = vec4(tone * strength * (0.62 + 0.38 * line) + ground, 1.0);
 }
 )";
 
@@ -136,7 +141,13 @@ public:
             why_ = "a grid of " + std::to_string(side) + " by " + std::to_string(side) + " is too coarse to hold the charges";
             return;
         }
-        const Stencil a = stencil(side, medium);
+        const std::vector<float> e = permittivity(side, medium);
+        for (uint32_t row = 0; row < side; ++row) {
+            if (e[size_t(row) * side] == 1.0f) continue;
+            if (waterEnd_ == 0) waterBegin_ = int32_t(row);
+            waterEnd_ = int32_t(row) + 1;
+        }
+        const Stencil a = stencil(side, e);
         b_ = array(rhs.data());
         faces_ = dev.createArray(vec4, n_, a.faces.data(), Home::Texture, &why_);
         diagonal_ = array(a.diagonal.data());
@@ -260,7 +271,7 @@ public:
         desc.vertex = kDrawVertex;
         desc.fragment = kDrawFragment;
         desc.blocks = {{"View", 0}};
-        desc.samplers = {{"u_jacobi", 0}, {"u_cg", 1}};
+        desc.samplers = {{"u_jacobi", 0}, {"u_cg", 1}, {"u_pcg", 2}};
         glcb::Pipeline picture;
         picture.program = dev.program(desc, &why_);
         if (!picture.program) return;
@@ -364,11 +375,14 @@ public:
         return bench::all<float>(dev_, left_[int(lane)], n_);
     }
 
-    // Jacobi's x on the left, the conjugate gradients' on the right.
+    // Jacobi's x on the left, the conjugate gradients' in the middle and the
+    // preconditioned's on the right, each over the water, if any.
     void recordDraw(glcb::CommandBuffer& cb, int width, int height, float brightest) {
         View view{};
         view.grid[0] = int32_t(side_);
         view.grid[1] = int32_t(glcb::kernel::fold(n_, dev_.caps().textureSize).width);
+        view.grid[2] = waterBegin_;
+        view.grid[3] = waterEnd_;
         view.look[0] = float(width);
         view.look[1] = float(height);
         view.look[2] = brightest;
@@ -377,6 +391,7 @@ public:
         cb.setUniforms(0, view);
         cb.setTexture(0, GL_TEXTURE_2D, dev_.texture(jacobi_[0]));
         cb.setTexture(1, GL_TEXTURE_2D, dev_.texture(cg_[0].x[0]));
+        cb.setTexture(2, GL_TEXTURE_2D, dev_.texture(cg_[1].x[0]));
         cb.draw(3);
     }
 
@@ -402,6 +417,7 @@ private:
     bool ok_ = false;
     double normOfB_ = 1.0;
     uint64_t jacobiSteps_ = 0;
+    int32_t waterBegin_ = 0, waterEnd_ = 0;  // the rows of water, from the first to past the last
     glcb::ArrayId b_ = 0, faces_ = 0, diagonal_ = 0, inverse_ = 0, q_ = 0, jacobi_[2] = {}, left_[kLanes] = {};
     Cg cg_[2];  // without a preconditioner, and with Jacobi's: by Preconditioner
     glcb::ComputePipelineId clear_ = 0, relax_ = 0, apply_ = 0, residual_ = 0, advance_ = 0;

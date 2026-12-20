@@ -91,4 +91,18 @@ TEST(RaceEigen, ConjugateGradientsAreTheRacesButForTheOrderOfTheirSums) {
     }
 }
 
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
+// Scenario: a right-hand side that is not one for every cell is a contract violation
+//   Given the slab's stencil on a grid of 4 a side, and a right-hand side of 15 cells
+//   When Eigen's conjugate gradients are asked for its x
+//   Then the program dies on the assertion
+TEST(RaceEigen, ARightHandSideNotForEveryCellDies) {
+    // Given
+    const race::Stencil a = race::stencil(4, Medium::Slab);
+    const std::vector<float> b(15, 1.0f);
+    // When / Then
+    EXPECT_DEATH((void)race::eigen::conjugate(b, a, 1, Preconditioner::Jacobi), "a right-hand side for every cell");
+}
+#endif
+
 }  // namespace

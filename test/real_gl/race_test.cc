@@ -1,7 +1,8 @@
 // Feature: demo/race.h on a real driver (headless ANGLE with WebGL2's
 // validation on): Jacobi and conjugate gradients, with and without Jacobi's
 // preconditioner, on one Poisson problem in vacuum or across a slab of water,
-// the residual of each worked out on the device, and the picture of two
+// the residual of each worked out on the device, and the picture of the
+// three side by side.
 //
 // The residuals are held to the CPU's bits: that says the device folded the
 // squares in the CPU's order. A driver may fuse a product into the sum after
@@ -20,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -29,7 +31,7 @@ using race::Lane;
 using race::Medium;
 using race::Preconditioner;
 
-constexpr int kWidth = 256, kHeight = 128;
+constexpr int kWidth = 384, kHeight = 128;
 constexpr Lane kLanes[] = {Lane::Jacobi, Lane::Cg, Lane::Pcg};
 
 class RaceOnADevice : public ::testing::Test {
@@ -59,7 +61,9 @@ protected:
             sim.recordResiduals(cb);
         });
     }
-    // The picture, and the pixel of it at (u, v) of the left panel or of the right one.
+    // The picture, and the pixel of it at (u, v) of a lane's panel: Jacobi's on
+    // the left, the conjugate gradients' in the middle, the preconditioned's
+    // on the right.
     std::vector<unsigned char> picture(race::Race& sim, float brightest) {
         glcb::PassDesc pass;
         pass.width = kWidth;
@@ -73,9 +77,9 @@ protected:
         dev_.invalidate();
         return pixels;
     }
-    static const unsigned char* at(const std::vector<unsigned char>& pixels, bool right, float u, float v) {
-        const float half = float(kWidth) * 0.5f, size = (half < float(kHeight) ? half : float(kHeight)) * 0.92f;
-        const int x = int((right ? half : 0.0f) + (half - size) * 0.5f + u * size);
+    static const unsigned char* at(const std::vector<unsigned char>& pixels, Lane lane, float u, float v) {
+        const float third = float(kWidth) / 3.0f, size = (third < float(kHeight) ? third : float(kHeight)) * 0.92f;
+        const int x = int(float(int(lane)) * third + (third - size) * 0.5f + u * size);
         const int y = int((float(kHeight) - size) * 0.5f + v * size);
         return &pixels[(size_t(y) * kWidth + size_t(x)) * 4];
     }
@@ -338,12 +342,12 @@ TEST_F(RaceOnADevice, StepsCarryOnAndARestartTakesAllThreeBackToZero) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
-// Scenario: the picture shows Jacobi's x on the left and the conjugate gradients' on the right
-//   Given a race on a grid of 64 a side in which only conjugate gradients have run, 200 iterations
+// Scenario: the picture shows each lane's x in its own panel, the conjugate gradients' in the middle
+//   Given a race on a grid of 64 a side in which only conjugate gradients without a preconditioner have run, 200 iterations
 //   When the picture is drawn
-//   Then in the right panel the middle of a disc above zero is warm and that of a disc below zero is cold
-//   And the left panel, whose x is zero, is the background everywhere, as is the canvas outside both panels
-TEST_F(RaceOnADevice, ThePictureShowsJacobiOnTheLeftAndConjugateGradientsOnTheRight) {
+//   Then in the middle panel the middle of a disc above zero is warm and that of a disc below zero is cold
+//   And the other two panels, whose x is zero, are the background everywhere, as is the canvas between the panels
+TEST_F(RaceOnADevice, ThePictureShowsConjugateGradientsInTheMiddle) {
     // Given
     race::Race sim(dev_, 64);
     ASSERT_TRUE(sim.ok()) << sim.why();
@@ -354,26 +358,101 @@ TEST_F(RaceOnADevice, ThePictureShowsJacobiOnTheLeftAndConjugateGradientsOnTheRi
     const race::Charge above = race::discs()[0], below = race::discs()[1];
     ASSERT_GT(above.value, 0.0f);
     ASSERT_LT(below.value, 0.0f);
-    const unsigned char* warm = at(pixels, true, above.x, above.y);
-    const unsigned char* cold = at(pixels, true, below.x, below.y);
+    const unsigned char* warm = at(pixels, Lane::Cg, above.x, above.y);
+    const unsigned char* cold = at(pixels, Lane::Cg, below.x, below.y);
     EXPECT_GT(warm[0], warm[2] + 60) << int(warm[0]) << " " << int(warm[2]);
     EXPECT_GT(cold[2], cold[0] + 60) << int(cold[0]) << " " << int(cold[2]);
     for (const race::Charge& disc : race::discs()) {
-        const unsigned char* left = at(pixels, false, disc.x, disc.y);
-        EXPECT_LT(left[0], 12) << disc.x;
-        EXPECT_LT(left[2], 12) << disc.x;
+        for (const Lane lane : {Lane::Jacobi, Lane::Pcg}) {
+            const unsigned char* still = at(pixels, lane, disc.x, disc.y);
+            EXPECT_LT(still[0], 12) << int(lane) << " " << disc.x;
+            EXPECT_LT(still[2], 12) << int(lane) << " " << disc.x;
+        }
     }
     const unsigned char* corner = &pixels[0];
-    const unsigned char* between = &pixels[(size_t(kHeight / 2) * kWidth + kWidth / 2) * 4];
+    const unsigned char* between = &pixels[(size_t(kHeight / 2) * kWidth + kWidth / 3) * 4];
     EXPECT_LT(corner[0] + corner[2], 24);
     EXPECT_LT(between[0] + between[2], 24);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
-// Scenario: once Jacobi has run too, its panel shows the same charges, fainter
-//   Given a race on a grid of 64 a side in which both solvers took 200 steps
+// Scenario: the preconditioned conjugate gradients' x is in the right panel
+//   Given a race on a grid of 64 a side in which only conjugate gradients with Jacobi's preconditioner have run, 200 iterations
 //   When the picture is drawn
-//   Then the middle of a disc above zero is warm in both panels, and brighter on the right
+//   Then in the right panel the middle of a disc above zero is warm and that of a disc below zero is cold
+//   And the other two panels are the background in the middle of every disc
+TEST_F(RaceOnADevice, ThePictureShowsThePreconditionedOnTheRight) {
+    // Given
+    race::Race sim(dev_, 64);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    run(sim, 0, 0, 200);
+    // When
+    const std::vector<unsigned char> pixels = picture(sim, 16.0f);
+    // Then
+    const race::Charge above = race::discs()[0], below = race::discs()[1];
+    const unsigned char* warm = at(pixels, Lane::Pcg, above.x, above.y);
+    const unsigned char* cold = at(pixels, Lane::Pcg, below.x, below.y);
+    EXPECT_GT(warm[0], warm[2] + 60) << int(warm[0]) << " " << int(warm[2]);
+    EXPECT_GT(cold[2], cold[0] + 60) << int(cold[0]) << " " << int(cold[2]);
+    for (const race::Charge& disc : race::discs()) {
+        for (const Lane lane : {Lane::Jacobi, Lane::Cg}) {
+            const unsigned char* still = at(pixels, lane, disc.x, disc.y);
+            EXPECT_LT(still[0], 12) << int(lane) << " " << disc.x;
+            EXPECT_LT(still[2], 12) << int(lane) << " " << disc.x;
+        }
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: the water of a slab shows behind every panel, and nothing shows in vacuum
+//   Given a race on a grid of 64 a side across a slab of water, and another in vacuum, neither of which has taken a step
+//   When each picture is drawn
+//   Then across the slab, in every panel, a cell of water away from the charges is bluer than a cell of vacuum
+//   And in vacuum the same two cells are the same background
+TEST_F(RaceOnADevice, TheWaterOfASlabShowsBehindEveryPanel) {
+    // Given
+    race::Race slab(dev_, 64, race::Medium::Slab), vacuum(dev_, 64);
+    ASSERT_TRUE(slab.ok()) << slab.why();
+    ASSERT_TRUE(vacuum.ok()) << vacuum.why();
+    run(slab, 0, 0);
+    run(vacuum, 0, 0);
+    // When
+    const std::vector<unsigned char> across = picture(slab, 16.0f), without = picture(vacuum, 16.0f);
+    // Then
+    for (const Lane lane : kLanes) {
+        const unsigned char* water = at(across, lane, 0.1f, 0.5f);
+        const unsigned char* dry = at(across, lane, 0.1f, 0.2f);
+        EXPECT_GE(water[2], dry[2] + 8) << int(lane) << ": " << int(water[2]) << " " << int(dry[2]);
+        EXPECT_LT(water[0], 12) << int(lane);
+        EXPECT_EQ(std::memcmp(at(without, lane, 0.1f, 0.5f), at(without, lane, 0.1f, 0.2f), 4), 0) << int(lane);
+    }
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: the water shows on the rows of water and on no other
+//   Given a race on a grid of 64 a side across a slab of water, whose rows of water are 27 to 36, that has taken no step
+//   When the picture is drawn
+//   Then in Jacobi's panel the middles of rows 27 and 36 are bluer than those of rows 26 and 37, at the left edge
+TEST_F(RaceOnADevice, TheWaterShowsOnTheRowsOfWaterAndOnNoOther) {
+    // Given
+    race::Race slab(dev_, 64, race::Medium::Slab);
+    ASSERT_TRUE(slab.ok()) << slab.why();
+    run(slab, 0, 0);
+    const auto row = [](int r) { return (float(r) + 0.5f) / 64.0f; };
+    // When
+    const std::vector<unsigned char> pixels = picture(slab, 16.0f);
+    // Then
+    const int below = at(pixels, Lane::Jacobi, 0.02f, row(26))[2], first = at(pixels, Lane::Jacobi, 0.02f, row(27))[2];
+    const int last = at(pixels, Lane::Jacobi, 0.02f, row(36))[2], above = at(pixels, Lane::Jacobi, 0.02f, row(37))[2];
+    EXPECT_GE(first, below + 8) << first << " " << below;
+    EXPECT_GE(last, above + 8) << last << " " << above;
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: once Jacobi has run too, its panel shows the same charges, fainter
+//   Given a race on a grid of 64 a side in which Jacobi and conjugate gradients without a preconditioner took 200 steps each
+//   When the picture is drawn
+//   Then the middle of a disc above zero is warm in both their panels, and brighter in the conjugate gradients'
 TEST_F(RaceOnADevice, OnceJacobiHasRunItsPanelShowsTheSameChargesFainter) {
     // Given
     race::Race sim(dev_, 64);
@@ -383,8 +462,8 @@ TEST_F(RaceOnADevice, OnceJacobiHasRunItsPanelShowsTheSameChargesFainter) {
     const std::vector<unsigned char> pixels = picture(sim, 16.0f);
     // Then
     const race::Charge above = race::discs()[0];
-    const unsigned char* left = at(pixels, false, above.x, above.y);
-    const unsigned char* right = at(pixels, true, above.x, above.y);
+    const unsigned char* left = at(pixels, Lane::Jacobi, above.x, above.y);
+    const unsigned char* right = at(pixels, Lane::Cg, above.x, above.y);
     EXPECT_GT(left[0], left[2] + 30);
     EXPECT_GT(right[0], right[2] + 30);
     EXPECT_GT(right[0], left[0] + 10) << int(right[0]) << " " << int(left[0]);
@@ -408,7 +487,7 @@ TEST_F(RaceOnADevice, AGridOfMoreCellsThan16BitsCountIsDrawnToItsLastRow) {
     int upper = 0;
     for (const race::Charge& disc : race::discs()) {
         if (disc.y > 0.5f + disc.radius) ++upper;
-        const unsigned char* pixel = at(pixels, false, disc.x, disc.y);
+        const unsigned char* pixel = at(pixels, Lane::Jacobi, disc.x, disc.y);
         if (disc.value > 0.0f) {
             EXPECT_GT(pixel[0], pixel[2] + 60) << disc.x << " " << disc.y;
         } else {
