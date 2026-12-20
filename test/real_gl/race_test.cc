@@ -219,7 +219,8 @@ TEST_F(RaceOnADevice, AcrossASlabJacobisPreconditionerSolvesWhereConjugateGradie
 //   When Jacobi takes 20 steps and both conjugate gradients 20 iterations, and the residuals are taken
 //   Then for each solver b - A x on the device has the bits of the CPU's b - A x of the x read back, A the slab's
 //   And the residual read back is the CPU's of that x, to the last bit of a double
-//   And none is where it started, though one has gone up
+//   And Jacobi and the preconditioned conjugate gradients have less left than they started with,
+//     and the conjugate gradients without it more: across the slab their residual rises before it falls
 TEST_F(RaceOnADevice, WhatTheDeviceSaysIsLeftOverIsTheCpusOfItsX) {
     // Given
     const uint32_t side = 128;
@@ -234,10 +235,12 @@ TEST_F(RaceOnADevice, WhatTheDeviceSaysIsLeftOverIsTheCpusOfItsX) {
         const std::vector<float> x = sim.x(lane);
         EXPECT_EQ(sim.leftOver(lane), race::leftOver(b, x, a)) << int(lane);
         EXPECT_EQ(sim.residual(lane), race::residualOf(b, x, a, dev_.caps().textureSize)) << int(lane);
-        // Across the slab the residual of conjugate gradients rises before it falls: at 20 it is above 1.
-        EXPECT_NE(sim.residual(lane), 1.0) << int(lane);
         EXPECT_GT(sim.residual(lane), 0.0) << int(lane);
     }
+    EXPECT_LT(sim.residual(Lane::Jacobi), 1.0);
+    EXPECT_LT(sim.residual(Lane::Pcg), 1.0);
+    // Across the slab the residual of conjugate gradients rises before it falls: after 20 it is above 1.
+    EXPECT_GT(sim.residual(Lane::Cg), 1.0);
     EXPECT_NE(sim.x(Lane::Jacobi), sim.x(Lane::Cg));
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }

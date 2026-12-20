@@ -15,9 +15,11 @@
 //
 // A is the medium's (race_problem.h): in vacuum the benchmark's, 4 on the
 // diagonal and -1 for each neighbour, zero beyond the edge of a square grid;
-// across a slab of water, larger where the water is. The step and the update
-// of x and r are the benchmark's kernels (bench/solvers.h). The right-hand
-// side is a few charges, so that x is a picture: the potential around them.
+// across a slab of water, larger where the water is. The update of x and r,
+// and the next direction without a preconditioner, are the benchmark's
+// kernels (bench/solvers.h); the step and A p take A through the medium's
+// faces, and are the benchmark's to the bit in vacuum. The right-hand side
+// is a few charges, so that x is a picture: the potential around them.
 //
 // The device keeps what a race made on it (arrays, pipelines, bind groups)
 // until the device itself goes: a page makes one race and restarts it.
