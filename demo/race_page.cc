@@ -3,7 +3,8 @@
 //   bazel build --config=wasm //demo:race_wasm
 //   python3 -m http.server 8000        # from the workspace root, then open /demo/race.html
 //
-// ?side=256 sets the grid, and ?medium=vacuum takes the slab of water away.
+// ?side=256 sets the grid, from 32 a side up, and ?medium=vacuum takes the
+// slab of water away.
 // ?report judges the first race once the conjugate gradients with Jacobi's
 // preconditioner get no further (race::wrong) and says so to
 // tools/wasm/page.js. ?report&expect_jacobi_x_for_cg holds the residual of
@@ -19,6 +20,7 @@
 #include <emscripten/emscripten.h>
 #include <emscripten/html5.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -26,6 +28,8 @@
 #include <vector>
 
 namespace {
+
+constexpr uint32_t kSmallestSide = 32;  // of the grids the page races
 
 // The GPU's time for a step of one solver, where the browser has a timer.
 // Device::gpuMs is of a frame a few before (its ring holds four queries): it
@@ -183,7 +187,7 @@ void frame(void* arg) {
     char jacobi[300], cg[300], pcg[300];
     std::snprintf(jacobi, sizeof jacobi, "Jacobi\n%llu steps, %s\nresidual %.2e of |b|%s",
                   static_cast<unsigned long long>(sim.jacobiSteps()),
-                  doing(pace, pace.jacobiSteps(), "waiting for conjugate gradients").c_str(), app.jacobi,
+                  doing(pace, pace.jacobiSteps(), "waiting").c_str(), app.jacobi,
                   timedAs(app.timed[0], "a step").c_str());
     std::snprintf(cg, sizeof cg, "conjugate gradients\n%llu iterations, %s\nresidual %.2e of |b|%s",
                   static_cast<unsigned long long>(sim.cgIterations()),
@@ -191,7 +195,7 @@ void frame(void* arg) {
                   timedAs(app.timed[1], "an iteration").c_str());
     std::snprintf(pcg, sizeof pcg, "with Jacobi's preconditioner\n%llu iterations, %s\nresidual %.2e of |b|%s",
                   static_cast<unsigned long long>(sim.cgIterations(race::Preconditioner::Jacobi)),
-                  doing(pace, pace.pcgIterations(), "no further in 32-bit floats").c_str(), app.pcg,
+                  doing(pace, pace.pcgIterations(), "no further").c_str(), app.pcg,
                   timedAs(app.timed[2], "an iteration").c_str());
     say(jacobi, cg, pcg);
 }
@@ -219,7 +223,10 @@ int main() {
         reports("FAIL | this browser cannot draw into float textures (EXT_color_buffer_float)", "");
         return 1;
     }
-    app.sim = std::make_unique<race::Race>(app.dev, asked("side", 256), medium());
+    // Below 32 a side conjugate gradients take r.z to zero, and the next alpha
+    // to 0 / 0, within the iterations that judge whether they get any further:
+    // on 8 a side with Jacobi's preconditioner, from iteration 60 of 84.
+    app.sim = std::make_unique<race::Race>(app.dev, std::max(asked("side", 256), kSmallestSide), medium());
     if (!app.sim->ok()) {
         reports("FAIL | the race could not be made: " + app.sim->why(), "");
         return 1;

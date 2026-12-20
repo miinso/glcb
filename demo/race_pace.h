@@ -8,9 +8,9 @@
 // residual stops falling. Then the conjugate gradients without a
 // preconditioner go on alone, and then Jacobi, each as many steps a frame as
 // a frame has time for (timed by the steps themselves: a frame's own length
-// is the display's), until its residual is within twice the preconditioned's
-// or it has taken a set multiple of their iterations. Then the race rests for
-// four seconds and starts again.
+// is the display's), until its residual is within twice the least the
+// preconditioned left or it has taken a set multiple of their iterations.
+// Then the race rests for four seconds and starts again.
 #pragma once
 
 #include "demo/race_problem.h"
@@ -91,7 +91,7 @@ public:
             cgProgress_.noFurther(cg);
             if (!pcgProgress_.noFurther(pcg)) return;
             doneAt_ = pcg.steps;
-            target_ = pcg.residual;
+            target_ = pcgProgress_.least;  // their residual may no longer be a number
             steps_ = kSteps;
             phase_ = cg.residual <= 2.0 * target_ ? Phase::JacobiAlone : Phase::CgAlone;
         } else if (phase_ == Phase::CgAlone) {
@@ -135,7 +135,7 @@ private:
     uint32_t steps_ = kSteps;  // a frame, of the solver that runs alone
     Progress pcgProgress_, cgProgress_;
     uint64_t doneAt_ = 0;
-    double target_ = 0.0;  // the preconditioned's residual where they got no further
+    double target_ = 0.0;  // the least residual of the preconditioned, once they got no further
     double restSince_ = 0.0;
 };
 

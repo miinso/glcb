@@ -214,6 +214,27 @@ TEST(RacePace, AResidualThatIsNotANumberGetsNoFurther) {
     EXPECT_EQ(pace.doneAt(), 164u);
 }
 
+// Scenario: preconditioned conjugate gradients that are not a number where they get no further are measured by their least
+//   Given a race whose preconditioned conjugate gradients were at a millionth of b from their first frame, and not a
+//     number from iteration 40 on
+//   And whose other two solvers were at 2e-6 of b all along
+//   When the preconditioned get no further, at 66 iterations
+//   Then Jacobi goes on alone: the others are within twice the least the preconditioned left
+TEST(RacePace, ThePreconditionedThatAreNotANumberWhereTheyGetNoFurtherAreMeasuredByTheirLeast) {
+    // Given
+    Pace pace;
+    pace.startsAgain(0.0);
+    const auto residual = [](uint64_t iterations) {
+        return iterations < 40 ? 1e-6 : std::numeric_limits<double>::quiet_NaN();
+    };
+    // When
+    const uint64_t iterations = together(pace, 0, 1000, residual, [](uint64_t) { return 2e-6; });
+    // Then
+    EXPECT_EQ(iterations, 66u);
+    EXPECT_EQ(pace.doneAt(), 66u);
+    EXPECT_EQ(pace.phase(), Phase::JacobiAlone);
+}
+
 // Scenario: once the preconditioned get no further, conjugate gradients without a preconditioner go on alone
 //   Given a race whose preconditioned conjugate gradients got no further at a millionth of b
 //   And whose conjugate gradients without a preconditioner are at a tenth

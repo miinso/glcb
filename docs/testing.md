@@ -153,12 +153,13 @@ The report of the run that passes must hold two more things.
 
 ### The race's page
 
-`demo/race.html` runs `race_wasm`: Jacobi steps and conjugate gradient iterations without a preconditioner and with Jacobi's, on one problem across a slab of water (`?medium=vacuum` takes it away), side by side. With `?report` it judges its first race once the preconditioned conjugate gradients get no further (`race::wrong` in `demo/race_pace.h`, whose suite is `test/unit/race_pace_test.cc`). `tools/wasm/run.sh` runs it five ways, on a grid of 64 a side.
+`demo/race.html` runs `race_wasm`: Jacobi steps and conjugate gradient iterations without a preconditioner and with Jacobi's, on one problem across a slab of water (`?medium=vacuum` takes it away), side by side. With `?report` it judges its first race once the preconditioned conjugate gradients get no further (`race::wrong` in `demo/race_pace.h`, whose suite is `test/unit/race_pace_test.cc`). `tools/wasm/run.sh` runs it six ways, on a grid of 64 a side but one.
 
 | Query | What the script requires |
 | --- | --- |
 | `?side=64&report` | The page passes |
 | `?side=64&medium=vacuum&report` | The page passes |
+| `?side=8&report` | The page passes on a grid of 32 a side, the smallest it races: below that, conjugate gradients reach r.z = 0, and then 0 / 0, before they are judged to get no further |
 | `?side=64&report&expect_jacobi_x_for_cg` | The page fails on the residual of conjugate gradients without a preconditioner, which it holds to Jacobi's x |
 | `?side=64&report&expect_cg_x_for_jacobi` | The page fails on the residual of Jacobi, which it holds to the x of conjugate gradients without a preconditioner |
 | `?side=64&report&expect_cg_x_for_pcg` | The page fails on the residual of conjugate gradients with Jacobi's preconditioner, which it holds to the x of those without |

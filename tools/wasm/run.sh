@@ -190,6 +190,21 @@ for medium in "" "&medium=vacuum"; do
     fi
     echo "$query: $race"
 done
+# Scenario: the race's page races no grid smaller than 32 a side
+#   Given the race page asked for a grid of 8 a side, where conjugate gradients reach r.z = 0, and then 0 / 0, before
+#     they are judged to get no further
+#   When the conjugate gradients with Jacobi's preconditioner get no further
+#   Then it reports PASS, of a grid of 32 by 32
+said="$(node tools/wasm/page.js "$chrome" 'demo/race.html?side=8&report' || true)"
+case "$said" in
+    "PASS |"*"a grid of 32 by 32 "*)
+        echo "demo/race.html?side=8&report: PASS on a grid of 32 by 32, as it must"
+        ;;
+    *)
+        echo "demo/race.html?side=8&report: expected PASS on a grid of 32 by 32, got: $said"
+        status=1
+        ;;
+esac
 # Scenario: a race page that holds a residual to another solver's x fails, on that residual
 #   Given the race page told to hold the residual of one solver to another's x
 #   When the conjugate gradients with Jacobi's preconditioner get no further

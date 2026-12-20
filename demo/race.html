@@ -42,9 +42,10 @@
   };
   fit();
   addEventListener("resize", fit);
-  // A link changes the grid or the medium and keeps the other.
+  // A link changes the grid or the medium and keeps the other, and nothing else: not ?report or a test's switch.
   for (const a of document.querySelectorAll("#sizes a")) {
-    const asked = new URLSearchParams(location.search);
+    const now = new URLSearchParams(location.search), asked = new URLSearchParams();
+    for (const key of ["side", "medium"]) if (now.has(key)) asked.set(key, now.get(key));
     for (const [key, value] of Object.entries(a.dataset)) asked.set(key, value);
     a.href = "?" + asked;
   }
@@ -74,7 +75,9 @@
     g.clearRect(0, 0, w, h);
     const most = Math.max(1000, ...[jacobi, cg, pcg].map((points) => (points.length ? points[points.length - 1][0] : 1)));
     const x = (steps) => pad + (w - 2 * pad) * Math.log10(Math.max(steps, 1)) / Math.log10(most);
-    const y = (left) => 12 + (h - 40) * Math.min(Math.max(-Math.log10(Math.max(left, 1e-30)), 0), 6) / 6;
+    // The plot starts under a strip of two rows that holds the captions, so that no line runs through them.
+    const top = 40;
+    const y = (left) => top + (h - top - 28) * Math.min(Math.max(-Math.log10(Math.max(left, 1e-30)), 0), 6) / 6;
     g.font = "11px ui-monospace, Menlo, Consolas, monospace";
     g.strokeStyle = "#1c2140"; g.fillStyle = "#6f7ab0"; g.lineWidth = 1;
     for (let decade = 0; decade <= 6; decade += 2) {
@@ -82,13 +85,12 @@
       g.fillText(decade ? "1e-" + decade : "1", 4, y(10 ** -decade) + 4);
     }
     for (let steps = 1; steps <= most; steps *= 10) {
-      g.beginPath(); g.moveTo(x(steps), 12); g.lineTo(x(steps), h - 28); g.stroke();
+      g.beginPath(); g.moveTo(x(steps), top); g.lineTo(x(steps), h - 28); g.stroke();
       g.fillText(String(steps), x(steps) - 8, h - 12);
     }
     const captions = ["the residual |b - A x| / |b| against the steps taken, both as logarithms",
                       "GPU times are of this page's kernels, which take A through the faces between cells"];
-    // The captions and the legend sit low in the plot, where the lines come last if at all.
-    captions.forEach((caption, i) => g.fillText(caption, w - pad - g.measureText(caption).width - 8, h - 46 + 14 * i));
+    captions.forEach((caption, i) => g.fillText(caption, Math.max(pad, w - pad - g.measureText(caption).width - 8), 14 + 13 * i));
     // The preconditioned's line is dashed: in vacuum it lies on the other conjugate gradients' and both show.
     const lanes = [[jacobi, "#338ced", [], "Jacobi"], [cg, "#e76624", [], "conjugate gradients"],
                    [pcg, "#00a888", [6, 4], "with Jacobi's preconditioner"]];
@@ -96,7 +98,8 @@
       g.strokeStyle = colour; g.lineWidth = 2; g.setLineDash(dash); g.beginPath();
       points.forEach(([steps, left], k) => (k ? g.lineTo(x(steps), y(left)) : g.moveTo(x(steps), y(left))));
       g.stroke();
-      // The legend: a swatch of the line, and the name in the axes' ink.
+      // The legend, low on the left where the lines come last if at all: a swatch of the line, and the name in the
+      // axes' ink.
       const at = h - 60 + 14 * i;
       g.beginPath(); g.moveTo(pad + 10, at - 4); g.lineTo(pad + 34, at - 4); g.stroke();
       g.fillText(name, pad + 40, at);
