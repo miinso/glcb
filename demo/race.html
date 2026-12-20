@@ -1,22 +1,27 @@
 <!doctype html>
-<!-- Demo: //demo:race_wasm, one Poisson problem solved by Jacobi steps and by
-     conjugate gradient iterations side by side, with glcb kernels on this
+<!-- Demo: //demo:race_wasm, one Poisson problem across a slab of water solved
+     by Jacobi steps and by conjugate gradient iterations without a
+     preconditioner and with Jacobi's, side by side, with glcb kernels on this
      browser's WebGL2. Serve the workspace root and open /demo/race.html.
-     ?side= sets the grid. ?report judges the first race once conjugate
-     gradients get no further, and the title starts with PASS or FAIL;
-     tools/wasm/page.js serves this page and gets that back on /result. -->
+     ?side= sets the grid and ?medium=vacuum takes the water away. ?report
+     judges the first race once the preconditioned conjugate gradients get no
+     further, and the title starts with PASS or FAIL; tools/wasm/page.js
+     serves this page and gets that back on /result. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>glcb: Jacobi against conjugate gradients on WebGL2</title>
+<title>glcb: Jacobi against conjugate gradients, with and without a preconditioner, on WebGL2</title>
 <style>
   html, body { margin: 0; height: 100%; background: #030308; overflow: hidden; }
   #canvas { display: block; width: 100vw; height: calc(100vh - 190px); }
   #curve { display: block; width: 100vw; height: 190px; }
-  .says { position: fixed; top: 10px; margin: 0; color: #cfd6ff; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace;
-          text-shadow: 0 0 4px #000; white-space: pre; pointer-events: none; }
-  #jacobi { left: 12px; }
-  #cg { left: calc(50vw + 12px); }
-  #sizes { position: fixed; right: 12px; top: 10px; font: 13px ui-monospace, Menlo, Consolas, monospace; }
+  .says { position: fixed; top: 10px; margin: 0; padding-left: 8px; color: #cfd6ff;
+          font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace; text-shadow: 0 0 4px #000; white-space: pre;
+          pointer-events: none; border-left: 3px solid; }
+  /* Each lane's colour is its line's in the plot below. */
+  #jacobi { left: 12px; border-color: #338ced; }
+  #cg { left: calc(33.333vw + 12px); border-color: #e76624; }
+  #pcg { left: calc(66.667vw + 12px); border-color: #00a888; }
+  #sizes { position: fixed; right: 12px; bottom: 200px; font: 13px ui-monospace, Menlo, Consolas, monospace; }
   #sizes a { color: #8fa2ff; margin-left: 14px; text-decoration: none; }
   #sizes a:hover { color: #fff; }
 </style>
@@ -24,8 +29,10 @@
 <canvas id="curve"></canvas>
 <pre class="says" id="jacobi">starting</pre>
 <pre class="says" id="cg"></pre>
+<pre class="says" id="pcg"></pre>
 <div id="sizes">
-  <a href="?side=128">128</a><a href="?side=256">256</a><a href="?side=512">512</a><a href="?side=1024">1024 a side</a>
+  <a data-side="128">128</a><a data-side="256">256</a><a data-side="512">512</a><a data-side="1024">1024 a side</a>
+  <a data-medium="slab">a slab of water</a><a data-medium="vacuum">vacuum</a>
 </div>
 <script>
   const canvas = document.getElementById("canvas"), curve = document.getElementById("curve");
@@ -35,26 +42,37 @@
   };
   fit();
   addEventListener("resize", fit);
+  // A link changes the grid or the medium and keeps the other.
+  for (const a of document.querySelectorAll("#sizes a")) {
+    const asked = new URLSearchParams(location.search);
+    for (const [key, value] of Object.entries(a.dataset)) asked.set(key, value);
+    a.href = "?" + asked;
+  }
 
   // The residuals so far: [steps, residual] of each solver.
-  let jacobi = [], cg = [];
-  function raceRestarts() { jacobi = []; cg = []; }
-  function racePoint(jacobiSteps, jacobiLeft, cgIterations, cgLeft) {
-    if (!jacobi.length || jacobi[jacobi.length - 1][0] !== jacobiSteps) jacobi.push([jacobiSteps, jacobiLeft]);
-    if (!cg.length || cg[cg.length - 1][0] !== cgIterations) cg.push([cgIterations, cgLeft]);
+  let jacobi = [], cg = [], pcg = [];
+  function raceRestarts() { jacobi = []; cg = []; pcg = []; }
+  const add = (points, steps, left) => {
+    if (!points.length || points[points.length - 1][0] !== steps) points.push([steps, left]);
+  };
+  function racePoint(jacobiSteps, jacobiLeft, cgIterations, cgLeft, pcgIterations, pcgLeft) {
+    add(jacobi, jacobiSteps, jacobiLeft);
+    add(cg, cgIterations, cgLeft);
+    add(pcg, pcgIterations, pcgLeft);
     draw();
   }
   let failed = false;  // a failure, once said, stays on the page
-  function raceSays(left, right) {
+  function raceSays(left, middle, right) {
     if (failed) return;
     document.getElementById("jacobi").textContent = left;
-    document.getElementById("cg").textContent = right;
+    document.getElementById("cg").textContent = middle;
+    document.getElementById("pcg").textContent = right;
   }
   // Both axes are logarithms: steps from 1 to the most taken, the residual from 1 down to 1e-6 of |b|.
   function draw() {
     const g = curve.getContext("2d"), w = curve.width, h = curve.height, pad = 34;
     g.clearRect(0, 0, w, h);
-    const most = Math.max(1000, jacobi.length ? jacobi[jacobi.length - 1][0] : 1);
+    const most = Math.max(1000, ...[jacobi, cg, pcg].map((points) => (points.length ? points[points.length - 1][0] : 1)));
     const x = (steps) => pad + (w - 2 * pad) * Math.log10(Math.max(steps, 1)) / Math.log10(most);
     const y = (left) => 12 + (h - 40) * Math.min(Math.max(-Math.log10(Math.max(left, 1e-30)), 0), 6) / 6;
     g.font = "11px ui-monospace, Menlo, Consolas, monospace";
@@ -67,15 +85,23 @@
       g.beginPath(); g.moveTo(x(steps), 12); g.lineTo(x(steps), h - 28); g.stroke();
       g.fillText(String(steps), x(steps) - 8, h - 12);
     }
-    const caption = "the residual |b - A x| / |b| against the steps taken, both as logarithms";
-    g.fillText(caption, w - pad - g.measureText(caption).width - 8, 24);
-    const line = (points, colour) => {
-      g.strokeStyle = colour; g.lineWidth = 2; g.beginPath();
-      points.forEach(([steps, left], i) => (i ? g.lineTo(x(steps), y(left)) : g.moveTo(x(steps), y(left))));
+    const captions = ["the residual |b - A x| / |b| against the steps taken, both as logarithms",
+                      "GPU times are of this page's kernels, which take A through the faces between cells"];
+    // The captions and the legend sit low in the plot, where the lines come last if at all.
+    captions.forEach((caption, i) => g.fillText(caption, w - pad - g.measureText(caption).width - 8, h - 46 + 14 * i));
+    // The preconditioned's line is dashed: in vacuum it lies on the other conjugate gradients' and both show.
+    const lanes = [[jacobi, "#338ced", [], "Jacobi"], [cg, "#e76624", [], "conjugate gradients"],
+                   [pcg, "#00a888", [6, 4], "with Jacobi's preconditioner"]];
+    lanes.forEach(([points, colour, dash, name], i) => {
+      g.strokeStyle = colour; g.lineWidth = 2; g.setLineDash(dash); g.beginPath();
+      points.forEach(([steps, left], k) => (k ? g.lineTo(x(steps), y(left)) : g.moveTo(x(steps), y(left))));
       g.stroke();
-    };
-    line(jacobi, "#5b8cff");
-    line(cg, "#ff9a3d");
+      // The legend: a swatch of the line, and the name in the axes' ink.
+      const at = h - 60 + 14 * i;
+      g.beginPath(); g.moveTo(pad + 10, at - 4); g.lineTo(pad + 34, at - 4); g.stroke();
+      g.fillText(name, pad + 40, at);
+    });
+    g.setLineDash([]);
   }
 
   // What the program calls with its verdict on the first race (?report), or

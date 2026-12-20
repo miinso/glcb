@@ -90,8 +90,11 @@ const PAGES = [
     { page: 'tools/replay/index.html', needs: ['tools/replay/trace.js'] },
     { page: 'test/wasm/smoke.html', needs: ['bazel-bin/test/wasm/smoke.js', 'bazel-bin/test/wasm/smoke.wasm'] },
     { page: 'bench/dispatch_page.html', needs: ['bazel-bin/bench/dispatch_page.js', 'bazel-bin/bench/dispatch_page.wasm'] },
-    // The race at the page's own grid, 256 a side, whose sums go in blocks of the texture.
+    // The race at the page's own grid, 256 a side, whose sums go in blocks of the texture, across its slab of water.
     { page: 'demo/race.html?report', needs: ['bazel-bin/demo/race_page.js', 'bazel-bin/demo/race_page.wasm'] },
+    // And in vacuum, where the two conjugate gradients have to leave the same residual: Jacobi's preconditioner
+    // scales by a quarter, which rounds nothing, whether or not the driver fuses a product into its sum.
+    { page: 'demo/race.html?medium=vacuum&report', needs: ['bazel-bin/demo/race_page.js', 'bazel-bin/demo/race_page.wasm'] },
 ];
 
 const found = browsers();

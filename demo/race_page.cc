@@ -3,11 +3,14 @@
 //   bazel build --config=wasm //demo:race_wasm
 //   python3 -m http.server 8000        # from the workspace root, then open /demo/race.html
 //
-// ?side=256 sets the grid. ?report judges the first race once conjugate
-// gradients get no further (race::wrong) and says so to tools/wasm/page.js;
-// ?report&expect_jacobi_x_for_cg holds the conjugate gradients' residual to
-// Jacobi's x, and ?report&expect_cg_x_for_jacobi Jacobi's to theirs:
-// judgements that have to fail, each on its own residual.
+// ?side=256 sets the grid, and ?medium=vacuum takes the slab of water away.
+// ?report judges the first race once the conjugate gradients with Jacobi's
+// preconditioner get no further (race::wrong) and says so to
+// tools/wasm/page.js. ?report&expect_jacobi_x_for_cg holds the residual of
+// the conjugate gradients without a preconditioner to Jacobi's x,
+// ?report&expect_cg_x_for_jacobi Jacobi's to theirs and
+// ?report&expect_cg_x_for_pcg the preconditioned's to theirs: judgements
+// that have to fail, each on its own residual.
 #include "demo/race.h"
 #include "demo/race_pace.h"
 #include "demo/race_problem.h"
@@ -24,16 +27,28 @@
 
 namespace {
 
+// The GPU's time for a step of one solver, where the browser has a timer.
+// Device::gpuMs is of a frame a few before (its ring holds four queries): it
+// is divided by this frame's steps only once they have held for twice that.
+struct Timed {
+    uint32_t last = 0, same = 0;  // the steps of the last frame that took any, and the frames since they changed
+    double ms = 0.0;
+    void took(uint32_t steps, double gpuMs) {
+        same = steps == last ? same + 1 : 0;
+        last = steps;
+        if (same >= 8 && gpuMs > 0.0) ms = gpuMs / steps;
+    }
+};
+
 struct App {
     glcb::Device dev;
     glcb::CommandBuffer cb{dev.caps().uboAlign};
     std::unique_ptr<race::Race> sim;
     race::Pace pace;
-    bool report = false, jacobiXForCg = false, cgXForJacobi = false, reported = false;
-    double jacobi = 1.0, cg = 1.0;      // the residuals, of |b|
+    bool report = false, jacobiXForCg = false, cgXForJacobi = false, cgXForPcg = false, reported = false;
+    double jacobi = 1.0, cg = 1.0, pcg = 1.0;  // the residuals, of |b|
     double saidAt = 0.0;
-    double jacobiMs = 0.0, cgMs = 0.0;  // the GPU's time for a step of each, where the browser has a timer
-    uint32_t lastSteps = 0, sameSteps = 0;  // Jacobi's steps a frame, and the frames since they last changed
+    Timed timed[3];  // by race::Lane, each on the timer of that number
 };
 
 bool has(const char* word) {
@@ -47,8 +62,14 @@ uint32_t asked(const char* name, uint32_t otherwise) {
     }, name, otherwise));
 }
 
-void say(const std::string& jacobi, const std::string& cg) {
-    EM_ASM({ raceSays(UTF8ToString($0), UTF8ToString($1)); }, jacobi.c_str(), cg.c_str());
+race::Medium medium() {
+    const bool vacuum =
+        EM_ASM_INT({ return new URLSearchParams(location.search).get(UTF8ToString($0)) === "vacuum" ? 1 : 0; }, "medium") != 0;
+    return vacuum ? race::Medium::Vacuum : race::Medium::Slab;
+}
+
+void say(const std::string& jacobi, const std::string& cg, const std::string& pcg) {
+    EM_ASM({ raceSays(UTF8ToString($0), UTF8ToString($1), UTF8ToString($2)); }, jacobi.c_str(), cg.c_str(), pcg.c_str());
 }
 
 // The page's verdict, and what it says under it.
@@ -56,28 +77,50 @@ void reports(const std::string& verdict, const std::string& said) {
     EM_ASM({ raceReports(UTF8ToString($0), UTF8ToString($1)); }, verdict.c_str(), said.c_str());
 }
 
-// The first race, judged where conjugate gradients got no further: the
-// residuals the device summed against the CPU's of the x read back.
+// The first race, judged where the preconditioned conjugate gradients got no
+// further: the residuals the device summed against the CPU's of the x read back.
 void judge(App& app) {
     race::Race& sim = *app.sim;
     const uint32_t side = sim.side(), maxSide = app.dev.caps().textureSize;
-    const std::vector<float> b = race::charges(side), jacobiX = sim.x(race::Lane::Jacobi), cgX = sim.x(race::Lane::Cg);
+    const std::vector<float> b = race::charges(side), jacobiX = sim.x(race::Lane::Jacobi), cgX = sim.x(race::Lane::Cg),
+                             pcgX = sim.x(race::Lane::Pcg);
     app.dev.invalidate();
+    const race::Stencil a = race::stencil(side, sim.medium());
     race::Finish f;
-    f.iterations = app.pace.cgDoneAt();
+    f.medium = sim.medium();
+    f.iterations = app.pace.doneAt();
     f.jacobi = app.jacobi;
     f.cg = app.cg;
-    f.jacobiOnCpu = race::residualOf(b, app.cgXForJacobi ? cgX : jacobiX, side, maxSide);
-    f.cgOnCpu = race::residualOf(b, app.jacobiXForCg ? jacobiX : cgX, side, maxSide);
+    f.pcg = app.pcg;
+    f.jacobiOnCpu = race::residualOf(b, app.cgXForJacobi ? cgX : jacobiX, a, maxSide);
+    f.cgOnCpu = race::residualOf(b, app.jacobiXForCg ? jacobiX : cgX, a, maxSide);
+    f.pcgOnCpu = race::residualOf(b, app.cgXForPcg ? cgX : pcgX, a, maxSide);
     while (glGetError() != GL_NO_ERROR) ++f.glErrors;
     const std::string why = race::wrong(f);
-    char said[300];
+    char said[400];
     std::snprintf(said, sizeof said,
-                  "a grid of %u by %u: conjugate gradients left %.3e of b after %llu iterations, Jacobi %.3e after as "
-                  "many steps; the CPU's of their x: %.3e and %.3e",
-                  unsigned(side), unsigned(side), f.cg, static_cast<unsigned long long>(f.iterations), f.jacobi,
-                  f.cgOnCpu, f.jacobiOnCpu);
+                  "a grid of %u by %u %s: after %llu iterations conjugate gradients left %.3e of b with Jacobi's "
+                  "preconditioner and %.3e without, Jacobi %.3e after as many steps; the CPU's of their x: %.3e, %.3e "
+                  "and %.3e",
+                  unsigned(side), unsigned(side), sim.medium() == race::Medium::Slab ? "across a slab of water" : "in vacuum",
+                  static_cast<unsigned long long>(f.iterations), f.pcg, f.cg, f.jacobi, f.pcgOnCpu, f.cgOnCpu,
+                  f.jacobiOnCpu);
     reports(why.empty() ? "PASS" : "FAIL | " + why, said);
+}
+
+// What a lane is doing this frame: its steps a frame, or why it takes none.
+std::string doing(const race::Pace& pace, uint32_t steps, const char* idle) {
+    char text[60];
+    if (pace.phase() == race::Phase::Rest) return "resting";
+    if (steps == 0) return idle;
+    std::snprintf(text, sizeof text, "%u a frame", unsigned(steps));
+    return text;
+}
+
+std::string timedAs(const Timed& t, const char* step) {
+    char text[80] = "";
+    if (t.ms > 0.0) std::snprintf(text, sizeof text, "\n%.3f ms of GPU %s", t.ms, step);
+    return text;
 }
 
 void frame(void* arg) {
@@ -97,23 +140,15 @@ void frame(void* arg) {
         emscripten_run_script("raceRestarts()");
     }
     if (pace.phase() != race::Phase::Rest) {
-        const uint32_t steps = pace.jacobiSteps(), iterations = pace.cgIterations();
-        compute.timer = 0;
-        app.cb.reset();
-        sim.recordJacobi(app.cb, steps);
-        app.dev.submit(compute, app.cb);
-        // Device::gpuMs is of a frame a few before (its ring holds four
-        // queries): it is divided by this frame's steps only once they have
-        // held for twice that.
-        app.sameSteps = steps == app.lastSteps ? app.sameSteps + 1 : 0;
-        app.lastSteps = steps;
-        if (app.sameSteps >= 8 && app.dev.gpuMs(0) > 0.0) app.jacobiMs = app.dev.gpuMs(0) / steps;
-        if (iterations) {
-            compute.timer = 1;
+        const uint32_t steps[3] = {pace.jacobiSteps(), pace.cgIterations(), pace.pcgIterations()};
+        for (int lane = 0; lane < 3; ++lane) {
+            if (steps[lane] == 0) continue;
+            compute.timer = lane;
             app.cb.reset();
-            sim.recordCg(app.cb, iterations);
+            if (lane == 0) sim.recordJacobi(app.cb, steps[0]);
+            else sim.recordCg(app.cb, steps[lane], lane == 1 ? race::Preconditioner::None : race::Preconditioner::Jacobi);
             app.dev.submit(compute, app.cb);
-            if (app.dev.gpuMs(1) > 0.0) app.cgMs = app.dev.gpuMs(1) / iterations;
+            app.timed[lane].took(steps[lane], app.dev.gpuMs(uint32_t(lane)));
         }
         compute.timer = -1;
         app.cb.reset();
@@ -121,11 +156,15 @@ void frame(void* arg) {
         app.dev.submit(compute, app.cb);
         app.jacobi = sim.residual(race::Lane::Jacobi);
         app.cg = sim.residual(race::Lane::Cg);
+        app.pcg = sim.residual(race::Lane::Pcg);
         app.dev.invalidate();  // the reads bound things of their own
         pace.stepsTook(emscripten_get_now() - now);  // the reads waited for the steps
-        EM_ASM({ racePoint($0, $1, $2, $3); }, double(sim.jacobiSteps()), app.jacobi, double(sim.cgIterations()), app.cg);
-        pace.after(now, sim.jacobiSteps(), app.jacobi, sim.cgIterations(), app.cg);
-        if (app.report && !app.reported && pace.cgDoneAt() != 0) {
+        const uint64_t jacobiSteps = sim.jacobiSteps(), cgIterations = sim.cgIterations(),
+                       pcgIterations = sim.cgIterations(race::Preconditioner::Jacobi);
+        EM_ASM({ racePoint($0, $1, $2, $3, $4, $5); }, double(jacobiSteps), app.jacobi, double(cgIterations), app.cg,
+               double(pcgIterations), app.pcg);
+        pace.after(now, {jacobiSteps, app.jacobi}, {cgIterations, app.cg}, {pcgIterations, app.pcg});
+        if (app.report && !app.reported && pace.doneAt() != 0) {
             app.reported = true;
             judge(app);
         }
@@ -141,17 +180,20 @@ void frame(void* arg) {
 
     if (now - app.saidAt < 250.0) return;
     app.saidAt = now;
-    char jacobi[300], cg[300], timed[80] = "", rate[40] = "resting";
-    if (app.jacobiMs > 0.0) std::snprintf(timed, sizeof timed, "\n%.3f ms of GPU a step", app.jacobiMs);
-    if (pace.phase() != race::Phase::Rest) std::snprintf(rate, sizeof rate, "%u a frame", unsigned(pace.jacobiSteps()));
+    char jacobi[300], cg[300], pcg[300];
     std::snprintf(jacobi, sizeof jacobi, "Jacobi\n%llu steps, %s\nresidual %.2e of |b|%s",
-                  static_cast<unsigned long long>(sim.jacobiSteps()), rate, app.jacobi, timed);
-    timed[0] = 0;
-    if (app.cgMs > 0.0) std::snprintf(timed, sizeof timed, "\n%.3f ms of GPU an iteration", app.cgMs);
-    std::snprintf(cg, sizeof cg, "conjugate gradients\n%llu iterations%s\nresidual %.2e of |b|%s",
+                  static_cast<unsigned long long>(sim.jacobiSteps()),
+                  doing(pace, pace.jacobiSteps(), "waiting for conjugate gradients").c_str(), app.jacobi,
+                  timedAs(app.timed[0], "a step").c_str());
+    std::snprintf(cg, sizeof cg, "conjugate gradients\n%llu iterations, %s\nresidual %.2e of |b|%s",
                   static_cast<unsigned long long>(sim.cgIterations()),
-                  pace.cgDoneAt() != 0 ? ": no further in 32-bit floats" : "", app.cg, timed);
-    say(jacobi, cg);
+                  doing(pace, pace.cgIterations(), "stopped").c_str(), app.cg,
+                  timedAs(app.timed[1], "an iteration").c_str());
+    std::snprintf(pcg, sizeof pcg, "with Jacobi's preconditioner\n%llu iterations, %s\nresidual %.2e of |b|%s",
+                  static_cast<unsigned long long>(sim.cgIterations(race::Preconditioner::Jacobi)),
+                  doing(pace, pace.pcgIterations(), "no further in 32-bit floats").c_str(), app.pcg,
+                  timedAs(app.timed[2], "an iteration").c_str());
+    say(jacobi, cg, pcg);
 }
 
 }  // namespace
@@ -177,7 +219,7 @@ int main() {
         reports("FAIL | this browser cannot draw into float textures (EXT_color_buffer_float)", "");
         return 1;
     }
-    app.sim = std::make_unique<race::Race>(app.dev, asked("side", 256));
+    app.sim = std::make_unique<race::Race>(app.dev, asked("side", 256), medium());
     if (!app.sim->ok()) {
         reports("FAIL | the race could not be made: " + app.sim->why(), "");
         return 1;
@@ -185,6 +227,7 @@ int main() {
     app.report = has("report");
     app.jacobiXForCg = has("expect_jacobi_x_for_cg");
     app.cgXForJacobi = has("expect_cg_x_for_jacobi");
+    app.cgXForPcg = has("expect_cg_x_for_pcg");
     emscripten_set_main_loop_arg(frame, &app, 0, true);
     return 0;
 }

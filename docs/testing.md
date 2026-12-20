@@ -153,15 +153,17 @@ The report of the run that passes must hold two more things.
 
 ### The race's page
 
-`demo/race.html` runs `race_wasm`: Jacobi steps and conjugate gradient iterations on one problem, side by side. With `?report` it judges its first race once conjugate gradients get no further (`race::wrong` in `demo/race_pace.h`, whose suite is `test/unit/race_pace_test.cc`). `tools/wasm/run.sh` runs it three ways, on a grid of 64 a side.
+`demo/race.html` runs `race_wasm`: Jacobi steps and conjugate gradient iterations without a preconditioner and with Jacobi's, on one problem across a slab of water (`?medium=vacuum` takes it away), side by side. With `?report` it judges its first race once the preconditioned conjugate gradients get no further (`race::wrong` in `demo/race_pace.h`, whose suite is `test/unit/race_pace_test.cc`). `tools/wasm/run.sh` runs it five ways, on a grid of 64 a side.
 
 | Query | What the script requires |
 | --- | --- |
 | `?side=64&report` | The page passes |
-| `?side=64&report&expect_jacobi_x_for_cg` | The page fails on the residual of conjugate gradients, which it holds to Jacobi's x |
-| `?side=64&report&expect_cg_x_for_jacobi` | The page fails on the residual of Jacobi, which it holds to the x of conjugate gradients |
+| `?side=64&medium=vacuum&report` | The page passes |
+| `?side=64&report&expect_jacobi_x_for_cg` | The page fails on the residual of conjugate gradients without a preconditioner, which it holds to Jacobi's x |
+| `?side=64&report&expect_cg_x_for_jacobi` | The page fails on the residual of Jacobi, which it holds to the x of conjugate gradients without a preconditioner |
+| `?side=64&report&expect_cg_x_for_pcg` | The page fails on the residual of conjugate gradients with Jacobi's preconditioner, which it holds to the x of those without |
 
-`tools/gpu/run.js` opens `?report`, on the page's own grid of 256 a side, on the graphics cards of the `gpu` jobs.
+`tools/gpu/run.js` opens `?report` and `?medium=vacuum&report`, on the page's own grid of 256 a side, on the graphics cards of the `gpu` jobs. The times the page shows are of its own kernels, which take A through the faces between cells; the benchmark's take it as 4 and -1.
 
 ### The tags
 

@@ -217,12 +217,12 @@ TEST_F(RaceTest, AFrameReadsBackOneNumberForEachSolver) {
     EXPECT_EQ(calls("gl.texSubImage2D", from), 0) << trace(from);
 }
 
-// Scenario: the picture is one triangle over the canvas that samples both solvers' x
+// Scenario: the picture is one triangle over the canvas that samples the three solvers' x
 //   Given a race on a grid of 64 a side, whose 4096 elements take rows of 2048 texels on this context
 //   When the picture is recorded for a canvas of 256 by 128, with 16 drawn brightest, and submitted
-//   Then it is one draw of three vertices, with a texture on unit 0 and another on unit 1
-//   And the View block holds the grid's side, the rows' width, the canvas and the brightest value
-TEST_F(RaceTest, ThePictureIsOneTriangleThatSamplesBothSolvers) {
+//   Then it is one draw of three vertices, with a texture on each of units 0, 1 and 2, no two the same
+//   And the View block holds the grid's side, the rows' width, no rows of water, the canvas and the brightest value
+TEST_F(RaceTest, ThePictureIsOneTriangleThatSamplesTheThreeSolvers) {
     // Given
     glcb::Device dev;
     race::Race sim(dev, 64);
@@ -242,15 +242,45 @@ TEST_F(RaceTest, ThePictureIsOneTriangleThatSamplesBothSolvers) {
     std::vector<std::string> bound;
     for (size_t i = from; i < g_log.size(); ++i)
         if (g_log[i].rfind("gl.bindTexture(", 0) == 0) bound.push_back(g_log[i]);
-    ASSERT_EQ(bound.size(), 2u) << trace(from);  // unit 0 is the one a context starts with
+    ASSERT_EQ(bound.size(), 3u) << trace(from);  // unit 0 is the one a context starts with
     EXPECT_NE(bound[0], bound[1]);
-    EXPECT_TRUE(gltest::inOrder({bound[0], js("gl.activeTexture", GL_TEXTURE0 + 1), bound[1]}, from)) << trace(from);
+    EXPECT_NE(bound[1], bound[2]);
+    EXPECT_NE(bound[0], bound[2]);
+    EXPECT_TRUE(gltest::inOrder({bound[0], js("gl.activeTexture", GL_TEXTURE0 + 1), bound[1],
+                                 js("gl.activeTexture", GL_TEXTURE0 + 2), bound[2]},
+                                from))
+        << trace(from);
     const std::vector<int> bytes = uploaded(from);
     EXPECT_EQ(at<int32_t>(bytes, 0), 64);
     EXPECT_EQ(at<int32_t>(bytes, 4), 2048);
+    EXPECT_EQ(at<int32_t>(bytes, 8), 0);
+    EXPECT_EQ(at<int32_t>(bytes, 12), 0);
     EXPECT_EQ(at<float>(bytes, 16), 256.0f);
     EXPECT_EQ(at<float>(bytes, 20), 128.0f);
     EXPECT_EQ(at<float>(bytes, 24), 16.0f);
+}
+
+// Scenario: the picture of a race across a slab is told which rows are water
+//   Given a race on a grid of 64 a side across a slab of water
+//   When the picture is recorded and submitted
+//   Then the View block holds the rows whose middle is between 0.42 and 0.58 of the side: from 27 to before 37
+TEST_F(RaceTest, ThePictureOfARaceAcrossASlabIsToldWhichRowsAreWater) {
+    // Given
+    glcb::Device dev;
+    race::Race sim(dev, 64, race::Medium::Slab);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    glcb::PassDesc pass;
+    pass.width = 256;
+    pass.height = 128;
+    glcb::CommandBuffer cb(dev.caps().uboAlign);
+    const size_t from = g_log.size();
+    // When
+    sim.recordDraw(cb, 256, 128, 16.0f);
+    dev.submit(pass, cb);
+    // Then
+    const std::vector<int> bytes = uploaded(from);
+    EXPECT_EQ(at<int32_t>(bytes, 8), 27);
+    EXPECT_EQ(at<int32_t>(bytes, 12), 37);
 }
 
 // Scenario: a race that is gone leaves its vertex array's name to be bound again
