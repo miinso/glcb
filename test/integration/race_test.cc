@@ -1,6 +1,7 @@
 // Feature: demo/race.h against the mock: what a race of Jacobi steps and
-// conjugate gradient iterations draws, what it moves between the CPU and the
-// driver, and when it is refused. Its numbers are judged on a real driver, in
+// conjugate gradient iterations, with and without Jacobi's preconditioner,
+// draws, what it moves between the CPU and the driver, and when it is
+// refused. Its numbers are judged on a real driver, in
 // //test/real_gl:race_test.
 #include "demo/race.h"
 
@@ -17,6 +18,9 @@ using gltest::calls;
 using gltest::js;
 using gltest::trace;
 using gltest::uploaded;
+using race::Lane;
+using race::Medium;
+using race::Preconditioner;
 using ::testing::HasSubstr;
 
 class RaceTest : public gltest::GlTest {
@@ -42,6 +46,15 @@ T at(const std::vector<int>& bytes, size_t at) {
     return value;
 }
 
+// The texture uploads logged from `from` on whose format is `format`.
+int uploadsOf(GLenum format, size_t from) {
+    const std::string of = "," + std::to_string(format) + "," + std::to_string(GL_FLOAT) + ",new Float32Array(";
+    int count = 0;
+    for (size_t i = from; i < g_log.size(); ++i)
+        if (g_log[i].rfind("gl.texSubImage2D(", 0) == 0 && g_log[i].find(of) != std::string::npos) ++count;
+    return count;
+}
+
 // The framebuffers bound for the draws logged from `from` on, one for each draw.
 std::vector<std::string> drawnInto(size_t from) {
     std::vector<std::string> into;
@@ -51,6 +64,26 @@ std::vector<std::string> drawnInto(size_t from) {
         if (g_log[i].rfind("gl.drawArrays(", 0) == 0) into.push_back(bound);
     }
     return into;
+}
+
+// Scenario: a race in a medium sends its stencil to the device with its right-hand side, and nothing else
+//   Given a grid of 64 a side crossed by a slab of water
+//   When a race is made on it
+//   Then four arrays were uploaded: the faces, four floats a cell, and b, the diagonal and its inverse, one float each
+//   And the race says which medium it is in
+TEST_F(RaceTest, ARaceInAMediumSendsItsStencilWithItsRightHandSide) {
+    // Given
+    glcb::Device dev;
+    const size_t from = g_log.size();
+    // When
+    race::Race sim(dev, 64, Medium::Slab);
+    // Then
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 4) << trace(from);
+    EXPECT_EQ(uploadsOf(GL_RGBA, from), 1) << trace(from);
+    EXPECT_EQ(uploadsOf(GL_RED, from), 3) << trace(from);
+    EXPECT_EQ(sim.medium(), Medium::Slab);
+    EXPECT_EQ(race::Race(dev, 64).medium(), Medium::Vacuum);
 }
 
 // Scenario: Jacobi's steps are a draw each, into two arrays in turn, and move no numbers
@@ -102,12 +135,37 @@ TEST_F(RaceTest, AnIterationOfConjugateGradientsNeverLeavesTheDevice) {
     EXPECT_EQ(sim.cgIterations(), 2u);
 }
 
-// Scenario: a restart draws both starts and the first sum of r.r, and counts no step
+// Scenario: Jacobi's preconditioner costs an iteration no draw
+//   Given a race on a grid of 64 a side crossed by a slab of water, that has been started
+//   When 2 iterations with Jacobi's preconditioner are recorded and submitted
+//   Then each is 7 draws, as an iteration without it is: z = r / the diagonal is worked out where r.z and p are
+//   And no texture was uploaded to, no pixel was read and no gathered array was copied
+//   And they count apart from the iterations without it
+TEST_F(RaceTest, JacobisPreconditionerCostsAnIterationNoDraw) {
+    // Given
+    glcb::Device dev;
+    race::Race sim(dev, 64, Medium::Slab);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    compute(dev, [&](glcb::CommandBuffer& cb) { sim.recordRestart(cb); });
+    const size_t from = g_log.size();
+    // When
+    compute(dev, [&](glcb::CommandBuffer& cb) { sim.recordCg(cb, 2, Preconditioner::Jacobi); });
+    // Then
+    EXPECT_EQ(calls("gl.drawArrays", from), 14) << trace(from);
+    EXPECT_EQ(calls("gl.texSubImage2D", from), 0) << trace(from);
+    EXPECT_EQ(calls("gl.readPixels", from), 0) << trace(from);
+    EXPECT_EQ(dev.gatherCopies(), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::Jacobi), 2u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::None), 0u);
+}
+
+// Scenario: a restart draws the three starts and the first sums, and counts no step
 //   Given a race on a grid of 64 a side that has taken 4 steps of each solver
 //   When it is restarted
-//   Then there are 4 draws: Jacobi's x cleared, the conjugate gradients' x, r and p started, and the two stages of r.r
-//   And neither solver has counted a step
-TEST_F(RaceTest, ARestartDrawsBothStartsAndTheFirstSum) {
+//   Then there are 7 draws: Jacobi's x cleared, and for each conjugate gradients x, r and p started and the two
+//     stages of r.r or r.z
+//   And no solver has counted a step
+TEST_F(RaceTest, ARestartDrawsTheThreeStartsAndTheFirstSums) {
     // Given
     glcb::Device dev;
     race::Race sim(dev, 64);
@@ -116,21 +174,23 @@ TEST_F(RaceTest, ARestartDrawsBothStartsAndTheFirstSum) {
         sim.recordRestart(cb);
         sim.recordJacobi(cb, 4);
         sim.recordCg(cb, 4);
+        sim.recordCg(cb, 4, Preconditioner::Jacobi);
     });
     const size_t from = g_log.size();
     // When
     compute(dev, [&](glcb::CommandBuffer& cb) { sim.recordRestart(cb); });
     // Then
-    EXPECT_EQ(calls("gl.drawArrays", from), 4) << trace(from);
+    EXPECT_EQ(calls("gl.drawArrays", from), 7) << trace(from);
     EXPECT_EQ(sim.jacobiSteps(), 0u);
-    EXPECT_EQ(sim.cgIterations(), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::None), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::Jacobi), 0u);
 }
 
 // Scenario: a frame reads back one number for each solver
 //   Given a race on a grid of 64 a side that has taken 2 steps of each, and whose residuals were recorded
-//   When both residuals are read
-//   Then the residuals were 6 draws, b - A x and its two stages for each solver
-//   And two pixels were read, the first of each result's texture, and nothing was uploaded
+//   When the three residuals are read
+//   Then the residuals were 9 draws, b - A x and its two stages for each solver
+//   And three pixels were read, the first of each result's texture, and nothing was uploaded
 TEST_F(RaceTest, AFrameReadsBackOneNumberForEachSolver) {
     // Given
     glcb::Device dev;
@@ -141,19 +201,19 @@ TEST_F(RaceTest, AFrameReadsBackOneNumberForEachSolver) {
         sim.recordRestart(cb);
         sim.recordJacobi(cb, 2);
         sim.recordCg(cb, 2);
+        sim.recordCg(cb, 2, Preconditioner::Jacobi);
     });
     const size_t residuals = g_log.size();
     compute(dev, [&](glcb::CommandBuffer& cb) { sim.recordResiduals(cb); });
     const size_t read = g_log.size();
     // When
-    (void)sim.residual(0);
-    (void)sim.residual(1);
+    for (const Lane lane : {Lane::Jacobi, Lane::Cg, Lane::Pcg}) (void)sim.residual(lane);
     // Then
-    EXPECT_EQ(calls("gl.drawArrays", residuals), 6) << trace(residuals);
-    EXPECT_EQ(calls("gl.readPixels", read), 2) << trace(read);
+    EXPECT_EQ(calls("gl.drawArrays", residuals), 9) << trace(residuals);
+    EXPECT_EQ(calls("gl.readPixels", read), 3) << trace(read);
     const std::string onePixel = "gl.readPixels(0,0,1,1," + std::to_string(GL_RGBA) + "," + std::to_string(GL_FLOAT) + ",";
-    EXPECT_EQ(calls(onePixel, read), 2) << trace(read);
-    EXPECT_EQ(calls("gl.readPixels", from), 2) << trace(from);
+    EXPECT_EQ(calls(onePixel, read), 3) << trace(read);
+    EXPECT_EQ(calls("gl.readPixels", from), 3) << trace(from);
     EXPECT_EQ(calls("gl.texSubImage2D", from), 0) << trace(from);
 }
 
@@ -304,10 +364,13 @@ TEST_P(ARefusedShader, RefusesTheRace) {
 
 INSTANTIATE_TEST_SUITE_P(
     RaceTest, ARefusedShader,
-    ::testing::Values(Refused{"_clear(inout State s", "clear"}, Refused{"s.r = s.b;", "start"},
-                      Refused{"s.left = s.b", "residual"}, Refused{"(s.b + l + r + d + u) * 0.25", "relax"},
-                      Refused{"s.q = 4.0 * load_p(gid)", "apply"}, Refused{"float alpha", "advance"},
-                      Refused{"float beta", "direct"}, Refused{"load_r(i) * load_r(i)", "r.r"},
+    ::testing::Values(Refused{"_clear(inout State s", "clear"}, Refused{"s.p = s.b;", "start"},
+                      Refused{"s.p = s.inverse * s.b;", "start with Jacobi's preconditioner"},
+                      Refused{"s.left = s.b", "residual"}, Refused{"(s.b + s.faces.x * l)", "relax"},
+                      Refused{"s.q = ", "apply"}, Refused{"float alpha", "advance"},
+                      Refused{"s.p = s.r + beta * s.p;", "direct"},
+                      Refused{"s.p = s.inverse * s.r + beta * s.p;", "direct with Jacobi's preconditioner"},
+                      Refused{"load_r(i) * load_r(i)", "r.r"}, Refused{"load_r(i) * (load_inverse(i) * load_r(i))", "r.z"},
                       Refused{"load_p(i) * load_q(i)", "p.q"}, Refused{"load_left(i) * load_left(i)", "|b - A x|^2"},
                       Refused{"u_jacobi", "picture"}),
     [](const ::testing::TestParamInfo<Refused>& info) { return "Shader" + std::to_string(info.index); });
@@ -315,7 +378,7 @@ INSTANTIATE_TEST_SUITE_P(
 #if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
 // Scenario: an odd number of steps is a contract violation
 //   Given a race on a grid of 64 a side
-//   When 3 Jacobi steps or 3 iterations are recorded
+//   When 3 Jacobi steps or 3 iterations, with or without Jacobi's preconditioner, are recorded
 //   Then the program dies: x would end in the array the picture and the reads do not look at
 TEST_F(RaceTest, AnOddNumberOfStepsDies) {
     // Given
@@ -326,6 +389,7 @@ TEST_F(RaceTest, AnOddNumberOfStepsDies) {
     // When / Then
     EXPECT_DEATH(sim.recordJacobi(cb, 3), "an even number of steps");
     EXPECT_DEATH(sim.recordCg(cb, 3), "an even number of iterations");
+    EXPECT_DEATH(sim.recordCg(cb, 3, Preconditioner::Jacobi), "an even number of iterations");
 }
 #endif
 

@@ -1,6 +1,7 @@
 // Feature: demo/race.h on a real driver (headless ANGLE with WebGL2's
-// validation on): Jacobi and conjugate gradients on one Poisson problem, the
-// residual of both worked out on the device, and the picture of both
+// validation on): Jacobi and conjugate gradients, with and without Jacobi's
+// preconditioner, on one Poisson problem in vacuum or across a slab of water,
+// the residual of each worked out on the device, and the picture of two
 //
 // The residuals are held to the CPU's bits: that says the device folded the
 // squares in the CPU's order. A driver may fuse a product into the sum after
@@ -24,7 +25,12 @@
 
 namespace {
 
+using race::Lane;
+using race::Medium;
+using race::Preconditioner;
+
 constexpr int kWidth = 256, kHeight = 128;
+constexpr Lane kLanes[] = {Lane::Jacobi, Lane::Cg, Lane::Pcg};
 
 class RaceOnADevice : public ::testing::Test {
 protected:
@@ -42,12 +48,14 @@ protected:
         record(cb);
         dev_.submit(pass, cb);
     }
-    // The race from zero, then `jacobi` steps and `cg` iterations, then the residuals of both.
-    void run(race::Race& sim, uint32_t jacobi, uint32_t cg) {
+    // The race from zero, then `jacobi` steps, `cg` iterations and `pcg`
+    // iterations with Jacobi's preconditioner, then the residuals of all three.
+    void run(race::Race& sim, uint32_t jacobi, uint32_t cg, uint32_t pcg = 0) {
         compute([&](glcb::CommandBuffer& cb) {
             sim.recordRestart(cb);
             if (jacobi) sim.recordJacobi(cb, jacobi);
             if (cg) sim.recordCg(cb, cg);
+            if (pcg) sim.recordCg(cb, pcg, Preconditioner::Jacobi);
             sim.recordResiduals(cb);
         });
     }
@@ -77,9 +85,9 @@ protected:
 
 // Scenario: a race starts with all of the right-hand side left
 //   Given a race on a grid of 64 a side
-//   When it is started and the residuals are taken, with no step of either solver
-//   Then x is zero everywhere for both, and both residuals are exactly 1
-//   And neither has counted a step, and the driver raised no error
+//   When it is started and the residuals are taken, with no step of any solver
+//   Then x is zero everywhere for all three, and every residual is exactly 1
+//   And none has counted a step, and the driver raised no error
 TEST_F(RaceOnADevice, ARaceStartsWithAllOfTheRightHandSideLeft) {
     // Given
     race::Race sim(dev_, 64);
@@ -88,13 +96,14 @@ TEST_F(RaceOnADevice, ARaceStartsWithAllOfTheRightHandSideLeft) {
     run(sim, 0, 0);
     // Then
     const std::vector<float> zeros(64 * 64, 0.0f);
-    for (int which = 0; which < 2; ++which) {
-        EXPECT_EQ(sim.x(which), zeros) << which;
-        EXPECT_EQ(sim.residual(which), 1.0) << which;
+    for (const Lane lane : kLanes) {
+        EXPECT_EQ(sim.x(lane), zeros) << int(lane);
+        EXPECT_EQ(sim.residual(lane), 1.0) << int(lane);
     }
     EXPECT_EQ(sim.side(), 64u);
     EXPECT_EQ(sim.jacobiSteps(), 0u);
-    EXPECT_EQ(sim.cgIterations(), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::None), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::Jacobi), 0u);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
@@ -118,41 +127,127 @@ TEST_F(RaceOnADevice, TwoJacobiStepsAreTheCpusToTheBit) {
         const bench::detail::Neighbours around = bench::detail::neighbours(first, side, i);
         second[i] = (b[i] + around.l + around.r + around.d + around.u) * 0.25f;
     }
-    EXPECT_EQ(sim.x(0), second);
-    EXPECT_EQ(sim.x(1), std::vector<float>(b.size(), 0.0f));
+    EXPECT_EQ(sim.x(Lane::Jacobi), second);
+    EXPECT_EQ(sim.x(Lane::Cg), std::vector<float>(b.size(), 0.0f));
     EXPECT_EQ(sim.jacobiSteps(), 2u);
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
+// Scenario: across a slab of water, Jacobi's steps on the device are the CPU's, to the bit
+//   Given a race on a grid of 128 a side crossed by a slab of water
+//   When Jacobi takes 20 steps from zero
+//   Then its x is what the CPU makes of them, each neighbour's share through the face between, every product
+//     rounded before it is added
+//   And it is not the x the same steps leave in vacuum
+TEST_F(RaceOnADevice, AcrossASlabJacobisStepsAreTheCpusToTheBit) {
+    // Given
+    const uint32_t side = 128;
+    race::Race sim(dev_, side, Medium::Slab);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    // When
+    run(sim, 20, 0);
+    // Then
+    const std::vector<float> b = race::charges(side);
+    const std::vector<float> x = sim.x(Lane::Jacobi);
+    EXPECT_EQ(x, race::relaxed(b, race::stencil(side, Medium::Slab), 20));
+    EXPECT_NE(x, race::relaxed(b, race::stencil(side, Medium::Vacuum), 20));
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: across a slab of water, both conjugate gradients on the device are the CPU's, to the bit
+//   Given a race on a grid of 128 a side crossed by a slab of water
+//   When conjugate gradients take 16 iterations without a preconditioner and 16 with Jacobi's
+//   Then each x is what the CPU makes of the same iterations, the dot products folded as this device folds them
+//   And the two are not the same x
+//   And no gathered array was copied, and the driver raised no error
+TEST_F(RaceOnADevice, AcrossASlabBothConjugateGradientsAreTheCpusToTheBit) {
+    // Given
+    const uint32_t side = 128, maxSide = dev_.caps().textureSize;
+    race::Race sim(dev_, side, Medium::Slab);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    const uint64_t copies = dev_.gatherCopies();
+    // When
+    run(sim, 0, 16, 16);
+    // Then
+    const std::vector<float> b = race::charges(side);
+    const race::Stencil a = race::stencil(side, Medium::Slab);
+    const std::vector<float> cg = sim.x(Lane::Cg), pcg = sim.x(Lane::Pcg);
+    EXPECT_EQ(cg, race::conjugate(b, a, 16, Preconditioner::None, maxSide));
+    EXPECT_EQ(pcg, race::conjugate(b, a, 16, Preconditioner::Jacobi, maxSide));
+    EXPECT_NE(cg, pcg);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::None), 16u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::Jacobi), 16u);
+    EXPECT_EQ(dev_.gatherCopies(), copies);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: in vacuum, Jacobi's preconditioner changes no bit of x on the device
+//   Given a race on a grid of 64 a side in vacuum, where the diagonal is 4 everywhere
+//   When conjugate gradients take 40 iterations without a preconditioner and 40 with Jacobi's
+//   Then the two x are the same, to the bit
+TEST_F(RaceOnADevice, InVacuumJacobisPreconditionerChangesNoBitOfX) {
+    // Given
+    race::Race sim(dev_, 64);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    // When
+    run(sim, 0, 40, 40);
+    // Then
+    const std::vector<float> cg = sim.x(Lane::Cg);
+    EXPECT_EQ(sim.x(Lane::Pcg), cg);
+    EXPECT_NE(cg, std::vector<float>(cg.size(), 0.0f));
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
+// Scenario: across a slab of water, Jacobi's preconditioner solves where conjugate gradients have not
+//   Given a race on a grid of 64 a side crossed by a slab of water
+//   When each conjugate gradients take 100 iterations
+//   Then with Jacobi's preconditioner less than a hundredth of b is left, and without it more than a tenth
+TEST_F(RaceOnADevice, AcrossASlabJacobisPreconditionerSolvesWhereConjugateGradientsHaveNot) {
+    // Given
+    race::Race sim(dev_, 64, Medium::Slab);
+    ASSERT_TRUE(sim.ok()) << sim.why();
+    // When
+    run(sim, 0, 100, 100);
+    // Then
+    EXPECT_LT(sim.residual(Lane::Pcg), 1e-2);
+    EXPECT_GT(sim.residual(Lane::Cg), 0.1);
+    EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
+}
+
 // Scenario: what the device says is left over is what the CPU makes of the device's x
-//   Given a race on a grid of 128 a side
-//   When Jacobi takes 20 steps and conjugate gradients 20 iterations, and the residuals are taken
-//   Then for each solver b - A x on the device has the bits of the CPU's b - A x of the x read back
+//   Given a race on a grid of 128 a side crossed by a slab of water
+//   When Jacobi takes 20 steps and both conjugate gradients 20 iterations, and the residuals are taken
+//   Then for each solver b - A x on the device has the bits of the CPU's b - A x of the x read back, A the slab's
 //   And the residual read back is the CPU's of that x, to the last bit of a double
-//   And neither is where it started
+//   And Jacobi and the preconditioned conjugate gradients have less left than they started with,
+//     and the conjugate gradients without it more: across the slab their residual rises before it falls
 TEST_F(RaceOnADevice, WhatTheDeviceSaysIsLeftOverIsTheCpusOfItsX) {
     // Given
     const uint32_t side = 128;
-    race::Race sim(dev_, side);
+    race::Race sim(dev_, side, Medium::Slab);
     ASSERT_TRUE(sim.ok()) << sim.why();
     // When
-    run(sim, 20, 20);
+    run(sim, 20, 20, 20);
     // Then
     const std::vector<float> b = race::charges(side);
-    for (int which = 0; which < 2; ++which) {
-        const std::vector<float> x = sim.x(which);
-        EXPECT_EQ(sim.leftOver(which), race::leftOver(b, x, side)) << which;
-        EXPECT_EQ(sim.residual(which), race::residualOf(b, x, side, dev_.caps().textureSize)) << which;
-        EXPECT_LT(sim.residual(which), 1.0) << which;
-        EXPECT_GT(sim.residual(which), 0.0) << which;
+    const race::Stencil a = race::stencil(side, Medium::Slab);
+    for (const Lane lane : kLanes) {
+        const std::vector<float> x = sim.x(lane);
+        EXPECT_EQ(sim.leftOver(lane), race::leftOver(b, x, a)) << int(lane);
+        EXPECT_EQ(sim.residual(lane), race::residualOf(b, x, a, dev_.caps().textureSize)) << int(lane);
+        EXPECT_GT(sim.residual(lane), 0.0) << int(lane);
     }
-    EXPECT_NE(sim.x(0), sim.x(1));
+    EXPECT_LT(sim.residual(Lane::Jacobi), 1.0);
+    EXPECT_LT(sim.residual(Lane::Pcg), 1.0);
+    // Across the slab the residual of conjugate gradients rises before it falls: after 20 it is above 1.
+    EXPECT_GT(sim.residual(Lane::Cg), 1.0);
+    EXPECT_NE(sim.x(Lane::Jacobi), sim.x(Lane::Cg));
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
 // Scenario: the squares of a large grid are summed in blocks, as the CPU sums them for this device
 //   Given a race on a grid of 256 a side, whose 65536 elements take 16 rows of 4096 texels
-//   When Jacobi takes 10 steps and conjugate gradients 10 iterations, and the residuals are taken
+//   When Jacobi takes 10 steps and both conjugate gradients 10 iterations, and the residuals are taken
 //   Then for each solver the squares of what is left come to another float summed in runs than in blocks of 8 by 8
 //   And the residual read back is the CPU's in blocks, to the last bit of a double
 TEST_F(RaceOnADevice, TheSquaresOfALargeGridAreSummedInBlocksAsTheCpuSumsThem) {
@@ -162,14 +257,14 @@ TEST_F(RaceOnADevice, TheSquaresOfALargeGridAreSummedInBlocksAsTheCpuSumsThem) {
     ASSERT_TRUE(sim.ok()) << sim.why();
     ASSERT_EQ(glcb::kernel::fold(side * side, maxSide).rows, 16u);
     // When
-    run(sim, 10, 10);
+    run(sim, 10, 10, 10);
     // Then
     const std::vector<float> b = race::charges(side);
-    for (int which = 0; which < 2; ++which) {
-        const std::vector<float> x = sim.x(which), left = race::leftOver(b, x, side);
+    for (const Lane lane : kLanes) {
+        const std::vector<float> x = sim.x(lane), left = race::leftOver(b, x, side);
         // Where textures are 64 a side the grid fits no texture, and its first stage sums runs.
-        ASSERT_NE(race::foldedSquares(left, 64), race::foldedSquares(left, maxSide)) << which;
-        EXPECT_EQ(sim.residual(which), race::residualOf(b, x, side, maxSide)) << which;
+        ASSERT_NE(race::foldedSquares(left, 64), race::foldedSquares(left, maxSide)) << int(lane);
+        EXPECT_EQ(sim.residual(lane), race::residualOf(b, x, side, maxSide)) << int(lane);
     }
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
@@ -191,7 +286,8 @@ TEST_F(RaceOnADevice, ConjugateGradientsSolveWhereJacobiHasHardlyBegun) {
     // Then
     const std::vector<float> b = race::charges(side);
     const uint32_t maxSide = dev_.caps().textureSize;
-    const double cg = race::residualOf(b, sim.x(1), side, maxSide), jacobi = race::residualOf(b, sim.x(0), side, maxSide);
+    const double cg = race::residualOf(b, sim.x(Lane::Cg), side, maxSide);
+    const double jacobi = race::residualOf(b, sim.x(Lane::Jacobi), side, maxSide);
     EXPECT_LT(cg, 1e-3);
     EXPECT_GT(jacobi, 100.0 * cg);
     EXPECT_LT(jacobi, 0.5);
@@ -201,38 +297,43 @@ TEST_F(RaceOnADevice, ConjugateGradientsSolveWhereJacobiHasHardlyBegun) {
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }
 
-// Scenario: steps recorded in several passes carry on, and a restart takes both back to zero
-//   Given a race on a grid of 64 a side that has taken 8 and then 4 Jacobi steps and 6 and then 2 iterations
+// Scenario: steps recorded in several passes carry on, and a restart takes all three back to zero
+//   Given a race on a grid of 64 a side crossed by a slab of water, that has taken 8 and then 4 Jacobi steps,
+//     6 and then 2 iterations, and 4 and then 6 iterations with Jacobi's preconditioner
 //   When the steps are counted, and then the race is started again
-//   Then it had counted 12 and 8, and its x was what one pass of 12 and 8 leaves
-//   And after the restart both count none, both x are zero and both residuals 1
-TEST_F(RaceOnADevice, StepsCarryOnAndARestartTakesBothBackToZero) {
+//   Then it had counted 12, 8 and 10, and its x was what one pass of 12, 8 and 10 leaves
+//   And after the restart none counts a step, every x is zero and every residual 1
+TEST_F(RaceOnADevice, StepsCarryOnAndARestartTakesAllThreeBackToZero) {
     // Given
     const uint32_t side = 64;
-    race::Race sim(dev_, side), once(dev_, side);
+    race::Race sim(dev_, side, Medium::Slab), once(dev_, side, Medium::Slab);
     ASSERT_TRUE(sim.ok()) << sim.why();
     ASSERT_TRUE(once.ok()) << once.why();
-    run(sim, 8, 6);
+    run(sim, 8, 6, 4);
     compute([&](glcb::CommandBuffer& cb) {
         sim.recordJacobi(cb, 4);
         sim.recordCg(cb, 2);
+        sim.recordCg(cb, 6, Preconditioner::Jacobi);
     });
-    run(once, 12, 8);
+    run(once, 12, 8, 10);
     // When
-    const uint64_t steps = sim.jacobiSteps(), iterations = sim.cgIterations();
-    const std::vector<float> jacobi = sim.x(0), cg = sim.x(1);
+    const uint64_t steps = sim.jacobiSteps(), iterations = sim.cgIterations(Preconditioner::None),
+                   preconditioned = sim.cgIterations(Preconditioner::Jacobi);
+    std::vector<std::vector<float>> xs;
+    for (const Lane lane : kLanes) xs.push_back(sim.x(lane));
     run(sim, 0, 0);
     // Then
     EXPECT_EQ(steps, 12u);
     EXPECT_EQ(iterations, 8u);
-    EXPECT_EQ(jacobi, once.x(0));
-    EXPECT_EQ(cg, once.x(1));
+    EXPECT_EQ(preconditioned, 10u);
+    for (const Lane lane : kLanes) EXPECT_EQ(xs[size_t(lane)], once.x(lane)) << int(lane);
     EXPECT_EQ(sim.jacobiSteps(), 0u);
-    EXPECT_EQ(sim.cgIterations(), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::None), 0u);
+    EXPECT_EQ(sim.cgIterations(Preconditioner::Jacobi), 0u);
     const std::vector<float> zeros(size_t(side) * side, 0.0f);
-    for (int which = 0; which < 2; ++which) {
-        EXPECT_EQ(sim.x(which), zeros) << which;
-        EXPECT_EQ(sim.residual(which), 1.0) << which;
+    for (const Lane lane : kLanes) {
+        EXPECT_EQ(sim.x(lane), zeros) << int(lane);
+        EXPECT_EQ(sim.residual(lane), 1.0) << int(lane);
     }
     EXPECT_EQ(glGetError(), GLenum(GL_NO_ERROR));
 }

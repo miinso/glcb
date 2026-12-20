@@ -61,7 +61,7 @@ void reports(const std::string& verdict, const std::string& said) {
 void judge(App& app) {
     race::Race& sim = *app.sim;
     const uint32_t side = sim.side(), maxSide = app.dev.caps().textureSize;
-    const std::vector<float> b = race::charges(side), jacobiX = sim.x(0), cgX = sim.x(1);
+    const std::vector<float> b = race::charges(side), jacobiX = sim.x(race::Lane::Jacobi), cgX = sim.x(race::Lane::Cg);
     app.dev.invalidate();
     race::Finish f;
     f.iterations = app.pace.cgDoneAt();
@@ -119,8 +119,8 @@ void frame(void* arg) {
         app.cb.reset();
         sim.recordResiduals(app.cb);
         app.dev.submit(compute, app.cb);
-        app.jacobi = sim.residual(0);
-        app.cg = sim.residual(1);
+        app.jacobi = sim.residual(race::Lane::Jacobi);
+        app.cg = sim.residual(race::Lane::Cg);
         app.dev.invalidate();  // the reads bound things of their own
         pace.stepsTook(emscripten_get_now() - now);  // the reads waited for the steps
         EM_ASM({ racePoint($0, $1, $2, $3); }, double(sim.jacobiSteps()), app.jacobi, double(sim.cgIterations()), app.cg);
