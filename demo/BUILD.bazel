@@ -20,6 +20,19 @@ cc_library(
     deps = ["//bench:solve"],
 )
 
+# The race's problem as someone with Eigen would write it down, to hold the
+# race's own conjugate gradients to Eigen's. GL-free: its suite is
+# //test/unit:race_eigen_test.
+cc_library(
+    name = "race_eigen",
+    hdrs = ["race_eigen.h"],
+    visibility = ["//test/unit:__pkg__"],
+    deps = [
+        ":race_problem",
+        "@eigen",
+    ],
+)
+
 # How the race's page paces the solvers frame by frame, and how it judges a
 # race. GL-free: its suite is //test/unit:race_pace_test.
 cc_library(

@@ -18,6 +18,7 @@ UNITS = {
     "hash_test": "//glcb:hash",
     "kernel_test": "//glcb:kernel",
     "program_desc_test": "//glcb:program_desc",
+    "race_eigen_test": "//demo:race_eigen",
     "race_pace_test": "//demo:race_pace",
     "race_problem_test": "//demo:race_problem",
     "readback_queue_test": "//glcb:readback",
